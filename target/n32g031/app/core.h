@@ -101,7 +101,7 @@ typedef struct {
     uint32_t rx_at;
     uint8_t tx[TX_SIZE];
     uint16_t tx_head, tx_tail;
-    uint8_t bus_rx[64], bus_tx[BUS_SIZE];
+    uint8_t bus_rx[100], bus_tx[BUS_SIZE];
     uint8_t bus_length;
     uint16_t bus_head, bus_tail;
     uint8_t heard;                              /* HEARD_ bits of new frames. The board clears them. */

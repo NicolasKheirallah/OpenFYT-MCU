@@ -277,6 +277,13 @@ static void host_outputs(void) {
     CHECK(c.out.unmute==PIN_HIGH);
     SEND(0x01,0xAA,0x71); run(2);
     CHECK(c.out.unmute==PIN_LOW);
+    /* CANbus RX flushes within 6 ms even under continuous traffic (never starves key-release). */
+    drain();
+    core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x02);
+    run(3);
+    core_bus(&c,0x01); core_bus(&c,0x00); core_bus(&c,0xDC);
+    run(4);
+    CHECK(SAID(0xE9,0x2E,0x20,0x02,0x01,0x00,0xDC));
     quiet=saved_quiet;
 }
 int main(void) {

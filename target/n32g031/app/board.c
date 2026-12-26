@@ -8,7 +8,7 @@
 #include "store.h"
 #include "trial.h"
 
-enum { RX_SIZE=512, BUS_RING=64, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
+enum { RX_SIZE=512, BUS_RING=256, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
 /* By now a low supply has been noticed, so imported settings can be saved safely. */
 enum { IMPORT_SAVE_MS=1000 };
 static const uint32_t boot_flag=0x08001E00u, bootloader=0x08000000u, application=0x08002000u;
@@ -27,7 +27,7 @@ static volatile uint32_t ticks;
 static volatile uint32_t adc[CHANNEL_COUNT];
 static volatile uint8_t rx[RX_SIZE];
 static volatile uint8_t bus[BUS_RING];
-static volatile uint8_t bus_in, bus_out;
+static volatile uint16_t bus_in, bus_out;
 static volatile uint16_t bus_errors;
 static volatile struct { uint32_t word; uint8_t step; bool active, beep; } wave;
 static Core core;
@@ -44,11 +44,17 @@ static void analog(unsigned port, unsigned number) { GPIO(port,0)|=3u<<number*2;
 void tick_handler(void) { ++ticks; }
 void bus_handler(void) {
     uint32_t sr=UART2(0);
-    uint8_t value=(uint8_t)UART2(4);
-    if(sr&0x0Eu) { if(bus_errors<UINT16_MAX) ++bus_errors; return; }
-    if(!(sr&0x20u)) return;
-    uint8_t next=(uint8_t)((bus_in+1)%BUS_RING);
-    if(next!=bus_out) { bus[bus_in]=value; bus_in=next; }
+    if(sr&0x20u) {
+        uint8_t value=(uint8_t)UART2(4);
+        uint16_t next=(uint16_t)((bus_in+1)&(BUS_RING-1));
+        if(next!=bus_out) { bus[bus_in]=value; bus_in=next; }
+        if((sr&0x0Eu) && bus_errors<UINT16_MAX) ++bus_errors;
+        return;
+    }
+    if(sr&0x0Eu) {
+        (void)UART2(4);
+        if(bus_errors<UINT16_MAX) ++bus_errors;
+    }
 }
 /* Infrared marks are driven low without a carrier. The buzzer toggles at 2 kHz. */
 void wave_handler(void) {
@@ -388,7 +394,7 @@ _Noreturn void board_main(void) {
         }
         unsigned end=slow ? rx_at : RX_SIZE-DMA(0x5C);
         while(rx_at!=end%RX_SIZE) { core_byte(&core,rx[rx_at]); rx_at=(rx_at+1)%RX_SIZE; }
-        while(bus_out!=bus_in) { core_bus(&core,bus[bus_out]); bus_out=(uint8_t)((bus_out+1)%BUS_RING); }
+        while(bus_out!=bus_in) { core_bus(&core,bus[bus_out]); bus_out=(uint16_t)((bus_out+1)&(BUS_RING-1)); }
         if(core.out.bootloader) { if(core.dirty && !core.low) (void)store_save(&core.set); enter_bootloader(); }
         if(done!=ticks) {
             ++done;

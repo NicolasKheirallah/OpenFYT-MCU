@@ -15,7 +15,7 @@ enum {
     T_UNMUTE = 900, T_PANEL = 880, T_PANEL_AGAIN = 1230, T_PANEL_OFF = 1100, T_SHUTDOWN = 1000, T_BEEP = 60,              /* observed */
     T_BEAT = 500, T_COLOR = 100,                                                /* observed */
     T_STEER = 30, T_PANEL_KEY = 25, T_LOW = 500, T_OK = 1200,
-    T_SAVE = 2000, T_BUS_IDLE = 20, T_FRAME = 100,
+    T_SAVE = 2000, T_BUS_FLUSH = 6, BUS_BATCH = 21, T_FRAME = 100,
     SUPPLY_LOW = 64, SUPPLY_OK = 70
 };
 static const char *build_version;
@@ -617,8 +617,9 @@ static void bus_flush(Core *c) {
     c->bus_length=0;
 }
 void core_bus(Core *c, uint8_t value) {
-    c->bus_rx[c->bus_length++]=value; c->bus_at=c->now;
-    if(c->bus_length==sizeof c->bus_rx) bus_flush(c);
+    if(!c->bus_length) c->bus_at=c->now;
+    c->bus_rx[c->bus_length++]=value;
+    if(c->bus_length>=BUS_BATCH || c->bus_length==sizeof c->bus_rx) bus_flush(c);
 }
 
 /* -- Power ------------------------------------------------------------ */
@@ -896,7 +897,7 @@ void core_tick(Core *c, const Inputs *in) {
         steering(c); panel_keys(c); knob(c);
         if(age(c,c->second_at)>=1000) { c->second_at+=1000; every_second(c); }
     } else { c->press=(Press){.key=NONE}; c->panel_down=NONE; }
-    if(c->bus_length && age(c,c->bus_at)>=T_BUS_IDLE) bus_flush(c);
+    if(c->bus_length && (c->bus_length>=BUS_BATCH || age(c,c->bus_at)>=T_BUS_FLUSH)) bus_flush(c);
     if(c->out.beep && (int32_t)(c->now-c->beep_until)>=0) c->out.beep=false;
     /* Save once edits stop, and before power can be removed. */
     c->out.save=false;
