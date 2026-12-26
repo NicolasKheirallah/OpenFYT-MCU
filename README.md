@@ -91,14 +91,24 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 ```
 
-### 4. Build the Android companion and Route B updater
+### 4. Android companion app and Route B updater
 
-Requires JDK 21 and Android SDK platform 35 (`build-tools/35.0.1`), no Gradle needed:
+Download the latest prebuilt APK from [GitHub Releases (`companion-v0.1.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.1.0), or build it locally (requires JDK 21 and Android SDK platform 35 `build-tools/35.0.1`, no Gradle needed):
 
 ```sh
 ./android/build.sh
 adb install -r android/OpenFYT-Companion.apk
 ```
+
+The companion app uses a Google Material 3 Automotive dark interface designed for 1280×720 and 2000×1200 landscape head units with a driver-side Navigation Rail, live `0xF0`–`0xF4` telemetry, categorized tactile policy tuning with Day/Night RGB preview, crash black-box timeline, and a stepped Route B MCU updater. See [android/README.md](android/README.md) for full details and all screen previews.
+
+| MCU Dashboard | Policy Tuning (Display & RGB) |
+|---|---|
+| ![OpenFYT Companion Dashboard](android/screenshots/dashboard.png) | ![OpenFYT Companion Policy RGB](android/screenshots/policy-rgb.png) |
+
+| Crash Black-Box | Route B Updater |
+|---|---|
+| ![OpenFYT Companion Black-Box](android/screenshots/blackbox.png) | ![OpenFYT Companion Route B Updater](android/screenshots/updater.png) |
 
 ## Repository layout
 

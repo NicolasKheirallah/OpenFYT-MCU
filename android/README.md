@@ -1,13 +1,29 @@
 # OpenFYT Companion and Route B Updater
 
-`OpenFYT Companion` (`org.openfyt.companion`) is a standalone, zero-Gradle Android head-unit application for FYT UIS7870 (`L7870`) devices. It pairs live `0xF0`–`0xF4` OpenFYT telemetry and policy control with a guarded Route B MCU updater that talks to FYT's `com.syu.ms` service.
+`OpenFYT Companion` (`org.openfyt.companion`) is a standalone, zero-Gradle Android head-unit application for FYT UIS7870 (`L7870`) devices built with a first-party **Google Material 3 Automotive** dark interface (Google Blue tonal palette, driver-side Navigation Rail, Material Fade-Through transitions, tactile 52dp steppers, haptic feedback, and edge-to-edge `WindowInsets`). It pairs live `0xF0`–`0xF4` OpenFYT telemetry and policy control with a guarded Route B MCU updater that talks to FYT's `com.syu.ms` service.
+
+**Download:** Get the latest signed APK from [GitHub Releases (`companion-v0.1.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.1.0).
+
+## Screenshots
+
+| MCU Dashboard | Policy Tuning (Power & Sleep) |
+|---|---|
+| ![MCU Dashboard](screenshots/dashboard.png) | ![Policy Tuning — Power & Sleep](screenshots/policy-power.png) |
+
+| Policy Tuning (Display & RGB) | Crash Black-Box |
+|---|---|
+| ![Policy Tuning — Display & RGB](screenshots/policy-rgb.png) | ![Crash Black-Box](screenshots/blackbox.png) |
+
+| Route B Updater |
+|---|
+| ![Route B Updater](screenshots/updater.png) |
 
 ## Features
 
-- **Dashboard:** Connects to `com.syu.ms` (`app.ToolkitService`) for live MCU version strings and optionally to a bench USB-UART adapter (`115200 8N1`) for `0xF0` health/trial reports and `0xF2` 10-channel ADC/GPIO/UART2 diagnostics. Includes a 5-second `/sys/class/thermal` SoC temperature feeder (`0xF1 02`) for closed-loop fan control.
-- **Policy (F1):** Reads, edits, saves, and resets (`0xF4 01`) all 24 OpenFYT policy fields (crank-dip ride-through, battery ADC thresholds, ACC-off grace delay, thermal fan hysteresis, unmute lag, gamma/fade/night-floor backlight, custom RGB lighting, steering double-click and tolerance, and hardware recovery chord).
-- **Black-Box (F3):** Displays the retained fault `PC` and `LR`, `USART2` error counter, 8-entry lifecycle event log, and `0xF4 02` feature bitmask.
-- **Route B Updater:** Stages and validates any `Stm32ud.bin` file before allowing a write.
+- **MCU Dashboard:** Glanceable 2×2 telemetry grid (Power & Uptime, Thermal & Fan, Supply & Backlight with approximate voltage readout, and CAN/UART2 bus stats), stateful Material 3 segmented controls for Speaker Output and External Amplifier, a 5-second `/sys/class/thermal` SoC thermal feeder (`0xF1 02`), and a collapsible raw ADC/GPIO/UART2 diagnostics drawer.
+- **Policy Tuning (`0xF1`):** Reads, edits, reverts, applies, and resets (`0xF4 01`) all 24 OpenFYT policy fields organized into 5 Material 3 FilterChip categories (`Power & Sleep`, `Thermal & Fan`, `Audio & Amp`, `Display & RGB`, `Steering & Bus`) with 52dp automotive sliders/steppers, live labeled Day/Night button RGB preview swatches, OEM presets, dirty-state tracking, and confirmation-guarded stock reset.
+- **Crash Black-Box (`0xF3` / `0xF4`):** Displays retained Cortex-M0 fault `PC` and `LR`, `USART2` framing error count, decoded firmware capability chips (`0xF4 02`), and a hairline-divided 8-entry lifecycle event timeline with humanized units.
+- **Route B Updater:** Stepped two-column safety workflow with live vehicle/service readiness checks, 5-point `Stm32ud.bin` pre-flight verification, `SHA-256` fingerprint, mandatory variant-warning acknowledgment, and a locked `FLASH MCU` confirmation dialog.
 
 ## Route B safety gates
 
