@@ -26,7 +26,7 @@ Each line advances a virtual controller and emits a JSON snapshot. The clock mov
 ## Milestones
 
 1. **Working** — deterministic host model, replay fixtures and boundary tests.
-2. **Next** — define a simulated telemetry import for MCU Desk with explicit source labels. Keep simulated reports out of live vehicle logs.
+2. **Host tested** — MCU Desk 0.3 embeds this reference model through JNI. Its OpenFYT tab runs the parking fixture and exports the same JSONL schema. The Android build compares the desktop CLI, Java/native bridge and expected trace. Device UI validation remains open.
 3. **Research** — collect consented black-box observations separately, document provenance and review a behavior-only specification.
 4. **Future** — independent implementation in an isolated workspace, followed by bench validation of a documented board.
 
