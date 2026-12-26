@@ -26,7 +26,7 @@ Host link parameters: `115200 8N1` on `USART1` (`PA9` MCU TX, `PA10` MCU RX).
 | `0xF0` | Host -> MCU -> Host | Health, uptime, stack headroom, storage state, and trial status |
 | `0xF1` | Host -> MCU -> Host | Policy read/write (`00`/`01`), SoC temperature feed (`02`), custom RGB (`03`) |
 | `0xF2` | Host -> MCU -> Host | Live 10-channel ADC, GPIO, backlight, SoC temp, and UART2 error snapshot |
-| `0xF3` | Host -> MCU -> Host | Fault `PC`/`LR`, UART2 errors, and 8-entry event black-box log |
+| `0xF3` | Host -> MCU -> Host | Fault `PC`/`LR`, UART2 errors, and 16-entry event black-box log |
 | `0xF4` | Host -> MCU -> Host | Maintenance: reset OpenFYT policy (`01`), query feature bitmask and version (`02`) |
 
 ---
@@ -67,9 +67,9 @@ Host link parameters: `115200 8N1` on `USART1` (`PA9` MCU TX, `PA10` MCU RX).
 
 ### `F1 01`: Set one policy byte
 
-**Request:** `F1 01 <offset> <value>` (`offset` in `0..23`)
+**Request:** `F1 01 <offset> <value>` (`offset` in `0..20`; `21..23` are reserved)
 
-**Response (4 bytes):** `F1 01 <offset> <value>` if valid; ignored without reply if validation fails. Valid changes mark settings dirty and save after 2 seconds.
+**Response (4 bytes):** `F1 01 <offset> <value>` if valid; ignored without reply if validation fails or the offset is reserved. Valid changes mark settings dirty and save after 2 seconds.
 
 ### `F1 02`: Report SoC temperature for closed-loop fan
 
@@ -100,19 +100,19 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `3` | `acc_grace_s` | Seconds (`1..255`) | `0` (stock `30 s`) | Persistent ACC-off suspend delay (still overridable by `0x7F`) |
 | `4` | `fan_on_c` | °C (`1..255`) | `0` (manual `0x7C`) | Enables closed-loop fan ON threshold |
 | `5` | `fan_off_c` | °C (`<= fan_on_c`) | `0` | Closed-loop fan OFF hysteresis threshold |
-| `6` | `mute_lead_ds` | `0.1 s` | `0` | Mutes `PB6` early before ACC-off suspend transition |
-| `7` | `unmute_lag_ds` | `0.1 s` | `0` (stock `0.9 s`) | Delay before unmuting `PB6` after host ready |
+| `6` | `mute_lead_ds` | `0.1 s` | `0` | Keeps the amplifier output (`PB13`) on this long after the sound is muted for ignition-off, low supply, soft off or a host restart. The mute itself does not come earlier. Stock turns the amplifier off `0.1 s` after the mute, or together with it on soft off and restart. A longer value than `18` wins. The next power state ends it in any case |
+| `7` | `unmute_lag_ds` | `0.1 s` | `0` (stock `0.9 s`) | Delay before `PB6` is unmuted. Applied once, not at every `01 AA 60`. With `0`, a sign of life from the host unmutes at once |
 | `8` | `night_floor` | Percent (`0..100`) | `0` (off) | Minimum backlight % when headlights are on (`in.light < 128`) |
 | `9` | `fade_ms_10` | `10 ms` per 1% step | `0` (instant) | Smooth backlight fade interval |
 | `10` | `key_tol` | ADC count (`1..255`) | `0` (stock `25`) | Steering-wheel ladder match tolerance |
 | `11` | `dblclick_ds` | `0.1 s` | `0` (off) | Double-click window for steering keys; second press emits `34 k 3` |
 | `12..14` | `rgb[0..2]` | `0..254` or `0xFF` | `0xFF, 0xFF, 0xFF` | Fixed RGB button levels (`rgb[0] == 0xFF` runs stock cross-fade) |
 | `15` | `rgb_night_pct` | Percent (`0..100`) | `0` (no dim) | Scales custom RGB when `in.light < 128` |
-| `16` | `flags` | Bitmask | `0x00` | Bit `0`: gamma backlight (`0x01`); Bit `1`: instant crank mute (`0x02`); Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: auto-enable external `PB13` AMP_CON (`0x10`); Bit `5`: hardware mute `PB6` in reverse (`0x20`) |
+| `16` | `flags` | Bitmask | `0x00` | Bit `0`: gamma backlight (`0x01`); Bit `1`: instant crank mute (`0x02`), held until the supply has been above the threshold for 0.3 s; Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: turn on `PB13` AMP_CON without `01 00 57` (`0x10`), 6.5 s after the host asked for the state, until the host sends `01 00 56`. The host's own setting is saved, this bit works in addition; Bit `5`: mute `PB6` in reverse (`0x20`). This also silences parking tones and navigation that play through the speakers. Lowering the volume instead is up to Android |
 | `17` | `amp_on_ds` | `0.1 s` (`0..50`) | `0` (off) | Pop-free unmute delay after `PB13` AMP_CON turns ON |
-| `18` | `amp_off_ds` | `0.1 s` (`0..50`) | `0` (off) | Pop-free mute-first delay before `PB13` AMP_CON turns OFF |
+| `18` | `amp_off_ds` | `0.1 s` (`0..50`) | `0` (off) | Mutes first, then turns `PB13` AMP_CON OFF after this delay. Also applies when power goes, see `6` |
 | `19` | `temp_mute_ds` | `0.1 s` (`0..100`) | `0` (stock `2.9 s`) | `01 AA 71` pop-suppression mute duration |
-| `20` | `beep_ms_10` | `10 ms` (`0..50`) | `0` (stock `60 ms`) | Key-beep buzzer (`PA12`) pulse duration |
+| `20` | `beep_ms_10` | `10 ms` (`0..50`) | `0` (stock `60 ms`) | Key-beep buzzer (`PA12`) pulse duration. A mute does not silence the buzzer, `01 00 53` does |
 | `21..23` | `reserved` | `0` | `0` | Reserved for future policy fields |
 
 With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only passed on if their checksum is right. After a damaged one, bytes are dropped until the next intact frame or a 6 ms pause. This stops one damaged length byte from holding back later frames in Android's parser. `2E` frames with more than 96 data bytes count as damaged. Every other format passes unchecked. Leave the bit off for a CAN-box that uses another format, and clear it before going back to a build older than this feature, which would otherwise reject the stored settings.
@@ -133,7 +133,7 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 | `4..5` | 2 | `panel[0..1]` | Raw `PA0` and `PA2` panel ladder readings |
 | `6` | 1 | `knob` | Raw `PA4` rotary knob reading |
 | `7..12` | 6 | `steering[0..5]` | Raw 6-channel steering-wheel ladder readings |
-| `13` | 1 | `dig_in` | Bit `0`: `acc`; Bit `1`: `reverse` |
+| `13` | 1 | `dig_in` | Bit `0`: `acc`; `1`: `reverse`; `2`: `handbrake`; `3`: `PA13` audio mute is on (an output, kept here because `dig_out` is full) |
 | `14` | 1 | `dig_out` | Bit `0`: `supply`; `1`: `host_power`; `2`: `panel`; `3`: `acc_out`; `4`: `fan`; `5`: `unmute`; `6`: `amp`; `7`: `ant` |
 | `15` | 1 | `backlight` | Active backlight output percent (after fade and gamma) |
 | `16` | 1 | `soc_temp` | Last SoC temperature received via `F1 02` (°C) |
@@ -154,7 +154,7 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 | `53..54` | 2 | `can_damaged` | Frames dropped by the checksum filter |
 | `55` | 1 | `can_tx_pin` | `1` once `PA14` carries `USART2_TX` |
 | `56` | 1 | `gain` | Active audio gain setting (`0..3`, mirrored on `PF0`/`PF1`) |
-| `57` | 1 | `mute_reason` | Bitmask of active `PB6` mute causes (`0` = unmuted; bit `0`: `muted`, `1`: `temp_mute`, `2`: `crank_mute`, `3`: `rev_mute`, `4`: `amp_warming`, `5`: `amp_stopping`/`lead_mute`, `6`: `!on`/`!alive`, `7`: `unmute_lag`) |
+| `57` | 1 | `mute_reason` | Bitmask of active `PB6` mute causes (`0` = `PB6` on. `PA13` can still mute, see `dig_in` bit `3`; bit `0`: muted by the user, or waiting for the host, `1`: `temp_mute`, `2`: `crank_mute`, `3`: `rev_mute`, `4`: `amp_warming`, `5`: `amp_stopping`, `6`: `!on`/`!alive`, `7`: `unmute_lag`) |
 
 `F4 03` clears all CAN-box counts. The two byte counts at `19..22` are the low halves of the totals.
 
@@ -172,7 +172,7 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 | `2..5` | 4 | `fault_pc` | Big-endian stacked `PC` from last unhandled fault (retained in `.noinit`) |
 | `6..9` | 4 | `fault_lr` | Big-endian stacked `LR` from last unhandled fault (retained in `.noinit`) |
 | `10..11` | 2 | `bus_errors` | Big-endian `USART2` hardware error counter |
-| `12` | 1 | `count` | Number of event entries (`0..8`, oldest first) |
+| `12` | 1 | `count` | Number of event entries (`0..16`, oldest first) |
 | `13..` | `4 * count` | `events[]` | Each entry: `up_s` (2 B big-endian), `code` (1 B), `arg` (1 B) |
 
 ### Event codes
@@ -191,6 +191,10 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 | `10` | `EVT_BOOTLOADER` | `0` host `EB 00 01`, `1` hardware recovery chord |
 | `11` | `EVT_BUS_ERR` | New `ovf`, `ore` or `fe` count. Logged at most once per wake-up, at the first overflow or 16 overrun or framing errors |
 | `12` | `EVT_CRANK_MUTE` | Raw `supply` ADC reading when instant crank mute trips |
+| `13` | `EVT_AMP` | `PB13`: `1` on, `0` off by the host, `2` off because power is going |
+| `14` | `EVT_MUTE` | `PB6` changed: the `mute_reason` bits of `F2`, `0` for sound on |
+
+A run of the same sound event (`13` or `14`) keeps only its first and its latest entry, so frequent muting does not push other entries out.
 
 ---
 

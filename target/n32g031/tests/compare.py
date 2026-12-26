@@ -60,10 +60,34 @@ LEARN = [send(1, 0x10, 1), wait(200), analog(6, 0x40), wait(300), send(0x35, 4),
 SUSPEND = [level('B', 12, 1), wait(31200), send(1, 0xAA, 0x5F), wait(100), send(1, 0xAA, 0x61), wait(3100),
            send(1, 0xAA, 0x62)]
 SCENARIOS.update({
+    'mute pin starts silent': [wait(6000)],
+    'mute pin starts silent, then lifted': [wait(3000), send(1, 0, 0xA0), wait(1500)],
+    'mute pin starts silent, then power dip': [wait(3000), level('B', 12, 1), wait(150), level('B', 12, 0), wait(6000)],
+    'mute pin starts silent, then key command': [wait(3000), send(0x30, 1, 1), wait(1500)],
     'mute then unmute': [send(1, 0, 5), wait(500), send(1, 0, 6), wait(1500)],
     'mute toggle': [send(1, 0, 5), wait(500), send(1, 0, 5), wait(1500)],
     'temp mute': [send(1, 0xAA, 0x71), wait(3200)],
     'amp on off': [send(1, 0, 0x57), wait(200), send(1, 0, 0x56), wait(200)],
+    'amp after start': [send(1, 0, 0x57), wait(4500), send(1, 0, 0x56), wait(300), send(1, 0, 0x57), wait(300)],
+    'amp and ignition off': [send(1, 0, 0x57), wait(4500), level('B', 12, 1), wait(3000)],
+    'amp and low supply': [send(1, 0, 0x57), wait(4500), analog(1, 0x30), wait(2000)],
+    'amp and soft off': [send(1, 0, 0x57), wait(4500), send(1, 0, 1), wait(2500)],
+    'amp and host power cycle': [send(1, 0, 0x57), wait(4500), send(1, 0xAA, 0x70), wait(2000)],
+    'antenna and short ignition loss': [send(1, 0, 0x63), wait(300), level('B', 12, 1), wait(1200), level('B', 12, 0), wait(5000)],
+    'antenna and ignition off': [send(1, 0, 0x63), wait(300), level('B', 12, 1), wait(6000), level('B', 12, 0), wait(3000)],
+    'antenna and soft off': [send(1, 0, 0x63), wait(300), send(1, 0, 1), wait(4500)],
+    'mute then 56': [send(1, 0, 5), wait(300), send(1, 0xAA, 0x56), wait(500)],
+    'mute then 60': [send(1, 0, 5), wait(300), send(1, 0xAA, 0x60), wait(1500)],
+    'temp mute then 60': [send(1, 0xAA, 0x71), wait(1000), send(1, 0xAA, 0x60), wait(2500)],
+    'mute and beep': [send(1, 0, 5), wait(300), send(1, 0, 0x52), wait(300)],
+    'beep off': [send(1, 0, 0x53), wait(100), send(1, 0, 0x52), wait(300)],
+    'mute and ignition': [send(1, 0, 5), wait(300), level('B', 12, 1), wait(3000), level('B', 12, 0), wait(500),
+                          send(1, 0xAA, 0x60), wait(3000)],
+    'mute and low supply': [send(1, 0, 5), wait(300), analog(1, 0x30), wait(1500), analog(1, 0xFF), wait(3500)],
+    'mute and soft off': [send(1, 0, 5), wait(300), send(1, 0, 1), wait(1500)],
+    'short ignition loss, silent host': [level('B', 12, 1), wait(1500), level('B', 12, 0), wait(4000)],
+    'source changes': [step for code in (0x12, 0x12, 0x11, 0x1B, 0x1B, 0x12, 0x1E, 0x17, 0x10, 0x12, 0x10, 0x1B, 0x1A, 0x19, 0x1F)
+                       for step in (send(1, 0, code), wait(200))],
     'audio sources': [send(1, 0, 0x1B), wait(100), send(1, 0, 0x12), wait(100), send(1, 0, 0x1E), wait(100), send(1, 0, 0xDE), wait(100)],
     'soft off': [send(1, 0, 1), wait(2500)],
     'host power cycle': [send(1, 0xAA, 0x70), wait(14000)],
@@ -97,6 +121,80 @@ SCENARIOS.update({
     'wake from suspend': SUSPEND + [wait(12000), level('B', 12, 0), wait(3500)],
     'wake without key pulse': [send(0x0A, 0, 0, 0)] + SUSPEND + [wait(12000), level('B', 12, 0), wait(3500)],
 })
+# The lines for sound, antenna, amplifier and handbrake. These start from settled().
+LINES = {}
+for name, off, on in (('antenna', 0x62, 0x63), ('amplifier', 0x56, 0x57), ('handbrake', 0x42, 0x43)):
+    LINES[name + ' on'] = [send(1, 0, on), wait(700)]
+    LINES[name + ' on and off'] = [send(1, 0, on), wait(700), send(1, 0, off), wait(700)]
+    # The setting outlives a full power cycle of the host, and the pin follows it.
+    LINES[name + ' after host power cycle'] = [send(1, 0, on), wait(3000), send(1, 0xAA, 0x70), wait(14000),
+                                                   send(1, 0xAA, 0x60), wait(500), send(1, 0, 0), wait(9000)]
+    LINES[name + ' and suspend'] = [send(1, 0, on), wait(700)] + SUSPEND + [wait(9500)]
+    LINES[name + ' and wake'] = [send(1, 0, on), wait(700)] + SUSPEND + [
+        wait(12000), level('B', 12, 0), wait(3500), send(1, 0xAA, 0x60), wait(500), send(1, 0, 0), wait(9000)]
+LINES_ON = [send(1, 0, 0x63), wait(300), send(1, 0, 0x57), wait(300)]
+BRAKE = [level('B', 10, 0), wait(2500), level('B', 10, 1), wait(2500)]
+LINES.update({
+    'handbrake ignored': BRAKE, 'handbrake reported': [send(1, 0, 0x43), wait(300)] + BRAKE,
+    'audio mute': [send(1, 0, 0xA2), wait(1000), send(1, 0, 0xA0), wait(1000)],
+    'audio mute at volume zero': [send(1, 0, 0xA1), wait(500), send(1, 0, 0xA2), wait(1000), send(1, 0, 0xA1), wait(500),
+                                  send(1, 0, 0xA0), wait(1000)],
+    'audio mute kept over a restart': [send(1, 0, 0xA2), wait(500), send(1, 0, 0), wait(5000), send(1, 0, 0xA0), wait(1000)],
+    'audio mute and ignition': [level('B', 12, 1), wait(3000), level('B', 12, 0), wait(3000), send(1, 0, 0), wait(5000)],
+    'audio mute and soft off': [send(1, 0, 1), wait(2500), level('B', 12, 1), wait(2000), level('B', 12, 0), wait(3000),
+                                send(1, 0, 0), wait(5000)],
+    'audio mute and low supply': [analog(1, 0x30), wait(3000), analog(1, 0xFF), wait(3000), send(1, 0, 0), wait(5000)],
+    'audio mute and ignition dropout': [level('B', 12, 1), wait(200), level('B', 12, 0), wait(5000)],
+    'saved lines and ignition': LINES_ON + [level('B', 12, 1), wait(6000), level('B', 12, 0), wait(3000), send(1, 0, 0), wait(9000)],
+    'saved lines and short ignition off': LINES_ON + [level('B', 12, 1), wait(2000), level('B', 12, 0), wait(3000),
+                                                      send(1, 0, 0), wait(9000)],
+    'audio mute and supply dip': [analog(1, 0x30), wait(200), analog(1, 0xFF), wait(5000)],
+    'saved lines and low supply': LINES_ON + [analog(1, 0x30), wait(6000), analog(1, 0xFF), wait(3000), send(1, 0, 0), wait(9000)],
+    'saved lines and soft off': LINES_ON + [send(1, 0, 1), wait(6000), level('B', 12, 1), wait(2000), level('B', 12, 0),
+                                            wait(3000), send(1, 0, 0), wait(9000)],
+    'audio mute and wake': SUSPEND + [wait(12000), level('B', 12, 0), wait(3500), send(1, 0xAA, 0x60), wait(500),
+                                      send(1, 0, 0), wait(6000)],
+})
+# The panel and the camera on the host's request.
+LINES.update({
+    'host panel': [send(1, 0, 0x97), wait(1500), send(1, 0, 0x96), wait(1500)],
+    'host panel, second pair': [send(1, 0, 0xC7), wait(1500), send(1, 0, 0xC6), wait(1500)],
+    'host panel and reverse': [send(1, 0, 0x97), wait(1000), level('B', 2, 0), wait(2000), level('B', 2, 1), wait(3000)],
+    'host panel and ignition': [send(1, 0, 0x97), wait(1000), level('B', 12, 1), wait(4000), level('B', 12, 0), wait(4000)],
+    'host panel and low supply': [send(1, 0, 0x97), wait(1000), analog(1, 0x30), wait(3000), analog(1, 0xFF), wait(4000)],
+    'host panel kept in soft off': [send(1, 0, 0x97), wait(500), send(1, 0, 1), wait(3000)],
+    'host panel, second pair in soft off': [send(1, 0, 0xC7), wait(500), send(1, 0, 1), wait(3000)],
+    'host panel kept over host power cycle': [send(1, 0, 0x97), wait(500), send(1, 0xAA, 0x70), wait(14000),
+                                              send(1, 0xAA, 0x60), wait(500), send(1, 0, 0), wait(1500)],
+    'host panel, second pair over host power cycle': [send(1, 0, 0xC7), wait(500), send(1, 0xAA, 0x70), wait(14000),
+                                                      send(1, 0xAA, 0x60), wait(500), send(1, 0, 0), wait(1500)],
+    'host panel, second pair and reverse': [send(1, 0, 0xC7), wait(1000), level('B', 2, 0), wait(2000), level('B', 2, 1), wait(3000)],
+    'host panel, second pair and low supply': [send(1, 0, 0xC7), wait(1000), analog(1, 0x30), wait(3000), analog(1, 0xFF), wait(4000)],
+    'host panel and camera': [send(1, 0, 0x97), wait(500), send(1, 0, 0xC5), wait(700), send(1, 0, 0xC4), wait(1500)],
+    'host panel, second pair and camera': [send(1, 0, 0xC7), wait(500), send(1, 0, 0xC5), wait(700), send(1, 0, 0xC4), wait(1500)],
+    'reverse, short': [level('B', 2, 0), wait(600), level('B', 2, 1), wait(3500)],
+    'reverse, twice': [level('B', 2, 0), wait(3500), level('B', 2, 1), wait(300), level('B', 2, 0), wait(3500), level('B', 2, 1), wait(3500)],
+    'host camera twice': [send(1, 0, 0xC5), wait(300), send(1, 0, 0xC5), wait(300), send(1, 0, 0xC4), wait(1500)],
+    'audio source and back': [send(1, 0, 0x12), wait(100), send(1, 0, 0x1B), wait(300)],
+    'audio source repeated': [send(1, 0, 0x17), wait(1500), send(1, 0, 0x17), wait(300)],
+    'call and source': [send(1, 0, 0x1C), wait(200), send(1, 0, 0x1E), wait(300)],
+    'call twice after a source': [send(1, 0, 0x12), wait(200), send(1, 0, 0x1C), wait(200), send(1, 0, 0x1C), wait(200), send(1, 0, 0x12), wait(300)],
+    'call twice': [send(1, 0, 0x1C), wait(200), send(1, 0, 0x1C), wait(300)],
+    'idle source silences': [send(1, 0, 0x10), wait(500), send(1, 0, 0x12), wait(3000)],
+    'mute ended by the start signal': [send(1, 0, 5), wait(1000), send(1, 0xAA, 0x56), wait(1500)],
+    'mute and soft off': [send(1, 0, 5), wait(1000), send(1, 0, 1), wait(2500)],
+    'mute and beep': [send(1, 0, 5), wait(500), send(1, 0, 0x52), wait(500)],
+    'beep switched off': [send(1, 0, 0x53), wait(300), send(1, 0, 0x52), wait(500)],
+    'mute pin, timed': [send(0x76, 5, 0), wait(1500), send(0x76, 1, 0), wait(1000)],
+    'mute pin, timed while silent': [send(1, 0, 0xA2), wait(500), send(0x76, 5, 0), wait(1500), send(0x30, 1, 1), wait(500)],
+    'mute kept on a sign of life': [send(1, 0, 5), wait(1000), send(1, 0xAA, 0x60), wait(3000), send(1, 0, 5), wait(1500)],
+    'host sound off, lifts by itself': [send(1, 0xAA, 0x71), wait(8000)],
+    'host panel, state request again': [send(1, 0, 0x97), wait(1000), send(1, 0, 0), wait(3000)],
+    'host panel and wake': [send(1, 0, 0x97), wait(1000)] + SUSPEND + [
+        wait(12000), level('B', 12, 0), wait(3500), send(1, 0xAA, 0x60), wait(500), send(1, 0, 0), wait(500), send(1, 0, 0x97), wait(3000)],
+    'host camera': [send(1, 0, 0xC5), wait(1000), send(1, 0, 0xC4), wait(1000)],
+    'host sound off': [send(1, 0xAA, 0x71), wait(1000), send(1, 0xAA, 0x60), wait(9000)],
+})
 COLD = {'cold start': [wait(3500)], 'button lights': [level('B', 12, 0), wait(3000), send(1, 0xAA, 0x60), wait(17000)],
         'cold start, silent host': [level('B', 12, 0), wait(26000)]}
 # Minutes of simulated time each. Run with --slow.
@@ -108,8 +206,15 @@ SLOW = {
     'deep off and wake': SUSPEND + [wait(130000), level('B', 12, 0), wait(3500)],
     'silent host retry limit': [level('B', 12, 1), wait(3000), level('B', 12, 0), wait(3000), send(1, 0xAA, 0x70), wait(150000)],
 }
+AMP = (r'B13=1 at \d+/\d+ ms', 'on up to 0.5 s later: the original waits 6 to 7 s after the host asks for the state, this 6.5 s')
 # Scenario: (pattern that a whole problem line must match, reason).
 ACCEPTED = {
+    'antenna and short ignition loss': (r'final pins B6 0/1|C13=1 at .*',
+        'the original skips the early return of the sound only just after a start'),
+    'mute and low supply': (r'C13=1 at 3111/3000 ms', 'the panel returns 0.1 s earlier'),
+    'heartbeat and ignition off': (r'A13=1 at 1511/\d+ ms', 'the ignition loss is recognized within 11 ms of the 10 s mark, so either order can win'),
+    'amp after start': AMP, 'amp and ignition off': AMP, 'amp and low supply': AMP, 'amp and soft off': AMP,
+    'amp and host power cycle': AMP,
     'cmd init': (r'frames only in original: \[\]; only here: .*',
                  'a restarted host gets the full state again instead of silence'),
     'host never answers': (r'final pins .*|frames only in original: .*|.* at \d+/\d+ ms',
@@ -118,6 +223,32 @@ ACCEPTED = {
     'silent host retry limit': (r'(B15|C13)=[01] at \d+/\d+ ms', 'each step up to 3 s earlier, same number of retries'),
     'host power cycle': (r'A13=1 at .*', 'the line shared with the debug port is driven 1.3 s earlier'),
 }
+
+# The original sends its clock, 0D with six bytes, once after a full power cycle of the host.
+ACCEPTED.update({name + ' after host power cycle': (r"frames only in original: \['0d00000000001c'\]; only here: \[\]",
+                                                   'no clock is kept here, so none is reported')
+                 for name in ('antenna', 'amplifier', 'handbrake')})
+ACCEPTED.update({name + ' over host power cycle': (r"frames only in original: \['0d000000000019'\]; only here: \[\]",
+                                                  'no clock is kept here, so none is reported')
+                 for name in ('host panel kept', 'host panel, second pair')})
+ACCEPTED['host agrees but never finishes'] = (r'final pins A14 None/0',
+    'the line to the vehicle adapter rests low while everything is off, so that it does not feed the adapter')
+ACCEPTED['audio mute kept over a restart'] = ACCEPTED['cmd init']
+ACCEPTED['host panel, state request again'] = ACCEPTED['cmd init']
+
+
+def settled(machine):
+    """Past the first 10 s, in which the mute line is still a debug pin, with the sound on.
+
+    The original leaves the mute line high at 10 s until the next sound event, and the scenarios
+    for the four lines need it to start from the same level on both sides."""
+    ready(machine)
+    machine.run(1700)
+    machine.send(1, 0, 0xA0)
+    machine.run(800)
+    machine.take()
+    machine.log.clear()
+    return machine
 
 
 def observe(machine, steps):
@@ -199,7 +330,7 @@ def main():
     make = {'original': lambda: Machine(original),
             'replacement': lambda: Machine(installed(original, args.app.read_bytes()), uart_rate=11.5, tim6_per_slice=8)}
     jobs = []
-    for table, prepare in ((SLOW, ready),) if args.slow else ((COLD, lambda m: m), (SCENARIOS, ready)):
+    for table, prepare in ((SLOW, ready),) if args.slow else ((COLD, lambda m: m), (SCENARIOS, ready), (LINES, settled)):
         chosen = {n: s for n, s in table.items() if args.only in n}
         machines = {side: prepare(build()) for side, build in make.items()} if chosen else {}
         for name, steps in chosen.items():

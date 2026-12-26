@@ -323,6 +323,8 @@ public final class OpenFytProtocol {
 
         public boolean acc() { return (digIn & 1) != 0; }
         public boolean reverse() { return (digIn & 2) != 0; }
+        /** The second audio mute (PA13), set by the host or while power is going. */
+        public boolean secondMute() { return (digIn & 8) != 0; }
         public boolean fanOn() { return (digOut & 16) != 0; }
         public boolean unmuted() { return (digOut & 32) != 0; }
         public boolean ampOn() { return (digOut & 64) != 0; }

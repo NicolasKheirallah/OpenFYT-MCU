@@ -14,7 +14,7 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 | PA4 | Rotary knob level | Four levels |
 | PA6, PA7, PB0, PB1 | Steering-key ladders | Scanned in three phases of 5 ms, giving six channels |
 | PB14, PB3, PB15 | Host supply, host power, host power key | Host resumes on a low pulse of the key |
-| PA8 | High while running, low in reverse | Function unknown |
+| PA8 | High while running, low in reverse | Probably the reverse signal to the host. Not confirmed |
 | PB6 | Sound enable | Held low until the host is up |
 | PC13, PC14, PC15 | Panel, accessory output, fan | |
 | PF0, PF1 | Gain bits | |
@@ -22,7 +22,9 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 | PB5, PA15, TIM8 channel 2 | Three lights that cross-fade | Until the host takes over |
 | PA11, PA12 | Infrared output, buzzer | NEC without carrier. 2 kHz for 60 ms |
 | PA9, PA10 | Host serial, 115200 8N1 | |
-| PA13 | Unknown. Shared with the debug port | Stays a debug pin for the first 10 s |
+| PA13 | Audio mute, high is silent. Shared with the debug port | Stays a debug pin for the first 10 s |
+| PB7, PB13 | Antenna supply, amplifier enable | Active high. Follow saved settings |
+| PB10 | Handbrake input | High is on, 50 ms. Pulled up, so an open line reads as on |
 | USART2 | Vehicle adapter | 1200 to 230400 (default 38400), set by the host |
 
 ## Power
@@ -36,6 +38,19 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 7. Low supply turns off panel and sound and holds back flash writes.
 8. The panel line goes off 1.1 s after ignition loss is recognized, even if the ignition returns in between.
 9. Asleep, the controller runs from its internal 8 MHz clock with the PLL, converter and serial ports off, as the original does. In addition the core halts between ticks. It does not use a stop mode. Sleep current is unmeasured.
+
+### Sound and amplifier timing
+
+Observed on the original in the emulator, and followed here unless [listed below](#deliberate-differences).
+
+1. The amplifier comes on 6 to 7 s after the host first asks for the state, however early it was requested. Later requests act at once. After an ignition return the original restores it by itself, again 6 to 7 s after the state request.
+2. Ignition off and low supply mute the sound, then turn the amplifier off 0.1 s later. Soft off and a host restart turn both off together. Mutes do not affect the amplifier. PA13 mutes separately, see [below](#sound-antenna-amplifier-and-handbrake).
+3. Ignition off, low supply and soft off end a mute by the user, with `01 00 00 03`.
+4. `01 AA 60` and `56` end the mute of `71`. Only `56` also ends one by the user.
+5. After an ignition return the sound comes back 0.9 s after the panel once the host has reported in. If the ignition was away for less than 1.1 s it does not wait for the host. Otherwise it returns after 7.1 s.
+6. The antenna supply stays on for 3.1 s after ignition off or low supply, then returns with the panel.
+7. The buzzer works while muted. With `01 00 53` there is neither a beep nor a reply.
+8. `01 A1 02 5A` follows 0.1 s after the source leaves `10`, except to `17` or `1E`.
 
 ### States and events
 
@@ -65,7 +80,11 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `01 AA 5D`, `70` | Power-cycle the host | |
 | `01 00 00` | Send full state | All settings and inputs |
 | `01 00 01` | Soft off | |
-| `01 00 05`, `06`, `52` | Mute, sound on, beep | |
+| `01 AA 56` | Host is up, and ends a mute by the user | `01 00 89 56` |
+| `01 AA 71` | Mute for 2.9 s | |
+| `01 00 05`, `06`, `52` | Mute key, sound on, beep | `01 00 00 02` muted, `03` not, `01 00 31 00` beep |
+| `01 00 56`, `57`, `62`, `63` | Amplifier off, on, antenna off, on | `01 00 56 n`, `01 00 62 n` |
+| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes |
 | `01 09 n` | Send infrared code n | |
 | `01 10 01`, `00`, `02` | Learn steering keys, stop, clear | Levels every 100 ms |
 | `35 k` | Store the held key as k (0 to 17) | `36 k level` |
@@ -79,10 +98,63 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
 | `F1` | OpenFYT policy (`00` get, `01 off val` set, `02 temp` SoC °C fan, `03 r g b night` RGB). **Not original** | Echo / updated state |
 | `F2` | Live ADC, GPIO, backlight, SoC temp and UART2 error snapshot. **Not original** | `F2 01` + 54 bytes |
-| `F3` | Crash (`PC`, `LR`) and 8-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
+| `F3` | Crash (`PC`, `LR`) and 16-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
 | `F4` | Safe maintenance (`01` reset OpenFYT policy, `02` feature mask & version, `03` clear CAN-box counters). **Not original** | `F4 01 00` / `F4 02` mask (4) + version / `F4 03 00` |
 
 Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` sets a clock in the original with no visible effect and is ignored.
+
+## Sound, antenna, amplifier and handbrake
+
+| Host sends | Meaning | Reply |
+|---|---|---|
+| `01 00 A0` | Lift the audio mute (PA13) | `01 00 00 05` |
+| `01 00 A1` | Stay silent after the next interruption | `01 00 00 04` |
+| `01 00 A2` | Silent now | `01 00 00 04` |
+| `01 00 62`, `63` | Antenna off, on. Saved | `01 00 62 n` |
+| `01 00 56`, `57` | Amplifier off, on. Saved | `01 00 56 n` |
+| `01 00 42`, `43` | Handbrake reporting off, on. Saved | `01 00 24 n` |
+
+- The mute line goes high at once when the ignition or supply drops, on soft off and when the host's power is cut. It goes low 3 s after the host asks for the full state, unless the host wants silence. A dip too short to count heals after 3.9 s.
+- `01 AA 71` silences both mute lines at once. They lift by themselves, PB6 after 2.9 s or on `01 AA 60`, PA13 after 5 s.
+- The amplifier comes on 6.5 s after the host first asks for the full state (original: 6 to 7 s), and at once on `57` later on. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle.
+- The antenna comes on once the host has asked for the full state, returns with the panel and goes off 3 s after the ignition or supply is lost.
+- `01 00 06 n` reports the handbrake: 1 on, 0 off. The host allows video on 1. With reporting off it is always 1.
+- **An unconnected handbrake line reads as on, as in the original.** The input cannot tell the two apart. Until the line has been steady for 50 ms after a start it counts as off.
+- For the first 10 s PA13 is a debug pin with only a weak pull-up, in the original too. If high is silent, sound stays off in that time. At 10 s it goes high. A state request made in the last 7 s, or the next `A0`, `30`, `76`, `01 AA 71`, dip or end of a wait lifts it. A board without its own pull could let start-up noise through. Not measured.
+- The three settings are ignored until the host has asked for the full state. All are off by default. An import takes them over from the original.
+
+Observed with the original 2026.07.21 build. The unit's earlier 2023.10.19 build has not been examined.
+
+| Pin | Observed in the machine model | Inferred | Measured on a board |
+|---|---|---|---|
+| PA13 | Level follows `A0`, `A2`, ignition and supply | That it mutes audio, and that high is silent | No |
+| PB7 | Level follows `62`, `63` and the saved setting | Antenna, from the host software's name for the command | No |
+| PB13 | Level follows `56`, `57` and the saved setting | Amplifier, from the host software's name for the command | No |
+| PB10 | Input level changes `01 00 06` | Handbrake, and that high is on, from the host software: it sets the same value to 1 when the car stands still | No |
+
+- `01 00 05` toggles the mute on PB6 and `01 00 06` lifts it. A sign of life from the host (`01 AA 60`) does not lift it. Neither command moves PA13.
+- `76 n` silences PA13 for 10 ms plus 100 ms for each step above 1. `30` lifts it. Neither ends a silence set with `A2`.
+
+### Sound source
+
+`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s. Leaving it for any source but `07` sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored.
+
+## Panel and camera on request
+
+| Host sends | Meaning | Reply |
+|---|---|---|
+| `01 00 97`, `96` | Keep the panel lit, stop keeping it lit | `01 00 96 n`, then `01 00 13 00` lit or `01 00 12 00` dark |
+| `01 00 C7`, `C6` | Panel on, off for now | `01 00 13 00`, `01 00 12 00` |
+| `01 00 C5`, `C4` | Camera on, off | `01 00 23 03`, `01 00 23 02` |
+
+- Each change of the camera output, by reverse or by the host, decides the panel again: lit after `97`, otherwise dark. It is reported each time.
+- A panel kept with `97` stays lit through soft off and a power cycle of the host, and returns after sleep. Only `96` or a restart of this controller ends that.
+- Without `97` the panel goes dark 1 s after a soft off or power-cycle request, together with the shutdown.
+- With the ignition or supply lost, a panel the host lit goes dark after about 1.6 s and returns with the power.
+- The end of a reverse shorter than 2.5 s is still reported with `01 00 04 0E`, 2.5 s after it began.
+- A short press on a steering key is reported 40 ms after it is recognized.
+
+Observed in the machine model with the original 2026.07.21 build. Not measured on a board.
 
 ## Restart
 
@@ -99,8 +171,10 @@ Everything else starts new: power state, learning, queues, uptime, damaged and d
 |---|---|---|
 | Keeps power-cycling a host that never answers with the ignition off | Switches fully off | Battery drain |
 | Ignores a repeated state request | Answers it | A restarted host needs the state |
-| Drives PA13 about 1.3 s later after a host power cycle | Earlier | Function unknown, no benefit in copying |
+| Sends its clock once after a full power cycle of the host | Sends none | No clock is kept |
 | Retries a silent host up to 3 s later each time | Same number of retries, sooner | Not worth copying |
+| Amplifier on 6 to 7 s after the state request | Always 6.5 s | The spread comes from the original's own timer |
+| Just after a start, a short ignition loss keeps the sound off for up to 7.1 s | Sound returns with the panel, as it does later on | No benefit in copying |
 | First infrared code after a start has no leading edge | Has one | The receiver would miss it |
 | Settings in its own area | `0x0800E000`–`0x0800E7FF`, never touches the original's; imports original settings once from `0x0800F000` when blank | Going back keeps the original settings, and first boot preserves learned keys |
 | No start-up image check | Verifies CRC-32 (`image_check`) on every boot and hands over to the bootloader if damaged | Catches truncated or corrupted flashes before driving outputs |
@@ -111,7 +185,7 @@ A frame that does not fit the transmit buffer is dropped whole and counted. Wait
 
 ## Unknown
 
-- The function of PA8, PA13, PB7, PB10 and PB13, and which lights the three PWM outputs drive.
+- Whether PA8 is the reverse signal, how PA13, PB6, PB7, PB10, PB13, PF0 and PF1 are wired on a board, whether switching them is audible, and which lights the three PWM outputs drive.
 - Real supply thresholds, load currents, sleep current and wake latency. The controller itself does not enter a deep sleep mode. It waits for interrupts.
 - Clock accuracy, flash timing, brown-out behavior and electrical noise on a board.
 - Whether other boards or original versions behave the same.

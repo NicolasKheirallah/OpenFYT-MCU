@@ -80,6 +80,9 @@ public final class CompanionTests {
         assert dl.hasCanTotals && dl.busOre == 1 && dl.busFe == 300 && dl.canRx == 65536 && dl.canQueued == 131072
                 && dl.canSent == 9 && dl.canRxDropped == 3 && dl.canTxDropped == 4 && dl.canDamaged == 5 && dl.canTxPin
                 && dl.ampOn() && dl.antOn() && dl.hasAudioDiag && dl.gain == 2 && dl.muteReason == 0x05;
+        assert !dl.secondMute();
+        f2Long[13] |= 8;
+        assert OpenFytProtocol.decodeDiag(f2Long).secondMute();
         assert OpenFytProtocol.EVENT_NAMES[12].equals("CRANK_MUTE");
         assert OpenFytProtocol.EVENT_NAMES[13].equals("AMP");
         assert OpenFytProtocol.EVENT_NAMES[14].equals("MUTE");

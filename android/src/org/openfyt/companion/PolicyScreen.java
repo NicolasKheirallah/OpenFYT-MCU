@@ -113,7 +113,7 @@ public final class PolicyScreen {
         sLowOn = addSlider(pPower, "Low-voltage recovery threshold", "Supply ADC level to resume power (0 uses stock 70)",
                 0, 255, 1, 0, v -> v == 0 ? "Stock (70)" : ("ADC " + v));
         swCrankMute = addSwitch(pPower, "Instant mute during crank dip",
-                "Hardware-mute audio output immediately if supply dips during engine cranking", false);
+                "Mute at once if the supply dips during cranking, until it has been normal for 0.3 s", false);
         swHwRecovery = addSwitch(pPower, "Hardware bootloader chord on boot",
                 "Allow physical panel key chord at cold power-on to enter N32G031 recovery", false);
         catPanels[0] = pPower;
@@ -137,8 +137,8 @@ public final class PolicyScreen {
         // --- Category 2: Audio & Amp ---
         LinearLayout pAudio = new LinearLayout(ctx);
         pAudio.setOrientation(LinearLayout.VERTICAL);
-        sMuteLead = addSlider(pAudio, "ACC-off early mute lead", "Mute PB6 early before entering ACC-off suspend",
-                0, 100, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+        sMuteLead = addSlider(pAudio, "Amplifier hold at power-off", "Keep the amplifier on this long after the mute when the ignition goes off",
+                0, 100, 1, 0, v -> v == 0 ? "Stock (0.1 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sUnmuteLag = addSlider(pAudio, "Pop-free unmute lag", "Delay before releasing hardware mute after boot or wake",
                 0, 100, 1, 9, v -> v == 0 ? "Stock (0.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOnDs = addSlider(pAudio, "AMP ON → unmute delay", "Settle time after enabling external amplifier before unmuting",
@@ -150,9 +150,9 @@ public final class PolicyScreen {
         sBeepMs = addSlider(pAudio, "Key-beep pulse duration", "Length of tactile panel beep tone",
                 0, 50, 1, 0, v -> v == 0 ? "Stock (60 ms)" : ((v * 10) + " ms"));
         swAmpAlwaysOn = addSwitch(pAudio, "Auto-enable external amplifier trigger",
-                "Assert external amplifier power pin whenever the head unit is awake", false);
+                "Turn the amplifier on without a request from Android, 6.5 s after Android starts. An amp-off command still turns it off", false);
         swRevMute = addSwitch(pAudio, "Mute speakers in reverse gear",
-                "Apply hardware mute whenever the reverse signal is active", false);
+                "Mutes all sound in reverse, including parking tones and navigation that play through the speakers", false);
         catPanels[2] = pAudio;
 
         // --- Category 3: Display & RGB ---

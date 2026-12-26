@@ -60,7 +60,7 @@ assert control.describe(b'\x01\0\0\x32').endswith('ignition off')
 assert control.describe(b'\x34\x05\x02').endswith('key 5 long')
 assert control.describe(b'\x34\x05\x03').endswith('key 5 double-click')
 for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', ''),
-            ('config', '20', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
+            ('config', '21', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
     assert run(sim, *bad)[0] == 2, bad
 # Installation needs both files to be valid and the typed confirmation, before anything is opened.
 assert run('/nonexistent', 'install', update)[0] == 2

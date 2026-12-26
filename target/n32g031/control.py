@@ -83,14 +83,14 @@ def describe(payload):
                 number(37, 4), number(41, 4), number(45, 4), number(29, 2), number(31, 2), number(33, 2),
                 number(35, 2), number(49, 2), number(51, 2), number(53, 2), 'on' if payload[55] else 'off')
         if len(payload) >= 58:
-            text += ' audio(gain=%d mute_mask=0x%02X)' % (payload[56], payload[57])
+            text += ' audio(gain=%d mute_mask=0x%02X pa13=%s)' % (payload[56], payload[57], 'MUTE' if payload[13] & 8 else 'ON')
     elif payload[:2] == b'\xf3\x01' and len(payload) >= 13:
         pc = int.from_bytes(payload[2:6], 'big')
         lr = int.from_bytes(payload[6:10], 'big')
         bus_err = int.from_bytes(payload[10:12], 'big')
         count = payload[12]
         names = {1: 'boot', 2: 'acc_on', 3: 'acc_off', 4: 'low_v', 5: 'sleep',
-                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err', 12: 'crank_mute'}
+                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err', 12: 'crank_mute', 13: 'amp', 14: 'mute'}
         evts = []
         for i in range(count):
             off = 13 + 4 * i

@@ -115,7 +115,7 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin report
 # Live 10-channel ADC, GPIO, backlight, SoC temp, and UART2 error snapshot (0xF2)
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin diag
 
-# Crash PC/LR and last 8 lifecycle events (0xF3)
+# Crash PC/LR and last 16 events, including amplifier and mute changes (0xF3)
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
 
 # Supported feature bitmask and version string (0xF4 02)
@@ -133,6 +133,10 @@ python3 target/n32g031/control.py PORT config
 # Crank-dip ride-through of 2.0 s (offset 2 = 20 tenths) + instant crank mute + gamma backlight (offset 16 = 3)
 python3 target/n32g031/control.py PORT config 2 20
 python3 target/n32g031/control.py PORT config 16 3
+
+# Sound: unmute 2.0 s later (offset 7), wait 0.5 s after the amplifier comes on (offset 17)
+python3 target/n32g031/control.py PORT config 7 20
+python3 target/n32g031/control.py PORT config 17 5
 
 # Persistent 60-second ACC-off suspend grace (offset 3 = 60 s)
 python3 target/n32g031/control.py PORT config 3 60
@@ -167,7 +171,7 @@ The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.o
 
 - **Dashboard:** Shows FYT `com.syu.ms` connection status, MCU version string, `0xF0` health and trial state, `0xF2` live 10-channel ADC/GPIO/UART2 diagnostics, and an optional 5-second SoC temperature feed (`/sys/class/thermal`) for closed-loop fan control.
 - **Policy (F1):** Read, edit, apply, and reset all 24 `Policy` bytes and custom RGB settings.
-- **Black-Box (F3):** Displays the last fault `PC`/`LR`, `USART2` error count, 8-entry event log, and `0xF4 02` feature bitmask.
+- **Black-Box (F3):** Displays the last fault `PC`/`LR`, `USART2` error count, 16-entry event log, and `0xF4 02` feature bitmask.
 - **Route B Updater:** Picks or opens a `Stm32ud.bin` file, runs the same pre-flight checks as `bench.py` (`UpdateValidator`: additive `0xFF` byte sum, `N32G031` family header, Cortex-M0 vectors, `_L7870_` tag, SHA-256, and `OFCK` CRC-32), requires typed `FLASH MCU` confirmation, and invokes `com.syu.ms` main-module command `27` with fixed arguments `{3, 0, 0}`.
 
 Build and install (requires JDK 21 and Android SDK platform 35, no Gradle needed):

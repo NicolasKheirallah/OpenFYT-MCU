@@ -43,7 +43,7 @@ static void write_page(unsigned page, const uint8_t *t) {
 }
 static void sample_table(uint8_t *t) {
     memset(t,0xFF,TABLE);
-    t[0]=4; t[1]=t[2]=t[6]=0;
+    t[0]=0xFF&~LINE_ANTENNA; t[1]=t[2]=t[6]=0;
     t[3]=0x55; t[4]=0x08; t[5]=0x01;
     /* Steering: six channels of 18 keys from offset 7. */
     for(unsigned ch=0;ch<6;++ch) t[7+18*ch+4]=(uint8_t)(0x40+ch);
@@ -61,6 +61,7 @@ static void sample_table(uint8_t *t) {
 }
 static void sample_settings(Settings *s) {
     settings_default(s);
+    s->lines=LINE_AMP|LINE_HANDBRAKE;            /* Bits without a known line stay behind. */
     s->mask=0x55; s->bits[0]=0x08; s->bits[1]=0x01;
     for(unsigned ch=0;ch<6;++ch) s->steering[4][ch]=(uint8_t)(0x40+ch);
     s->steering[0][2]=0x80; s->steering[17][5]=0x20;
@@ -108,6 +109,7 @@ static void rejected(void) {
 }
 static void partial(void) {
     uint8_t t[TABLE]; sample_table(t);
+    t[0]=0xFF; with(t); CHECK(imports()); CHECK(!got.lines); sample_table(t);
     /* Values out of range fall back one field or one group at a time. */
     t[158]=101; t[159]=4; t[221]=60; t[224+3]=7;
     with(t); CHECK(imports()); CHECK(settings_valid(&got));

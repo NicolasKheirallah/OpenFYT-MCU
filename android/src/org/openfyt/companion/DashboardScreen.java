@@ -438,10 +438,11 @@ public final class DashboardScreen {
         if (d.hasAudioDiag) {
             if (d.gain != selectedGain) setGainSelected(d.gain);
             String reason = OpenFytProtocol.decodeMuteReason(d.muteReason);
-            muteReasonView.setText(d.muteReason == 0
-                    ? "Mute state: Unmuted"
+            boolean silent = d.muteReason != 0 || d.secondMute();
+            muteReasonView.setText(!silent ? "Mute state: Unmuted"
+                    : d.muteReason == 0 ? "Muted (second mute, PA13)"
                     : String.format(Locale.US, "Muted (%s · 0x%02X)", reason, d.muteReason));
-            muteReasonView.setTextColor(d.muteReason == 0 ? M3Tokens.ON_SURFACE_VARIANT : M3Tokens.WARNING);
+            muteReasonView.setTextColor(!silent ? M3Tokens.ON_SURFACE_VARIANT : M3Tokens.WARNING);
         } else {
             muteReasonView.setText(d.unmuted() ? "Mute state: Unmuted" : "Mute state: Muted");
             muteReasonView.setTextColor(M3Tokens.ON_SURFACE_VARIANT);

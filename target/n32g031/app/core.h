@@ -6,7 +6,7 @@
 /* Head-unit controller logic without hardware access. The board calls core_byte for
  * host bytes, core_bus for vehicle-adapter bytes, and core_tick once per millisecond,
  * then applies core->out. See specifications/head-unit.md. */
-enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=512, EVENTS_MAX=8 };
+enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=512, EVENTS_MAX=16, SOURCE_NONE=0x0E };
 
 /* OpenFYT extended policy (24 bytes; defaults keep 100% stock-identical behavior). */
 typedef struct {
@@ -37,20 +37,24 @@ typedef struct {
     uint8_t panel[PANEL_ROWS][PANEL_KEYS][2];   /* Level, key id. Id 0xFF: free. */
     uint8_t mask, bits[2], backlight, gain;
     uint8_t window[4], tuple[4], threshold[2], protocol[2], baud[3];
-    uint8_t can_opt, reserved;
+    uint8_t can_opt;
+    uint8_t lines;                              /* LINE_ bits. */
     Policy policy;
 } Settings;
+/* The original's own bit numbers, so an import copies them. */
+enum { LINE_AMP=1, LINE_ANTENNA=2, LINE_HANDBRAKE=0x10, LINES=LINE_AMP|LINE_ANTENNA|LINE_HANDBRAKE };
 void settings_default(Settings *settings);
 bool settings_valid(const Settings *settings);
 
 typedef struct {
-    bool acc, reverse;                          /* True when active. */
+    bool acc, reverse, handbrake;               /* True when active. */
     uint8_t supply, light, panel[PANEL_ROWS], knob, steering[CHANNELS];
 } Inputs;
 
 typedef enum { PIN_LOW, PIN_HIGH, PIN_RELEASED } Pin;
 typedef struct {
-    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, gain0, gain1, spare, amp, ant;
+    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, gain0, gain1, antenna, amp;
+    Pin mute;                                   /* High silences the sound. Released: still a debug pin. */
     bool beep, sleep, bootloader, save;
     uint8_t backlight;                          /* Percent. */
     uint8_t color[3];                           /* Button lights, 0 to 254. */
@@ -71,7 +75,7 @@ typedef struct { uint16_t up_s; uint8_t code, arg; } EventLog;
 enum {
     EVT_BOOT=1, EVT_ACC_ON=2, EVT_ACC_OFF=3, EVT_LOW_VOLT=4, EVT_SLEEP=5,
     EVT_WAKE=6, EVT_HOST_RESTART=7, EVT_FAN_ON=8, EVT_FAN_OFF=9, EVT_BOOTLOADER=10,
-    EVT_BUS_ERR=11, EVT_CRANK_MUTE=12
+    EVT_BUS_ERR=11, EVT_CRANK_MUTE=12, EVT_AMP=13, EVT_MUTE=14
 };
 enum { POLICY_GAMMA=1, POLICY_CRANK_MUTE=2, POLICY_HW_RECOVERY=4, POLICY_BUS_CHECK=8, POLICY_AMP_ALWAYS_ON=16, POLICY_REV_MUTE=32 };
 
@@ -89,16 +93,23 @@ typedef struct {
     Health health;
     Power power;
     uint32_t now, since, off_since, low_since, ok_since, alive_since, second_at;
-    uint32_t reverse_at, reverse_since, dirty_at, mute_at, temp_mute_until, spare_until, spare_rise_until, amp_on_at, amp_off_until, panel_at, beep_until, soft_at, reboot_at, learn_at, bus_at, heartbeat_at, color_at, panel_end;
+    uint32_t reverse_at, reverse_since, dirty_at, mute_at, sound_at, amp_at, amp_on_at, amp_off_until, temp_mute_until, panel_at, beep_until, soft_at, reboot_at, learn_at, bus_at, heartbeat_at, color_at, panel_end;
     uint32_t off_limit, dropped, bad_frames;
     uint16_t wait, panel_wait;
     uint8_t cycles, seconds, reverse_left;
-    bool panel_ending, resuming, acc, reverse, reverse_shown, low, started, alive, ready, soft, muted, user_muted, dirty, reboot, panel_on;
-    bool panel_host, amp_on, amp_explicit_off, ant_on, cam_host, beep_off, rtc_set, crank_mute_logged;
-    uint8_t acc_pulse, mute_reason, rtc[6];
+    bool panel_ending, resuming, acc, reverse, reverse_shown, reverse_due, low, started, alive, ready, soft, muted, user_muted, dirty, reboot, panel_on;
+    bool beep_off, rtc_set, crank_mute_logged;
+    bool call;
+    uint8_t source, acc_pulse, mute_reason, rtc[6];
+    bool panel_host, panel_keep, cam_host;      /* Asked for by the host. Kept until it takes that back. */
+    bool camera, panel_low;
+    bool silent, dipped, sound_due, host_silent, amp_due, amp_want, amp_explicit_off, handbrake;
+    bool greeted;                               /* The host has been told that this controller started. */
+    bool host_back, crank_held;                 /* host_back: spoke since the ignition returned, or it was away only briefly. */
+    uint32_t ready_at, crank_at, radio_at, lost_at;
     bool learning, panel_learning;
     uint8_t panel_pending, panel_down;
-    Debounce acc_filter, reverse_filter, steer_filter, panel_filter[PANEL_ROWS];
+    Debounce acc_filter, reverse_filter, brake_filter, steer_filter, panel_filter[PANEL_ROWS];
     Press press;
     uint8_t steering_seen, knob, baseline[CHANNELS], base_count;
     uint8_t heartbeat;                          /* Seconds in which the host must repeat it. 0xFF: off. */

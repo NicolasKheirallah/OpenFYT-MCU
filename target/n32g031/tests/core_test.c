@@ -14,6 +14,8 @@ static unsigned out_length;
 
 static void drain(void) { int v; out_length=0; while((v=core_host_tx(&c))>=0) if(out_length<sizeof out) out[out_length++]=(uint8_t)v; }
 static void run(unsigned ms) { while(ms--) { core_tick(&c,&quiet); c.out.infrared=0; if(!(ms%50)) drain(); } }
+/* Without collecting what is sent, which the next drain() then returns in one piece. */
+static void ticks(unsigned ms) { while(ms--) core_tick(&c,&quiet); }
 static void bytes(const uint8_t *p, unsigned n) { while(n--) core_byte(&c,*p++); }
 static unsigned pack(uint8_t *to, const uint8_t *payload, unsigned n) {
     uint8_t check=(uint8_t)(n>>8^n);
@@ -41,7 +43,7 @@ static void link_rules(void) {
     CHECK(SAID(1,0,0,0x10)); CHECK(c.bad_frames>0);
     /* An unfinished frame must not hold back the next one for good. */
     const uint8_t cut[]={0x88,0x55,1,0,9}; bytes(cut,sizeof cut); run(400); SEND(1,0,0x1C); drain();
-    CHECK(SAID(1,0,0,0x10));
+    CHECK(SAID(1,0,0,0x11));
     /* Impossible lengths. */
     const uint8_t zero[]={0x88,0x55,0,0,0}, huge[]={0x88,0x55,0xFF,0xFF,1}; bytes(zero,5); bytes(huge,5);
     SEND(1,0,0x1C); drain(); CHECK(SAID(1,0,0,0x10));
@@ -100,6 +102,53 @@ static void power_rules(void) {
     CHECK(!saved); quiet.supply=0xFF;
     for(int i=0;i<5000;++i) { run(1); saved|=c.out.save; }
     CHECK(saved);
+}
+static void sound_and_lines(void) {
+    /* A handbrake line that has not settled yet never counts as on. */
+    Settings s; settings_default(&s); s.lines=LINE_HANDBRAKE; core_init(&c,&s,"test"); CHECK(!c.handbrake);
+    /* Silent until the host has asked for the full state, then audible without a command. */
+    start(); run(8000); CHECK(c.out.mute==PIN_HIGH);
+    SEND(1,0,0x63); drain(); CHECK(!SAID(1,0,0x62,1) && c.out.antenna==PIN_LOW);   /* Not ready yet. */
+    SEND(1,0,0); run(2900); CHECK(c.out.mute==PIN_HIGH); run(200); CHECK(c.out.mute==PIN_LOW);
+    /* The host's silence holds until it is lifted. */
+    SEND(1,0,0xA2); run(1); CHECK(c.out.mute==PIN_HIGH); run(20000); CHECK(c.out.mute==PIN_HIGH);
+    SEND(1,0,0); drain(); CHECK(SAID(1,0,0,4)); run(10000); CHECK(c.out.mute==PIN_HIGH);
+    SEND(1,0,0xA0); run(1); CHECK(c.out.mute==PIN_LOW);
+    /* Cranking: a dip too short to restart anything silences at once and heals on its own. */
+    quiet.acc=false; run(1); CHECK(c.out.mute==PIN_HIGH); run(200); quiet.acc=true; run(4200);
+    CHECK(c.out.mute==PIN_LOW && c.power==PWR_RUN);
+    /* While the host wants silence, a dip does not lift it. */
+    SEND(1,0,0xA2); quiet.acc=false; run(200); quiet.acc=true; run(20000); CHECK(c.out.mute==PIN_HIGH);
+    SEND(1,0,0xA0); run(4200); CHECK(c.out.mute==PIN_LOW);
+    /* Antenna and amplifier follow their settings, and no others change. */
+    SEND(1,0,0x63); SEND(1,0,0x57); run(1);
+    CHECK(c.out.antenna==PIN_HIGH && c.out.amp==PIN_HIGH && c.set.lines==(LINE_ANTENNA|LINE_AMP));
+    SEND(1,0,0x62); SEND(1,0,0x56); run(1);
+    CHECK(c.out.antenna==PIN_LOW && c.out.amp==PIN_LOW && !c.set.lines);
+    /* A repeated state request does not restart the amplifier's wait or switch it off. */
+    start(); SEND(1,0,0); SEND(1,0,0x57); run(4000); SEND(1,0,0); run(2400); CHECK(c.out.amp==PIN_LOW);
+    run(200); CHECK(c.out.amp==PIN_HIGH); SEND(1,0,0); run(10); CHECK(c.out.amp==PIN_HIGH);
+    SEND(1,0,0x56);
+    /* The idle source silences for 1.9 s. */
+    run(8000); SEND(1,0,0x10); run(1800); CHECK(c.out.mute==PIN_HIGH); run(200); CHECK(c.out.mute==PIN_LOW);
+    /* Off before the amplifier may come on: it must stay off. */
+    SEND(1,0,0x57); SEND(1,0,0); SEND(1,0,0x56); run(10000); CHECK(c.out.amp==PIN_LOW);
+    /* An early state request does not lift the mute at 10 s. The next command does. */
+    start(); SEND(1,0,0); run(12000); CHECK(c.out.mute==PIN_HIGH); SEND(1,0,0xA0); run(1); CHECK(c.out.mute==PIN_LOW);
+    /* The start notice goes out once: the host may reset its volume on it. */
+    start(); SEND(1,0,0); drain(); CHECK(SAID(1,0,0x11,0xDD));
+    SEND(1,0,0); drain(); CHECK(SAID(1,0,0x96,0) && !SAID(1,0,0x11,0xDD));
+    /* Handbrake: on unless the setting is on and the line says otherwise. */
+    quiet.handbrake=false; run(200); drain(); CHECK(!SAID(1,0,6,0));
+    SEND(1,0,0x43); drain(); CHECK(SAID(1,0,6,0));
+    quiet.handbrake=true; run(48); CHECK(!c.handbrake); run(4); CHECK(c.handbrake && SAID(1,0,6,1));
+    quiet.handbrake=false; run(52); CHECK(!c.handbrake && SAID(1,0,6,0));
+    SEND(1,0,0x42); drain(); CHECK(!c.set.lines);
+    /* Asleep the lines are let go and the mute line rests low. */
+    SEND(1,0,0x63); SEND(1,0,0x57);
+    quiet.acc=false; run(500+30000+120000+100);
+    CHECK(c.out.sleep && c.out.antenna==PIN_RELEASED && c.out.amp==PIN_RELEASED && c.out.mute==PIN_LOW);
+    quiet.acc=true; run(6000); CHECK(c.out.mute==PIN_HIGH && c.out.amp==PIN_LOW && c.out.antenna==PIN_HIGH);
 }
 
 /* Flash with failures: power stops after a number of operations, and words can go bad. */
@@ -174,7 +223,8 @@ static void extensions(void) {
     /* 1.2 s crank dip: instant mute engages, but low-supply shutdown does NOT trigger (ride-through 2.0 s). */
     quiet.supply=40; run(1200);
     CHECK(!c.low && c.out.unmute==PIN_LOW);
-    quiet.supply=200; run(50);
+    quiet.supply=200; run(50); CHECK(c.out.unmute==PIN_LOW);
+    run(300);
     CHECK(!c.low && c.out.unmute==PIN_HIGH);
     /* Closed-loop thermal fan: fail-safe ON before first temp, 50 C -> off, 70 C -> on, 50 C -> off, 60 s silence -> fail-safe on. */
     run(1); CHECK(c.out.fan==PIN_HIGH);
@@ -214,7 +264,7 @@ static void extensions(void) {
     SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
     CHECK(c.heard==0);
     drain();
-    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,1,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
+    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,9,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
         0,0,0,0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, 0,0, 0,0, 0, 0,0));
     CHECK(out_length>40);
     /* mute_lead_ds extends reboot mute lead time past T_SHUTDOWN (1.0 s -> 1.5 s). */
@@ -238,7 +288,7 @@ static void host_outputs(void) {
     quiet=(Inputs){.acc=true, .supply=200, .light=200, .panel={0xFF,0xFF}, .knob=0xFF, .steering={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}};
     core_init(&c,0,"OpenFYT-out");
     run(3000);
-    CHECK(c.out.panel==PIN_HIGH && c.out.amp==PIN_LOW && c.out.ant==PIN_LOW && c.out.camera==PIN_HIGH);
+    CHECK(c.out.panel==PIN_HIGH && c.out.amp==PIN_LOW && c.out.antenna==PIN_LOW && c.out.camera==PIN_HIGH);
     SEND(0x01,0,0); run(2);
     CHECK(c.out.panel==PIN_LOW);
     drain();
@@ -250,14 +300,41 @@ static void host_outputs(void) {
     CHECK(c.out.panel==PIN_HIGH && SAID(0x01,0,0x13,0));
     SEND(0x01,0,0xC6); run(2);
     CHECK(c.out.panel==PIN_LOW && SAID(0x01,0,0x12,0));
+    /* A short reverse is still reported once its delay is over. */
+    quiet.reverse=true; run(600); quiet.reverse=false; run(1800); CHECK(!SAID(0x01,0,4,0x0E));
+    for(unsigned i=0;i<200 && !SAID(0x01,0,4,0x0E);++i) { core_tick(&c,&quiet); drain(); }
+    CHECK(SAID(0x01,0,4,0x0E));
+    /* A panel lit with C7 goes dark at the next camera change. One lit with 97 stays lit. */
+    SEND(0x01,0,0xC7); run(2); drain();
+    SEND(0x01,0,0xC5); run(2);
+    CHECK(c.out.panel==PIN_LOW && SAID(0x01,0,0x12,0));
+    SEND(0x01,0,0x97); run(2); drain();
+    SEND(0x01,0,0xC4); run(2);
+    CHECK(c.out.panel==PIN_HIGH && SAID(0x01,0,0x13,0) && !SAID(0x01,0,0x12,0));
+    drain(); SEND(0x01,0,0); run(2);
+    CHECK(c.out.panel==PIN_HIGH && SAID(0x01,0,0x96,1));
+    /* Low supply: dark after a delay, lit again by itself. */
+    quiet.supply=0x30; run(1400); CHECK(c.out.panel==PIN_HIGH);
+    run(400); CHECK(c.out.panel==PIN_LOW);
+    quiet.supply=200; run(1400); CHECK(c.out.panel==PIN_HIGH);
+    /* It also outlasts a restart of the host. */
+    SEND(0x01,0xAA,0x60); run(100); SEND(0x01,0,0); run(100); SEND(0x01,0xAA,0x70); run(900); CHECK(c.out.panel==PIN_HIGH);
+    run(9500); CHECK(c.out.panel==PIN_HIGH && c.power==PWR_RUN);
+    SEND(0x01,0xAA,0x60); run(100); SEND(0x01,0,0); run(100); CHECK(c.out.panel==PIN_HIGH);
+    SEND(0x01,0,0x96); run(2); CHECK(c.out.panel==PIN_LOW);
+    /* One lit with C7 goes dark with the host, not a second earlier. */
+    SEND(0x01,0,0xC7); run(2); SEND(0x01,0xAA,0x70); run(900); CHECK(c.out.panel==PIN_HIGH);
+    run(200); CHECK(c.out.panel==PIN_LOW);
+    run(9500); SEND(0x01,0xAA,0x60); run(100); SEND(0x01,0,0); run(100); CHECK(c.out.panel==PIN_LOW);
+    run(4600);                                   /* The amplifier waits after the state request. */
     SEND(0x01,0,0x57); run(2);
     CHECK(c.out.amp==PIN_HIGH && SAID(0x01,0,0x56,1));
     SEND(0x01,0,0x56); run(2);
     CHECK(c.out.amp==PIN_LOW && SAID(0x01,0,0x56,0));
     SEND(0x01,0,0x63); run(2);
-    CHECK(c.out.ant==PIN_HIGH && SAID(0x01,0,0x62,1));
+    CHECK(c.out.antenna==PIN_HIGH && SAID(0x01,0,0x62,1));
     SEND(0x01,0,0x62); run(2);
-    CHECK(c.out.ant==PIN_LOW && SAID(0x01,0,0x62,0));
+    CHECK(c.out.antenna==PIN_LOW && SAID(0x01,0,0x62,0));
     SEND(0x01,0,0xC5); run(2);
     CHECK(c.out.camera==PIN_LOW && SAID(0x01,0,0x23,3) && SAID(0x01,0,0x12,0));
     SEND(0x01,0,0xC4); run(2);
@@ -317,25 +394,32 @@ static void host_outputs(void) {
     /* temp_mute_ds=5 (500 ms): 01 AA 71 mutes for 500 ms instead of stock 2900 ms. */
     SEND(0x01,0xAA,0x71); run(200); CHECK(c.out.unmute==PIN_LOW);
     run(350); CHECK(c.out.unmute==PIN_HIGH);
-    /* beep_ms_10=2 (20 ms) and muted suppresses beep. */
+    /* beep_ms_10=2 (20 ms). A mute does not silence the buzzer, 01 00 53 does. */
     SEND(0x01,0,0x52); run(10); CHECK(c.out.beep);
     run(15); CHECK(!c.out.beep);
     SEND(0xF4,1); run(2);
-    /* Audio source replies: 01 00 1B (ARM 0x0E), 01 00 DE (0x06), 01 00 12 (Radio + A1 02 5A), 01 00 1E (BT + 00 11). */
+    /* Sound sources are reported when they change. A call is reported when it starts and ends. */
+    SEND(0x01,0,0x1B); run(2); drain(); SEND(0x01,0,0x1B); run(2); CHECK(!SAID(0x01,0,4,0x0E));
+    drain(); SEND(0x01,0,0x12); run(2); CHECK(SAID(0x01,0,4,1) && !SAID(0x01,0,0,0x11));
+    drain(); SEND(0x01,0,0x12); run(2); CHECK(!SAID(0x01,0,4,1));
     drain(); SEND(0x01,0,0x1B); run(2); CHECK(SAID(0x01,0,4,0x0E));
-    drain(); SEND(0x01,0,0xDE); run(2); CHECK(SAID(0x01,0,4,6));
-    drain(); SEND(0x01,0,0x12); run(2); CHECK(SAID(0x01,0,4,1) && SAID(0x01,0xA1,2,0x5A));
+    drain(); SEND(0x01,0,0x1C); run(2); CHECK(SAID(0x01,0,0,0x10));
     drain(); SEND(0x01,0,0x1E); run(2); CHECK(SAID(0x01,0,4,7) && SAID(0x01,0,0,0x11));
+    SEND(0x01,0,0x1C); drain(); SEND(0x01,0,0x1C); run(2); CHECK(SAID(0x01,0,0,0x11) && SAID(0x01,0,0x10,7));
+    SEND(0x01,0,0x1E);
+    SEND(0x01,0,0x1B);
     /* announce() reports live amp_on state (01 00 56 01) instead of hardcoded 0. */
     SEND(0x01,0,0x57); run(2); CHECK(c.out.amp==PIN_HIGH);
     drain(); SEND(0x01,0,0); run(2); CHECK(SAID(0x01,0,0x56,1));
-    /* PA13 (spare) responds to 01 00 35, 01 00 A2, op 0x30, and timed op 0x76. */
-    c.out.spare=PIN_HIGH;
-    SEND(0x01,0,0x35); run(2); CHECK(c.out.spare==PIN_LOW);
-    SEND(0x01,0,0xA2); run(2); CHECK(c.out.spare==PIN_HIGH);
-    SEND(0x30,0); run(2); CHECK(c.out.spare==PIN_LOW);
-    SEND(0x76,1); run(2); CHECK(c.out.spare==PIN_HIGH);
-    run(20); CHECK(c.out.spare==PIN_LOW);
+    /* PA13: 76 n silences for a moment. 05 and 35 leave it alone, and silence the host asked for stays. */
+    run(9000); CHECK(c.out.mute==PIN_LOW);
+    SEND(0x76,1,0); run(2); CHECK(c.out.mute==PIN_HIGH);
+    run(20); CHECK(c.out.mute==PIN_LOW);
+    SEND(0x01,0,5); run(1500); CHECK(c.out.mute==PIN_LOW);
+    SEND(0x01,0,5); run(1000);
+    SEND(0x01,0,0xA2); run(2); CHECK(c.out.mute==PIN_HIGH);
+    SEND(0x01,0,0x35); SEND(0x30,1,1); SEND(0x76,0,0); run(50); CHECK(c.out.mute==PIN_HIGH);
+    SEND(0x01,0,0xA0); run(2); CHECK(c.out.mute==PIN_LOW);
     /* CANbus RX flushes immediately on complete 0x2E / 0x5A 0xA5 frames, and 6 ms after the first byte of anything else. */
     drain();
     core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x02);
@@ -382,6 +466,102 @@ static void host_outputs(void) {
     SEND(0x61,0x12,0x34); run(2);
     CHECK(c.set.can_opt==0 && SAID(0x01,0,0x7A,0));
     quiet=saved_quiet;
+}
+
+/* -- Sound and amplifier ---------------------------------------------- */
+static void playing(uint8_t flags) {
+    quiet=(Inputs){.acc=true, .supply=200, .light=200, .panel={0xFF,0xFF}, .knob=0xFF, .steering={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}};
+    core_init(&c,0,"audio"); c.set.policy.flags=flags;
+    run(4000); SEND(1,0xAA,0x60); run(100); SEND(1,0,0); SEND(1,0,0x57); run(7000); drain();
+    CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+}
+static uint8_t last_arg(uint8_t code) {
+    for(unsigned i=1;i<=c.event_count;++i) {
+        const EventLog *e=&c.events[(c.event_head+EVENTS_MAX-i)%EVENTS_MAX];
+        if(e->code==code) return e->arg;
+    }
+    return 0xEE;
+}
+static void amplifier(void) {
+    Inputs saved=quiet;
+    /* Held back until the host has been up for a while, also with the policy that switches it on. */
+    quiet.acc=true; quiet.supply=200;
+    core_init(&c,0,"audio"); c.set.policy.flags=POLICY_AMP_ALWAYS_ON;
+    run(6000); CHECK(c.out.amp==PIN_LOW);
+    SEND(1,0xAA,0x60); run(10); SEND(1,0,0); run(6400); CHECK(c.out.amp==PIN_LOW);
+    run(200); CHECK(c.out.amp==PIN_HIGH && last_arg(EVT_AMP)==1);
+    SEND(1,0,0x56); run(2); CHECK(c.out.amp==PIN_LOW && last_arg(EVT_AMP)==0);
+    /* The policy alone also keeps it on until the sound is off. */
+    for(int low=0;low<2;++low) {
+        quiet.acc=true; quiet.supply=200; core_init(&c,0,"audio"); c.set.policy.flags=POLICY_AMP_ALWAYS_ON;
+        run(4000); SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+        if(low) quiet.supply=40; else quiet.acc=false;
+        run(550); CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
+        run(60); CHECK(c.out.amp==PIN_LOW);
+    }
+    quiet.acc=true; quiet.supply=200;
+    /* Ignition off: the sound goes first, the amplifier 0.1 s later. It returns by itself. */
+    playing(0);
+    quiet.acc=false; run(502); CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
+    run(100); CHECK(c.out.amp==PIN_LOW && last_arg(EVT_AMP)==2);
+    run(3000); quiet.acc=true; run(1000); SEND(1,0xAA,0x60); run(3000); SEND(1,0,0); run(6000); CHECK(c.out.amp==PIN_LOW);
+    run(600); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+    /* Low supply, soft off and a host restart. */
+    playing(0); quiet.supply=40; run(700); CHECK(c.low && c.out.amp==PIN_LOW);
+    playing(0); SEND(1,0,1); run(2); CHECK(c.out.amp==PIN_LOW && c.out.unmute==PIN_LOW);
+    playing(0); SEND(1,0xAA,0x70); run(2); CHECK(c.out.amp==PIN_LOW && c.out.unmute==PIN_LOW);
+    /* mute_lead_ds keeps it on longer after the mute. The next power state ends that in any case. */
+    playing(0); SEND(0xF1,1,6,10); quiet.acc=false; run(1400); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_LOW);
+    run(200); CHECK(c.out.amp==PIN_LOW);
+    playing(0); SEND(0xF1,1,6,255); SEND(0xF1,1,3,3); quiet.acc=false; run(3700); CHECK(c.power==PWR_ASK && c.out.amp==PIN_LOW);
+    /* Ignition back while the amplifier is about to go off: neither it nor the mute may stick. */
+    playing(0); SEND(0xF1,1,18,20); quiet.acc=false; run(700); CHECK(c.out.amp==PIN_HIGH);
+    quiet.acc=true; run(3000); CHECK(c.out.amp==PIN_LOW && !(c.mute_reason&32));
+    SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+    /* A suspended host finds it as it left it. */
+    playing(0); quiet.acc=false; run(31000); SEND(1,0xAA,0x5F); run(100); SEND(1,0xAA,0x61); run(3000); SEND(1,0xAA,0x62); run(6000);
+    CHECK(c.power==PWR_SLEEP && c.out.amp==PIN_RELEASED);
+    quiet.acc=true; run(4000); CHECK(c.out.amp==PIN_LOW); SEND(1,0xAA,0x60); drain(); SEND(1,0,0); drain(); CHECK(SAID(1,0,0x56,1));
+    run(6600); CHECK(c.out.amp==PIN_HIGH);
+    quiet=saved;
+}
+static void muting(void) {
+    Inputs saved=quiet;
+    /* The second mute shows in the diagnostics, although PB6 is on. */
+    playing(0); SEND(1,0,0xA0); run(2); drain(); SEND(0xF2); drain(); CHECK(out[4]==0xF2 && out[4+13]==1);
+    SEND(1,0,0xA2); run(2); drain(); SEND(0xF2); drain();
+    CHECK(c.out.unmute==PIN_HIGH && out[4]==0xF2 && out[4+13]==9);
+    /* A long unmute lag is applied once, not at every sign of life. */
+    playing(0); SEND(0xF1,1,7,20);
+    for(int i=0;i<10;++i) { SEND(1,0xAA,0x60); for(int k=0;k<500;++k) { run(1); CHECK(c.out.unmute==PIN_HIGH); } }
+    SEND(1,0,5); run(100); SEND(1,0,5); run(1900); CHECK(c.out.unmute==PIN_LOW); run(150); CHECK(c.out.unmute==PIN_HIGH);
+    /* 60 ends the temporary mute but not one by the user. 56 ends both. */
+    playing(0); SEND(1,0xAA,0x71); run(10); CHECK(c.out.unmute==PIN_LOW); SEND(1,0xAA,0x60); run(2); CHECK(c.out.unmute==PIN_HIGH);
+    SEND(1,0,5); run(10); SEND(1,0xAA,0x60); run(10); CHECK(c.out.unmute==PIN_LOW); SEND(1,0xAA,0x56); run(2); CHECK(c.out.unmute==PIN_HIGH);
+    /* Ignition off, low supply and soft off end a mute by the user and say so. */
+    SEND(1,0,5); run(10); drain(); quiet.acc=false; ticks(502); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
+    playing(0); SEND(1,0,5); run(10); drain(); quiet.supply=40; ticks(520); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
+    playing(0); SEND(1,0,5); run(10); drain(); SEND(1,0,1); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
+    /* The mute key while the sound is still on its way back means mute. */
+    playing(0); quiet.acc=false; run(4000); quiet.acc=true; run(200); drain(); SEND(1,0,5); drain(); CHECK(SAID(1,0,0,2));
+    SEND(1,0xAA,0x60); run(9000); CHECK(c.out.unmute==PIN_LOW);
+    SEND(1,0,5); run(950); CHECK(c.out.unmute==PIN_HIGH);
+    /* After a short loss of the ignition the sound follows the panel, without waiting for the host. */
+    playing(0); quiet.acc=false; run(1000); quiet.acc=true; run(3300); CHECK(c.out.unmute==PIN_HIGH);
+    playing(0); quiet.acc=false; run(4000); quiet.acc=true; run(5000); CHECK(c.out.unmute==PIN_LOW); run(3000); CHECK(c.out.unmute==PIN_HIGH);
+    /* A supply at the threshold must not chop the sound. */
+    playing(POLICY_CRANK_MUTE); unsigned edges=0; Pin was=c.out.unmute;
+    for(int i=0;i<40;++i) { quiet.supply=i&1 ? 65 : 64; for(int k=0;k<20;++k) { run(1); edges+=c.out.unmute!=was; was=c.out.unmute; } }
+    CHECK(edges==1); quiet.supply=200; run(310); CHECK(c.out.unmute==PIN_HIGH);
+    /* The antenna supply bridges 3 s, then returns with the panel. */
+    playing(0); SEND(1,0,0x63); quiet.acc=false; run(3000); CHECK(c.out.antenna==PIN_HIGH); run(700); CHECK(c.out.antenna==PIN_LOW);
+    quiet.acc=true; run(1000); CHECK(c.out.antenna==PIN_LOW); run(400); CHECK(c.out.antenna==PIN_HIGH);
+    /* Using the mute key for a while leaves the rest of the log alone. */
+    playing(0); for(int i=0;i<60;++i) { SEND(1,0,5); run(1000); }
+    unsigned mutes=0, boots=0;
+    for(unsigned i=0;i<c.event_count;++i) { mutes+=c.events[i].code==EVT_MUTE; boots+=c.events[i].code==EVT_BOOT; }
+    CHECK(boots==1 && mutes<=4 && last_arg(EVT_MUTE)==0);
+    quiet=saved;
 }
 
 /* -- Vehicle adapter -------------------------------------------------- */
@@ -511,7 +691,7 @@ static void adapter_commands(void) {
     c.health.bus_fe=16; run(2); CHECK(c.event_count==events+2);
 }
 int main(void) {
-    link_rules(); limits(); power_rules(); storage(); start(); hostile_input(); extensions(); host_outputs();
+    link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
     adapter_framing(); adapter_load(); adapter_filter(); adapter_commands();
     if(failures) printf("%d failures\n",failures); else puts("core and storage: ok");
     return failures!=0;

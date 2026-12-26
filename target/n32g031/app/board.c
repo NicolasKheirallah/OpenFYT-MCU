@@ -309,7 +309,7 @@ static void steering_scan(Inputs *in) {
 static bool slow;
 static void sample(Inputs *in) {
     uint32_t b=GPIO(B,0x10);
-    in->acc=!(b>>12&1); in->reverse=!(b>>2&1);
+    in->acc=!(b>>12&1); in->reverse=!(b>>2&1); in->handbrake=b>>10&1;
     if(slow) return;
     in->panel[0]=byte_of(0); in->panel[1]=byte_of(2);
     in->supply=byte_of(1); in->light=byte_of(3); in->knob=byte_of(4);
@@ -334,9 +334,9 @@ static void apply(Outputs *out) {
     pin(B,14,out->supply); pin(B,3,out->host_power); pin(B,15,out->power_key);
     pin(A,8,out->camera); pin(B,6,out->unmute); pin(C,13,out->panel); pin(C,14,out->acc_out);
     pin(C,15,out->fan); pin(F,0,out->gain0); pin(F,1,out->gain1);
-    pin(B,13,out->amp); pin(B,7,out->ant);
-    if(out->spare!=PIN_RELEASED) {
-        pin(A,13,out->spare);
+    pin(B,13,out->amp); pin(B,7,out->antenna);
+    if(out->mute!=PIN_RELEASED) {
+        pin(A,13,out->mute);
         bus_tx_pin_enable();
     }
     if(asleep!=out->sleep) {

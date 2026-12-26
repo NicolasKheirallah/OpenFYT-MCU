@@ -3,7 +3,7 @@
 
 /* Offsets into the original's table. See import.h for the pages that hold it. */
 enum { VALUES=124, TABLE=2*VALUES, SLOTS=STOCK_PAGE/4-2, ERASED=-1,
-       AT_MASK=3, AT_BITS=4, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_BACKLIGHT=158, AT_GAIN=159,
+       AT_LINES=0, AT_MASK=3, AT_BITS=4, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_BACKLIGHT=158, AT_GAIN=159,
        AT_PANEL=160, AT_THRESHOLD=218, AT_WINDOW=220, AT_MODE=224, AT_MARKER=244,
        MARKER=0x56, UPDATING=0xA9, NEAR=4 };
 typedef struct { uint8_t at[TABLE]; bool stored[VALUES]; } Table;
@@ -71,6 +71,8 @@ static void panel(const Table *t, unsigned row, uint8_t slots[PANEL_KEYS][2]) {
 }
 /* The serial speed is not stored by the original, so it keeps its default. */
 static void convert(const Table *t, Settings *s) {
+    take(t,AT_LINES,&s->lines,1,0xFE);           /* An erased byte switches nothing on. */
+    s->lines&=LINES;
     take(t,AT_MASK,&s->mask,1,0xFF);
     take(t,AT_BITS,&s->bits[0],1,0xFF); take(t,AT_BITS+1,&s->bits[1],1,0xFF);
     for(unsigned k=0;k<KEYS;++k) {
