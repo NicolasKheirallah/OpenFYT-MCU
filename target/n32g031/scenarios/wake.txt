@@ -1,0 +1,21 @@
+# One wake for repeated ignition edges, and a bounce that never becomes a wake.
+0 host on
+0 acc on
+5000 acc off
+46000 expect power sleep
+50000 acc on
+50010 acc off
+50500 expect power sleep
+51000 acc on
+51300 expect power wake
+51300 acc off
+51310 acc on
+51600 expect power run
+60000 expect power run
+# Reverse and supply changes do not wake it.
+60000 acc off
+101000 expect power sleep
+101000 reverse on
+101000 supply 20
+105000 expect power sleep
+105000 expect supply on

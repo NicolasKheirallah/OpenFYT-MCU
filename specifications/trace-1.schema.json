@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "openfyt.trace/1, one JSON object per line",
+  "description": "Line 1 is a header. A shortened export has a checkpoint as line 2. Steps follow, and the last line is an end record. Times and counters are decimal strings, because JSON numbers lose precision above 2^53. The desktop uses the full unsigned 64-bit range, MCU Desk the signed one. Unknown fields and other versions are errors.",
+  "oneOf": [
+    {"$ref": "#/$defs/header"}, {"$ref": "#/$defs/checkpoint"}, {"$ref": "#/$defs/step"},
+    {"$ref": "#/$defs/complete"}, {"$ref": "#/$defs/partial"}
+  ],
+  "$defs": {
+    "uint64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "phase": {"enum": ["off", "active", "grace", "sleeping"]},
+    "header": {
+      "type": "object", "additionalProperties": false, "required": ["schema", "source", "grace_ms", "sleep_ms"],
+      "properties": {
+        "schema": {"enum": ["openfyt.trace/1"]}, "source": {"enum": ["synthetic"]},
+        "grace_ms": {"$ref": "#/$defs/uint64"}, "sleep_ms": {"$ref": "#/$defs/uint64"}
+      }
+    },
+    "checkpoint": {
+      "type": "object", "additionalProperties": false,
+      "required": ["checkpoint", "phase", "ms", "remaining_ms", "starts", "wakes"],
+      "properties": {
+        "checkpoint": {"type": "integer", "minimum": 1}, "phase": {"$ref": "#/$defs/phase"},
+        "ms": {"$ref": "#/$defs/uint64"}, "remaining_ms": {"$ref": "#/$defs/uint64"},
+        "starts": {"$ref": "#/$defs/uint64"}, "wakes": {"$ref": "#/$defs/uint64"}
+      }
+    },
+    "edge": {
+      "type": "object", "additionalProperties": false, "required": ["ms", "from", "to"],
+      "properties": {"ms": {"$ref": "#/$defs/uint64"}, "from": {"$ref": "#/$defs/phase"}, "to": {"$ref": "#/$defs/phase"}}
+    },
+    "step": {
+      "type": "object", "additionalProperties": false,
+      "required": ["seq", "input", "edges", "phase", "ms", "remaining_ms", "starts", "wakes"],
+      "properties": {
+        "seq": {"type": "integer", "minimum": 1}, "input": {"type": "string", "pattern": "^(on|off|wait [0-9]{1,74})$"},
+        "edges": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/edge"}}, "phase": {"$ref": "#/$defs/phase"},
+        "ms": {"$ref": "#/$defs/uint64"}, "remaining_ms": {"$ref": "#/$defs/uint64"},
+        "starts": {"$ref": "#/$defs/uint64"}, "wakes": {"$ref": "#/$defs/uint64"}
+      }
+    },
+    "complete": {
+      "type": "object", "additionalProperties": false, "required": ["complete", "steps"],
+      "properties": {"complete": {"enum": [true]}, "steps": {"type": "integer", "minimum": 0}}
+    },
+    "partial": {
+      "type": "object", "additionalProperties": false, "required": ["complete", "steps", "dropped", "interrupted"],
+      "properties": {
+        "complete": {"enum": [false]}, "steps": {"type": "integer", "minimum": 0},
+        "dropped": {"type": "integer", "minimum": 0}, "interrupted": {"type": "boolean"}
+      }
+    }
+  }
+}

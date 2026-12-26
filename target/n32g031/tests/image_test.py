@@ -1,0 +1,172 @@
+"""Run the built application alone in the machine model and check its board layer.
+
+    python3 image_test.py openfyt.bin
+"""
+import sys
+from pathlib import Path
+
+from rig import ADC, DMA, RCC, SYSTICK, TIM6, USART1, USART2, Machine, PowerCut, forked, pins, ready, standalone
+
+APP_BYTES = Path(sys.argv[1]).read_bytes()
+STORE = range(0xE000, 0xE800)
+
+
+def machine(flash=None):
+    return Machine(flash or standalone(APP_BYTES), uart_rate=11.5, tim6_per_slice=8)
+
+
+def brightness(m):
+    m.take()
+    m.send(1, 0, 0)
+    m.run(400)
+    return [p[2] for p in m.take() if p[:2] == b'\x0b\x04'][-1]
+
+
+def starts():
+    m = ready(machine())
+    assert not m.junk and m.driven('B', 14) and m.pin('B', 14)
+    m.send(0xF0)
+    m.run(1200)
+    m.take()
+    m.send(0xF0)
+    m.run(100)
+    report = [p for p in m.take() if p[0] == 0xF0][0]
+    free = int.from_bytes(report[9:11], 'big')
+    assert report[1:3] == b'\x01\x01' and int.from_bytes(report[5:7], 'big') == 1, report.hex()
+    assert free > 2048, 'only %d bytes of stack never used' % free
+    return '%d bytes of stack never used' % free
+
+
+def settings_survive():
+    m = ready(machine())
+    before = bytes(m.flash)
+    m.send(0x0B, 3, 77)
+    m.run(3000)
+    changed = {i for i, (a, b) in enumerate(zip(before, bytes(m.flash))) if a != b}
+    assert changed and changed <= set(STORE), 'flash written outside the settings pages'
+    m.power_on()
+    ready(m)
+    assert brightness(m) == 77
+    assert sum(m.erases) == 0, 'erased pages that were blank'
+
+
+def power_cuts():
+    """Stop power at every flash operation of a save that also has to erase."""
+    m = ready(machine())
+    for value in (10, 20, 30, 40):
+        m.send(0x0B, 3, value)
+        m.run(2300)
+    flash, seen, cut = bytes(m.flash), set(), 0
+    while True:
+        k = machine(flash)
+        k.run(2600)
+        k.send(0x0B, 3, 50)
+        k.cut_after = k.flash_ops + cut
+        try:
+            k.run(2300)
+            break
+        except PowerCut:
+            k.cut_after = None
+            k.power_on()
+            k.run(2600)
+            seen.add(brightness(k))
+            assert seen <= {40, 50}, seen
+            cut += 7
+    assert 40 in seen and cut > 50, (seen, cut)
+    return '%d cuts' % (cut // 7)
+
+
+def waveforms():
+    m = ready(machine())
+    m.send(1, 9, 2)
+    m.run(120)
+    edges = [(t, v) for t, k, *x in m.log if k == 'pin' and x[0] == 'A11' for v in x[1:]]
+    edges = edges[1:] if edges[0][1] else edges
+    widths = [round((b[0] - a[0]) * 1000) for a, b in zip(edges, edges[1:])]
+    assert abs(widths[0] - 9000) < 30 and abs(widths[1] - 4500) < 30, widths[:3]
+    bits = [w > 1100 for w in widths[3::2]][:32]
+    word = sum(bit << i for i, bit in enumerate(bits))
+    assert word.to_bytes(4, 'little') == bytes.fromhex('00bf06f9'), hex(word)
+    assert edges[-1][1] == 1, 'line left active'
+    m.log.clear()
+    m.send(1, 0, 0x52)
+    m.run(200)
+    tone = [t for t, k, *x in m.log if k == 'pin' and x[0] == 'A12']
+    assert 200 < len(tone) < 280 and 50 < tone[-1] - tone[0] < 70, len(tone)
+    assert not m.regs[TIM6] & 1 and not m.pin('A', 12), 'buzzer left on'
+
+
+def busy_link():
+    m = ready(machine())
+    for _ in range(40):
+        for _ in range(4):
+            m.send(0x0B, 3, 42)
+        m.run(5)
+    m.run(300)
+    assert m.take().count(b'\x0b\x04\x2a') == 160, 'requests lost'
+    m.send(0xE9, *range(100))
+    m.run(300)
+    assert bytes(m.sent2) == bytes(range(100))
+    m.bus(b'\x01\x02\x03')
+    m.run(100)
+    assert b'\xe9\x01\x02\x03' in m.take()
+
+
+def handover():
+    m = ready(machine())
+    m.send(0x0B, 3, 33)
+    m.send(0xEB, 0, 1)
+    m.log.clear()
+    m.run(8)
+    # The stand-in at address zero starts the application again, so stop at the jump.
+    assert bytes(m.flash)[0x1E00:0x1E04] == b'\x01\0\0\0'
+    kept = [x for x in pins(m) if x[1] in ('B14', 'B3')][:1]
+    assert not m.resets[1:], 'a reset would have cut the host supply'
+    m.run(6000)
+    m.set_input('B', 12, 0)
+    assert brightness(m) == 33, 'unsaved setting lost'
+    return 'first supply change after the jump: %s' % kept
+
+
+def debug_port():
+    m = machine()
+    m.run(9000)
+    mode = m.ports['A']['mode']
+    assert mode >> 26 & 3 == 2 and mode >> 28 & 3 == 2, 'debug pins taken during start-up'
+    assert m.regs[DMA + 0x58] & 1
+
+
+def sleeps():
+    """Asleep on the slow clock, with nothing lost after the ignition returns."""
+    m = ready(machine())
+    m.send(0x67, 0, 0xE1, 0)
+    m.run(300)
+    fast = m.regs[RCC + 4] & 3, m.regs[SYSTICK + 4]
+    m.set_input('B', 12, 1)
+    end = m.now + 170000
+    while m.now < end and m.pin('B', 14):
+        m.run(100)
+        for p in m.take():
+            if p[:3] == b'\x01\x00\x89' and 0x53 <= p[3] <= 0x55:
+                m.send(1, 0xAA, {0x53: 0x5F, 0x54: 0x61, 0x55: 0x62}[p[3]])
+    assert not m.pin('B', 14), 'supply still on'
+    assert not m.regs[RCC] >> 24 & 1 and m.regs[RCC + 4] & 3 == 0 and m.regs[SYSTICK + 4] == 7999, (hex(m.regs[RCC]), hex(m.regs[RCC + 4]), m.regs[SYSTICK + 4])
+    assert not m.regs[USART1 + 0xC] and not m.regs[ADC + 8], 'peripherals still on'
+    slept = m.now
+    m.set_input('B', 12, 0)
+    m.run(6000)
+    assert (m.regs[RCC + 4] & 3, m.regs[SYSTICK + 4]) == fast
+    assert m.regs[USART2 + 8] == round(48000000 / 57600), 'adapter speed lost'
+    m.take()
+    m.send(1, 0xAA, 0x60)
+    m.run(2000)
+    assert m.pin('B', 14) and m.pin('B', 6) and brightness(m) == 50
+    return 'supply off after %d s' % round((slept - end + 170000) / 1000)
+
+
+tests = [sleeps, starts, settings_survive, power_cuts, waveforms, busy_link, handover, debug_port]
+failures = 0
+for name, text in forked([(t.__name__, t) for t in tests], limit=4):
+    failures += not text.startswith('ok')
+    print(name + ': ' + text)
+raise SystemExit(bool(failures))

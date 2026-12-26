@@ -1,0 +1,394 @@
+/* N32G031 board layer. Pins and register values come from the public device header
+ * and from watching the original firmware's pins in the machine model. Nothing here
+ * has been checked on a physical board. */
+#include "core.h"
+#include "image.h"
+#include "import.h"
+#include "store.h"
+#include "trial.h"
+
+#define REG(address) (*(volatile uint32_t *)(address))
+#define GPIO(port, offset) REG(0x40010800u+0x400u*(port)+(offset))
+#define RCC(offset) REG(0x40021000u+(offset))
+#define FLASHC(offset) REG(0x40022000u+(offset))
+#define UART1(offset) REG(0x40013800u+(offset))
+#define UART2(offset) REG(0x40004400u+(offset))
+#define DMA(offset) REG(0x40020000u+(offset))
+#define ADC(offset) REG(0x40020800u+(offset))
+#define TIM3(offset) REG(0x40000400u+(offset))
+#define TIM6(offset) REG(0x40001000u+(offset))
+#define TIM8(offset) REG(0x40013400u+(offset))
+#define IWDG(offset) REG(0x40003000u+(offset))
+#define REMAP REG(0x40024C30u)
+#define SYSTICK(offset) REG(0xE000E010u+(offset))
+#define NVIC_ENABLE REG(0xE000E100u)
+#define NVIC_DISABLE REG(0xE000E180u)
+#define NVIC_CLEAR REG(0xE000E280u)
+#define SCB_AIRCR REG(0xE000ED0Cu)
+
+enum { A=0, B=1, C=2, F=5 };
+enum { MODE_IN, MODE_OUT, MODE_AF, MODE_ANALOG };
+enum { RX_SIZE=512, BUS_RING=64, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
+/* By now a low supply has been noticed, so imported settings can be saved safely. */
+enum { IMPORT_SAVE_MS=1000 };
+static const uint32_t boot_flag=0x08001E00u, bootloader=0x08000000u, application=0x08002000u;
+
+/* Kept in RAM across resets, above the stack and outside the bootloader's use of RAM. */
+typedef struct {
+    uint32_t magic, fault_pc, fault_lr;
+    uint16_t boots, faults, streak, running, spare, check;
+} Retained;
+/* Volatile, because the compiler would otherwise assume that it starts as zero. */
+static volatile Retained retained __attribute__((section(".noinit")));
+extern uint32_t _ebss[], _stack[];
+extern const char image_version[];
+
+static volatile uint32_t ticks;
+static volatile uint32_t adc[CHANNEL_COUNT];
+static volatile uint8_t rx[RX_SIZE];
+static volatile uint8_t bus[BUS_RING];
+static volatile uint8_t bus_in, bus_out;
+static volatile uint16_t bus_errors;
+static volatile struct { uint32_t word; uint8_t step; bool active, beep; } wave;
+static Core core;
+
+static void pin(unsigned port, unsigned number, Pin level) {
+    unsigned at=number*2;
+    if(level!=PIN_RELEASED) GPIO(port,0x18)=1u<<(level==PIN_HIGH ? number : number+16);
+    uint32_t mode=(GPIO(port,0)&~(3u<<at))|(level==PIN_RELEASED ? MODE_IN : MODE_OUT)<<at;
+    if(GPIO(port,0)!=mode) GPIO(port,0)=mode;
+}
+static void analog(unsigned port, unsigned number) { GPIO(port,0)|=3u<<number*2; }
+
+/* -- Interrupts ------------------------------------------------------- */
+void tick_handler(void) { ++ticks; }
+void bus_handler(void) {
+    uint32_t sr=UART2(0);
+    uint8_t value=(uint8_t)UART2(4);
+    if(sr&0x0Eu) { if(bus_errors<UINT16_MAX) ++bus_errors; return; }
+    uint8_t next=(uint8_t)((bus_in+1)%BUS_RING);
+    if(next!=bus_out) { bus[bus_in]=value; bus_in=next; }
+}
+/* Infrared marks are driven low without a carrier. The buzzer toggles at 2 kHz. */
+void wave_handler(void) {
+    TIM6(0x10)=0;
+    if(wave.active) {
+        uint8_t step=wave.step++;
+        uint32_t length;
+        if(step==0) length=9000;
+        else if(step==1) length=4500;
+        else if(step>=67) { GPIO(A,0x18)=1u<<11; wave.active=false; length=250; }
+        else length=step&1 && wave.word>>((step-3)/2)&1 ? 1690 : 560;
+        if(step<67) GPIO(A,0x18)=1u<<(step&1 ? 11 : 27);
+        TIM6(0x2C)=length;
+    } else if(wave.beep) {
+        TIM6(0x2C)=250;
+        GPIO(A,0x18)=1u<<(GPIO(A,0x14)>>12&1 ? 28 : 12);
+    } else { TIM6(0)=0; GPIO(A,0x18)=1u<<28; }
+}
+
+/* -- Reset evidence --------------------------------------------------- */
+static uint16_t retained_check(void) {
+    uint32_t mix=retained.boots+3u*retained.faults+7u*retained.streak+15u*retained.running
+        ^(retained.fault_pc>>16)^retained.fault_pc^(retained.fault_lr>>16)^retained.fault_lr;
+    return (uint16_t)~mix;
+}
+static void retained_seal(void) { retained.magic=0x4F465954u; retained.check=retained_check(); }
+static _Noreturn void reboot(void) { SCB_AIRCR=0x05FA0004u; for(;;) {} }
+static bool retained_valid(void) { return retained.magic==0x4F465954u && retained.check==retained_check(); }
+static void retained_clear(void) {
+    retained.boots=0; retained.faults=0; retained.streak=0; retained.running=0; retained.spare=0;
+    retained.fault_pc=0; retained.fault_lr=0;
+}
+/* Can run before start-up has checked the record: the bootloader hands over with its tick running. */
+static void count_fault(void) {
+    if(!retained_valid()) retained_clear();
+    retained.faults=(uint16_t)(retained.faults+1); retained.streak=(uint16_t)(retained.streak+1); retained.running=0; retained_seal();
+}
+void fault_capture(const uint32_t *frame) {
+    count_fault();
+    uintptr_t addr=(uintptr_t)frame;
+    if(addr>=0x20000000u && addr<=0x20002000u-32u && !(addr&3u)) {
+        retained.fault_lr=frame[5]; retained.fault_pc=frame[6];
+        retained_seal();
+    }
+    /* A fault before board_main reaches its own streak check would repeat for ever. */
+    if(retained.streak>=CRASH_LIMIT) {
+        retained.streak=0; retained_seal();
+        if(REG(boot_flag)!=1 && flash_erase(boot_flag)) (void)flash_program(boot_flag,1);
+    }
+    reboot();
+}
+
+/* -- Flash ------------------------------------------------------------ */
+static bool flash_wait(void) {
+    while(FLASHC(0xC)&1) {}
+    bool ok=!(FLASHC(0xC)&0x14);
+    FLASHC(0xC)=0x34;
+    return ok;
+}
+static void flash_unlock(void) {
+    while(FLASHC(0xC)&1) {}
+    FLASHC(0xC)=0x34;
+    FLASHC(4)=0x45670123u; FLASHC(4)=0xCDEF89ABu;
+}
+bool flash_erase(uint32_t address) {
+    flash_unlock();
+    FLASHC(0x10)=2; FLASHC(0x14)=address; FLASHC(0x10)=0x42;
+    bool ok=flash_wait();
+    FLASHC(0x10)=0x80;
+    return ok;
+}
+bool flash_program(uint32_t address, uint32_t value) {
+    flash_unlock();
+    FLASHC(0x10)=1; REG(address)=value;
+    bool ok=flash_wait();
+    FLASHC(0x10)=0x80;
+    return ok && REG(address)==value;
+}
+
+uint32_t flash_read(uint32_t address) { return REG(address); }
+
+/* -- Handing over to the resident bootloader -------------------------- */
+static _Noreturn void enter_bootloader(void) {
+    retained.running=0; retained_seal();
+    /* An interrupted erase also leaves the bootloader waiting for an update. */
+    if(REG(boot_flag)!=1 && flash_erase(boot_flag)) (void)flash_program(boot_flag,1);
+    __asm volatile("cpsid i");
+    SYSTICK(0)=0; NVIC_DISABLE=~0u; TIM6(0)=0;
+    DMA(8)=0; DMA(0x58)=0; ADC(8)=0; UART1(0xC)=0; UART2(0xC)=0;
+    NVIC_CLEAR=~0u; REG(0xE000ED04u)=1u<<25;
+    /* No reset here: pins keep their levels, so the host stays powered to send the update. */
+    REMAP=0; REMAP=bootloader; REMAP=0x80000000u|bootloader;
+    uint32_t stack=REG(bootloader), entry=REG(bootloader+4);
+    __asm volatile("msr msp, %0\n cpsie i\n bx %1" :: "r"(stack), "r"(entry));
+    __builtin_unreachable();
+}
+
+/* -- Setup ------------------------------------------------------------ */
+static void clock_setup(void) {
+    RCC(0)|=1; while(!(RCC(0)&2)) {}
+    RCC(4)&=~3u; while(RCC(4)&0xC008u) {}
+    RCC(0)&=~(1u<<24);
+    FLASHC(0)=0x12;                              /* Two wait states, prefetch. */
+    RCC(4)=3u<<16;                               /* 8 MHz x 6. */
+    RCC(0)|=1u<<24; while(!(RCC(0)&1u<<25)) {}
+    RCC(4)|=2; while((RCC(4)&0xC008u)!=0x4000u) {}
+    RCC(0x2C)=0x3805;                            /* Converter clocks: 6 MHz and 1 MHz. */
+    RCC(0x14)|=0x1001; RCC(0x18)|=0x609D; RCC(0x1C)|=0x00020012;
+}
+static void tick_setup(uint32_t cycles) { SYSTICK(0)=0; SYSTICK(4)=cycles-1; SYSTICK(8)=0; SYSTICK(0)=7; }
+static void pins_setup(void) {
+    GPIO(A,0x14)=0;
+    GPIO(B,0x14)=1u<<15; GPIO(C,0x14)=1u<<15; GPIO(F,0x14)=0;
+    /* PA13 stays on the debug port for the first 10 s, so a bad image can be replaced. */
+    GPIO(A,0x24)=0x10000440; GPIO(B,0x20)=0x00220000; GPIO(B,0x24)=0x55;
+    GPIO(A,0xC)=0x64140000; GPIO(B,0xC)=0x01550510; GPIO(C,0xC)=0; GPIO(F,0xC)=0x5000;
+    GPIO(A,0)=0xA969FFFF; GPIO(B,0)=0x540A5A4F; GPIO(C,0)=0x57FFFFFF; GPIO(F,0)=0xFFFF0FF5;
+}
+static void pwm_setup(uint32_t base, bool advanced) {
+    REG(base+0x28)=0; REG(base+0x2C)=319;
+    REG(base+0x18)=0x6868; REG(base+0x34)=2; REG(base+0x38)=2;
+    REG(base+0x20)=0x11;
+    if(advanced) REG(base+0x44)=0x8000;
+    REG(base+0x14)=1; REG(base)=0x81;
+}
+static void adc_setup(void) {
+    ADC(4)=0x100;
+    ADC(0x10)=0xEE; ADC(0x14)=0xEEEEEEEE;
+    ADC(0x30)=(CHANNEL_COUNT-1u)<<20; ADC(0x34)=0x4A0E6; ADC(0x38)=0xA418820;  /* Inputs 0 to 9 in order. */
+    DMA(0xC)=CHANNEL_COUNT; DMA(0x10)=0x40020850; DMA(0x14)=(uint32_t)adc; DMA(0x18)=0;
+    DMA(8)=0x2AA1;
+    ADC(8)=0x1E0103; while(!(ADC(0x54)&0x20)) {}
+    ADC(8)=0x5E0103;
+}
+static void uart_setup(void) {
+    UART1(8)=0x1A1;                              /* 115200. */
+    DMA(0x5C)=RX_SIZE; DMA(0x60)=0x40013804; DMA(0x64)=(uint32_t)rx; DMA(0x68)=2;
+    DMA(0x58)=0x30A1;
+    UART1(0x14)=0x40; UART1(0xC)=0x200C;
+    UART2(8)=0x4E2; UART2(0xC)=0x202C;
+}
+
+/* Asleep, only the ignition line matters: internal 8 MHz clock, converter and serial ports off.
+ * The tick keeps running, and the core halts between ticks. */
+static void slow_down(void) {
+    TIM6(0)=0; wave.active=false;
+    ADC(8)=0; DMA(8)=0; DMA(0x58)=0; UART1(0xC)=0; UART2(0xC)=0;
+    RCC(4)&=~3u; while(RCC(4)&0xC008u) {}
+    RCC(0)&=~(1u<<24);
+    FLASHC(0)=0x10;                              /* No wait states. */
+    RCC(0x14)&=~0x1000u; RCC(0x18)&=~0x4000u; RCC(0x1C)&=~0x00020010u;
+    tick_setup(8000);
+}
+static void speed_up(void) {
+    clock_setup(); adc_setup(); uart_setup();
+    tick_setup(48000);
+}
+
+/* -- Main loop -------------------------------------------------------- */
+static uint8_t byte_of(unsigned channel) { return (uint8_t)(adc[channel]>>4); }
+/* The six steering inputs form two resistor networks, measured in three 5 ms phases. */
+static void steering_scan(Inputs *in) {
+    static uint8_t time, phase;
+    if(++time<5) return;
+    time=0;
+    if(phase==0) {
+        in->steering[0]=byte_of(6); in->steering[1]=byte_of(9);
+        pin(A,6,PIN_HIGH); pin(B,1,PIN_HIGH);
+    } else if(phase==1) {
+        in->steering[2]=byte_of(7); in->steering[3]=byte_of(8);
+        analog(A,6); analog(B,1); pin(A,7,PIN_HIGH); pin(B,0,PIN_HIGH);
+    } else {
+        in->steering[4]=byte_of(6); in->steering[5]=byte_of(9);
+        analog(A,7); analog(B,0);
+    }
+    phase=(uint8_t)((phase+1)%3);
+}
+static bool slow;
+static void sample(Inputs *in) {
+    uint32_t b=GPIO(B,0x10);
+    in->acc=!(b>>12&1); in->reverse=!(b>>2&1);
+    if(slow) return;
+    in->panel[0]=byte_of(0); in->panel[1]=byte_of(2);
+    in->supply=byte_of(1); in->light=byte_of(3); in->knob=byte_of(4);
+    steering_scan(in);
+}
+/* Compare value for a level out of 256. The original never goes below 2 of 320 counts. */
+static uint32_t duty_of(uint32_t level) {
+    uint32_t duty=level*320/256;
+    return duty<2 ? 2 : duty;
+}
+static uint32_t baud;
+static void apply(Outputs *out) {
+    static uint8_t level=0xFF;
+    static bool asleep, quiet;
+    pin(B,14,out->supply); pin(B,3,out->host_power); pin(B,15,out->power_key);
+    pin(A,8,out->camera); pin(B,6,out->unmute); pin(C,13,out->panel); pin(C,14,out->acc_out);
+    pin(C,15,out->fan); pin(F,0,out->gain0); pin(F,1,out->gain1);
+    if(out->spare!=PIN_RELEASED) pin(A,13,out->spare);
+    if(asleep!=out->sleep) {
+        asleep=out->sleep;
+        Pin spare=asleep ? PIN_RELEASED : PIN_LOW;
+        pin(B,7,spare); pin(B,13,spare); pin(A,11,spare); pin(A,12,spare);
+    }
+    /* With the host unpowered, the idle-high transmit line would feed it through its input. */
+    bool dark=asleep && out->supply==PIN_LOW;
+    if(quiet!=dark) {
+        quiet=dark;
+        if(dark) pin(A,9,PIN_LOW); else GPIO(A,0)=(GPIO(A,0)&~(3u<<18))|(uint32_t)MODE_AF<<18;
+    }
+    if(level!=out->backlight) {
+        level=out->backlight;
+        TIM3(0x34)=duty_of((uint32_t)level*256/101);
+    }
+    TIM3(0x38)=duty_of(out->color[0]); TIM8(0x34)=duty_of(out->color[1]); TIM8(0x38)=duty_of(out->color[2]);
+    if(baud!=out->baud && !slow) {
+        baud=out->baud;
+        UART2(0xC)=0; UART2(8)=(48000000u+baud/2)/baud; UART2(0xC)=0x202C;
+    }
+    /* The line rests low until its first use, so raise it to give the first mark an edge. */
+    if(out->infrared && !wave.active) { GPIO(A,0x18)=1u<<11; wave.word=out->infrared; wave.step=0; wave.active=true; out->infrared=0; }
+    wave.beep=out->beep;
+    if((wave.active || wave.beep) && !(TIM6(0)&1)) {
+        TIM6(0x28)=47; TIM6(0x2C)=250; TIM6(0x24)=0; TIM6(0x14)=1; TIM6(0x10)=0; TIM6(0xC)=1; TIM6(0)=1;
+    }
+}
+static uint16_t stack_free(void) {
+    uint32_t words=0;
+    while(_ebss+words<_stack && _ebss[words]==0x5AFE5AFEu) ++words;
+    return (uint16_t)(words*4);
+}
+static uint8_t reset_evidence(void) {
+    uint32_t flags=RCC(0x24);
+    RCC(0x24)|=1;
+    /* 1 power, 2 watchdog, 3 software, 4 unknown. The bootloader may have cleared the flags. */
+    uint8_t cause=flags&0x10 ? 1 : flags&0x40 ? 2 : flags&0x20 ? 3 : 4;
+    if(!retained_valid()) retained_clear();
+    retained.boots=(uint16_t)(retained.boots+1); retained_seal();
+    /* The previous run neither handed over nor counted its own fault, so something stopped it. */
+    if(retained.running) { count_fault(); if(cause==4) cause=2; }
+    retained.running=1;
+    retained_seal();
+    return cause;
+}
+_Noreturn void board_main(void) {
+    REMAP=0x80000000u|application;
+    IWDG(0)=0x5555; IWDG(4)=4; IWDG(8)=2500; IWDG(0)=0xAAAA; IWDG(0)=0xCCCC;   /* About 5 s. */
+    uint8_t cause=reset_evidence();
+    /* An image that keeps failing hands the unit to the bootloader for replacement. */
+    if(retained.streak>=CRASH_LIMIT) { retained.streak=0; RCC(0x18)|=0x9D; enter_bootloader(); }
+    clock_setup();
+    /* core.c counts its deadlines from here, so what follows does not delay them. The bootloader
+     * may have left interrupts enabled or pending. */
+    NVIC_DISABLE=~0u; NVIC_CLEAR=~0u; REG(0xE000ED04u)=1u<<27|1u<<25;
+    tick_setup(48000);
+    __asm volatile("cpsie i");
+    /* Before any pin is driven. A damaged image waits in the bootloader for a new one, but one
+     * bad read must not put a good one there, so it takes CHECK_TRIES failures in a row. */
+    for(unsigned tries=1;!image_valid();++tries) {
+        if(tries==CHECK_TRIES) enter_bootloader();
+        IWDG(0)=0xAAAA;
+        for(volatile uint32_t spin=0;spin<CHECK_PAUSE;++spin) {}
+    }
+    pins_setup();
+    pwm_setup(0x40000400u,false); pwm_setup(0x40013400u,true);
+    adc_setup(); uart_setup();
+    static Settings loaded;
+    uint8_t storage=(uint8_t)store_load(&loaded);
+    /* Once, while there is no record of its own: take over the original's settings. */
+    if(storage==STORE_EMPTY && store_blank() && import_stock(&loaded)) storage=STORE_IMPORTED;
+    core_init(&core,storage==STORE_OK || storage==STORE_IMPORTED ? &loaded : 0,image_version);
+    core.health=(Health){cause,storage,retained.boots,retained.faults,0,0,retained.fault_pc,retained.fault_lr};
+    static Trial trial;
+    trial_init(&trial,image_id());
+    NVIC_ENABLE=1u<<17|1u<<20;
+    Inputs in={.supply=0xFF, .panel={0xFF,0xFF}};
+    uint32_t done=ticks;
+    core.now=done; unsigned rx_at=0; int host=-1, tx2=-1;
+    for(;;) {
+        bool idle=host<0 && tx2<0 && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail;
+        if(core.out.sleep!=slow && (slow || (idle && UART1(0)&0x40))) {
+            slow=!slow;
+            if(slow) slow_down(); else { speed_up(); baud=0; rx_at=0; }
+        }
+        unsigned end=slow ? rx_at : RX_SIZE-DMA(0x5C);
+        while(rx_at!=end%RX_SIZE) { core_byte(&core,rx[rx_at]); rx_at=(rx_at+1)%RX_SIZE; }
+        while(bus_out!=bus_in) { core_bus(&core,bus[bus_out]); bus_out=(uint8_t)((bus_out+1)%BUS_RING); }
+        if(core.out.bootloader) { if(core.dirty) (void)store_save(&core.set); enter_bootloader(); }
+        if(done!=ticks) {
+            ++done;
+            /* Not yet in the log. A low supply or a power cut only postpones it. */
+            if(done==IMPORT_SAVE_MS && storage==STORE_IMPORTED) core.dirty=true;
+            sample(&in); core_tick(&core,&in); apply(&core.out);
+            IWDG(0)=0xAAAA;
+            if(core.out.save) {
+                StoreStatus saved=store_save(&core.set);
+                /* The report keeps saying where this start's settings came from. */
+                if(saved!=STORE_OK || core.health.storage!=STORE_IMPORTED) core.health.storage=(uint8_t)saved;
+            }
+            if(!(done&1023)) { core.health.stack_free=stack_free(); core.health.bus_errors=bus_errors; }
+            if(done==HEALTHY_MS) { retained.streak=0; retained_seal(); }
+            /* Not on the tick that wakes the core: full speed returns only on the next pass,
+             * and a hand-over needs it. */
+            unsigned verdict=trial_tick(&trial,core.acc && !core.low && !slow,core.power==PWR_RUN,
+                                        core.tx_head==core.tx_tail && host<0,core.heard);
+            core.heard=0;
+            if(verdict&TRIAL_PROMPT) core_prompt(&core);
+            core.steady=trial.state==TRIAL_RETRY;
+            trial_report(&trial,core.trial);
+            if(verdict&TRIAL_HANDOVER) {
+                /* The bootloader needs the host powered, also if a power cycle was under way. */
+                pin(B,14,PIN_HIGH); pin(B,3,PIN_HIGH);
+                if(core.dirty) (void)store_save(&core.set);
+                enter_bootloader();
+            }
+        }
+        if(host<0) host=core_host_tx(&core);
+        if(host>=0 && UART1(0)&0x80) { UART1(4)=(uint32_t)host; host=-1; }
+        if(tx2<0) tx2=core_bus_tx(&core);
+        if(tx2>=0 && UART2(0)&0x80) { UART2(4)=(uint32_t)tx2; tx2=-1; }
+        if(host<0 && tx2<0 && done==ticks && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail)
+            __asm volatile("wfi");
+    }
+}

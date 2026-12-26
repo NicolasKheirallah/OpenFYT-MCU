@@ -1,0 +1,144 @@
+# User and bench guide
+
+This guide walks through supported hardware, building firmware images, verifying USB update sticks, configuring OpenFYT features, and checking live diagnostics.
+
+## Supported hardware
+
+OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB flash Nations `N32G031` microcontroller on the generic `NOR` firmware branch.
+
+| Component | Target specification |
+|---|---|
+| Platform / SoC | FYT `(63)6318` / `UIS7870SC` |
+| MCU | Nations `N32G031`, 48-pin, 64 KiB flash, 8 KiB SRAM (`N32P48F64`) |
+| Firmware branch | `NOR_53_L7870` (generic/public FYT branch) |
+| Host UART | `USART1` (`PA9`/`PA10`), `115200 8N1` |
+| CAN-box UART | `USART2`, configurable `1200`–`230400` bps (default `38400`) |
+
+> **Display resolution warning:** Public FYT 7870 archives are commonly packaged for `2000x1200` MIPI screens. If your unit uses a `1280x720` LVDS panel, copy only `Stm32ud.bin` and `lsec6318update` to the root of a FAT32 USB stick. Never copy `AllAppUpdateA13.bin`, `config.txt`, or `rebootaftermcuupdate.txt` from a mismatched package.
+
+## Building firmware images
+
+Standard build (`OpenFYT 0.1 NOR_53_L7870_N32`):
+
+```sh
+python3 target/n32g031/build.py out
+```
+
+360-camera variant (`OpenFYT 0.1 NOR_53_L7870_N32_E60`):
+
+```sh
+python3 target/n32g031/build.py out-e60 --e60
+```
+
+Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
+
+```sh
+python3 target/n32g031/build.py out-custom --version "OpenFYT 0.1 NOR_53_L7870_N32_E60"
+```
+
+Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with trailing `0xFF` checksum byte), and enforces a hard 48 KiB (`0xC000`) application size limit.
+
+## Verifying update files and USB sticks
+
+`bench.py` uses only the Python 3 standard library and never opens serial ports or writes to hardware.
+
+Check an update file and a mounted FAT32 USB root before inserting it into a head unit:
+
+```sh
+python3 target/n32g031/bench.py inspect-update /Volumes/FYTMCU/Stm32ud.bin --usb-dir /Volumes/FYTMCU
+```
+
+This verifies:
+- Additive byte sum ends in `0xFF`.
+- Controller family header at `0x200` (`N32G031.Page0_5K.Flash64K.FYT.`).
+- Valid Cortex-M0 initial stack pointer and Thumb reset vector.
+- Full-image CRC-32 (`OFCK` metadata) for OpenFYT builds.
+- Presence of the `_L7870_` tag in the version string at `0x280`.
+- Clean USB root containing `lsec6318update` and `Stm32ud.bin`, with no `AllAppUpdateA13.bin`, `config.txt`, `rebootaftermcuupdate.txt`, or unexpected subfolders.
+
+## Analyzing passive UART captures and SWD dumps
+
+Verify a passive receive-only `115200 8N1` capture from `PA10` (host to MCU) and `PA9` (MCU to host):
+
+```sh
+python3 target/n32g031/bench.py inspect-capture --host host_tx.bin --mcu mcu_tx.bin --frames
+```
+
+Add `--hex` if your capture files contain whitespace-separated hex bytes instead of raw binary. The summary reports whether Android sent both `01 AA 60`/`56` and `01 00 00` (required for trial mode to confirm), lists all `E0` MCU version replies, counts `EC` update blocks, and flags `EA F0 05` update completion and `F0 01` trial confirmation.
+
+Verify two Stage 3 64 KiB SWD dumps taken with OpenOCD:
+
+```sh
+openocd -f target/n32g031/bench/n32g031-swd.cfg -f target/n32g031/bench/g1-backup.tcl
+python3 target/n32g031/bench.py inspect-dump dump1.bin dump2.bin
+```
+
+For CMSIS-DAP or DAPLink probes instead of ST-Link, pass `-c "set INTERFACE cmsis-dap"` before `-f`.
+
+## Controlling and configuring OpenFYT with `control.py`
+
+`control.py` speaks to the controller over a 3.3 V USB-UART adapter in place of the SoC, or against a built image in the emulator using `sim:<path-to-openfyt.bin>`. Never connect a USB-UART transmitter in parallel with a running SoC.
+
+### Diagnostics and health
+
+```sh
+# Health, uptime, stack headroom, storage status, and trial state (0xF0)
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin report
+
+# Live 10-channel ADC, GPIO, backlight, SoC temp, and UART2 error snapshot (0xF2)
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin diag
+
+# Crash PC/LR and last 8 lifecycle events (0xF3)
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
+
+# Supported feature bitmask and version string (0xF4 02)
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
+```
+
+### Common feature recipes (`0xF1`)
+
+Settings changed via `config` or `rgb` are saved automatically to OpenFYT's flash log 2 seconds after the last edit (as long as supply voltage is normal).
+
+```sh
+# Read all 24 policy bytes
+python3 target/n32g031/control.py PORT config
+
+# Crank-dip ride-through of 2.0 s (offset 2 = 20 tenths) + instant crank mute + gamma backlight (offset 16 = 3)
+python3 target/n32g031/control.py PORT config 2 20
+python3 target/n32g031/control.py PORT config 16 3
+
+# Persistent 60-second ACC-off suspend grace (offset 3 = 60 s)
+python3 target/n32g031/control.py PORT config 3 60
+
+# Closed-loop SoC cooling fan: ON at 65 C (offset 4), OFF at 55 C (offset 5)
+python3 target/n32g031/control.py PORT config 4 65
+python3 target/n32g031/control.py PORT config 5 55
+python3 target/n32g031/control.py PORT temp 68
+
+# Smooth backlight fade (20 ms per step, offset 9 = 2) and 15% headlight night floor (offset 8 = 15)
+python3 target/n32g031/control.py PORT config 9 2
+python3 target/n32g031/control.py PORT config 8 15
+
+# Custom amber button lighting dimmed to 40% when headlights are on
+python3 target/n32g031/control.py PORT rgb 254 110 10 --night 40
+
+# Return button lighting to stock cross-fade
+python3 target/n32g031/control.py PORT rgb 255 255 255 --night 100
+
+# Enable steering-key double-click within 500 ms (offset 11 = 5 tenths)
+python3 target/n32g031/control.py PORT config 11 5
+
+# Reset all OpenFYT policy fields to stock-identical defaults (0xF4 01)
+python3 target/n32g031/control.py PORT send f401
+```
+
+See [docs/protocol.md](protocol.md) for the complete `Policy` offset table and wire formats.
+
+## Safe bring-up and recovery
+
+Before flashing any physical unit, follow [docs/single-unit-runbook.md](single-unit-runbook.md) in order:
+
+1. Keep a verified stock USB stick (`Stm32ud.bin` + `lsec6318update`) labelled and untouched for recovery.
+2. Confirm your unit's Android service sends the expected handshake frames on `PA10` before installing a build with trial mode.
+3. Back up the full 64 KiB flash over SWD if readout protection is off. Never unlock or mass-erase a protected chip, because that erases the resident bootloader.
+4. Never cut power while an MCU flash write is in progress.

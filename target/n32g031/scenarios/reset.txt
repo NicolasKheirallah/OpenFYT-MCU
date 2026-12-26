@@ -1,0 +1,23 @@
+# Controller restarts in every phase: it ends up running with the ignition on, and
+# never leaves the host powered for good with the ignition off.
+0 host on
+0 acc on
+100 reset
+700 reset
+1500 reset
+6000 expect power run
+6000 send 0b 03 0f
+6100 reset
+12000 expect power run
+12000 send 01 00 00
+12100 expect sent 0b 04 0f
+12100 acc off
+45000 reset
+45100 host off
+230000 expect power deep
+230000 expect supply off
+230000 reset
+420000 expect power deep
+420000 acc on
+420000 host on
+422000 expect power run

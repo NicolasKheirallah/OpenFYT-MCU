@@ -29,5 +29,28 @@ int main(void)
             CHECK(s.remaining_ms == (n<g ? g-n : n<g+t ? g+t-n : 0));
         }
     }
+    Changes edges = {.count=0};
+    s = model_new(0,0);
+    CHECK(model_step(&s, IGNITION_ON, 0, &edges));
+    CHECK(model_step(&s, IGNITION_OFF, 0, &edges) && edges.count == 3);
+    CHECK(edges.edges[0].to == GRACE && edges.edges[1].to == SLEEPING && edges.edges[2].to == OFF);
+    s.phase = SLEEPING;
+    CHECK(!model_valid(&s) && !model_step(&s, ADVANCE, 1, &edges));
+    CHECK(edges.count == 3 && s.now_ms == 0);
+    s = model_new(1,2);
+    s.starts = UINT64_MAX;
+    CHECK(!model_step(&s, IGNITION_ON, 0, &edges) && s.phase == OFF);
+    s = model_new(1,2);
+    CHECK(model_step(&s, IGNITION_ON, 0, &edges));
+    CHECK(model_step(&s, IGNITION_OFF, 0, &edges));
+    CHECK(model_step(&s, ADVANCE, 1, &edges) && edges.count == 1);
+    s.wakes = UINT64_MAX;
+    CHECK(!model_step(&s, IGNITION_ON, 0, &edges) && s.phase == SLEEPING);
+    CHECK(model_try(&s, IGNITION_ON, 0, &edges) == MODEL_COUNTER_FULL);
+    CHECK(model_try(&s, ADVANCE, UINT64_MAX, &edges) == MODEL_TIME_OVERFLOW);
+    CHECK(model_try(&s, IGNITION_OFF, 1, &edges) == MODEL_BAD_INPUT);
+    CHECK(model_try(&s, (Event)9, 0, &edges) == MODEL_BAD_INPUT);
+    s.remaining_ms = 0;
+    CHECK(model_try(&s, ADVANCE, 0, &edges) == MODEL_BAD_STATE);
     return 0;
 }

@@ -1,0 +1,16 @@
+# A host that never answers cannot keep the unit on with the ignition off.
+0 acc on
+6000 acc off
+30000 expect power run
+40000 expect power ask
+40000 expect sent 01 00 89 53
+200000 expect power deep
+200000 expect supply off
+900000 expect power deep
+900000 acc on
+902000 expect power run
+# A missed heartbeat restarts the host.
+902000 send 01 aa 60
+903000 send 06 20 03
+907700 expect supply off
+913000 expect supply on

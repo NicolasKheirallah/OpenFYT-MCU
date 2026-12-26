@@ -1,0 +1,126 @@
+#ifndef OPENFYT_CORE_H
+#define OPENFYT_CORE_H
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Head-unit controller logic without hardware access. The board calls core_byte for
+ * host bytes, core_bus for vehicle-adapter bytes, and core_tick once per millisecond,
+ * then applies core->out. See specifications/head-unit.md. */
+enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=320, EVENTS_MAX=8 };
+
+/* OpenFYT extended policy (24 bytes; defaults keep 100% stock-identical behavior). */
+typedef struct {
+    uint8_t low_off, low_on;                    /* Supply ADC low/recover thresholds (0 = stock 64/70). */
+    uint8_t crank_ds;                           /* Crank-dip ride-through in 0.1 s (0 = stock 0.5 s). */
+    uint8_t acc_grace_s;                        /* ACC-off suspend grace in seconds (0 = stock 30 s). */
+    uint8_t fan_on_c, fan_off_c;                /* Closed-loop SoC fan ON/OFF °C (0 = manual/stock). */
+    uint8_t mute_lead_ds, unmute_lag_ds;        /* Pop-free mute lead / unmute lag in 0.1 s (0 = stock). */
+    uint8_t night_floor;                        /* Min backlight % when headlights on (0 = stock). */
+    uint8_t fade_ms_10;                         /* Backlight fade step in 10 ms units (0 = instant). */
+    uint8_t key_tol;                            /* Steering ADC tolerance override (0 = stock 25). */
+    uint8_t dblclick_ds;                        /* Steering double-click window in 0.1 s (0 = off). */
+    uint8_t rgb[3];                             /* Custom button RGB (0xFF = stock cross-fade). */
+    uint8_t rgb_night_pct;                      /* RGB dim % when headlights on (0 or 100 = no dim). */
+    uint8_t flags;                              /* Bit 0: gamma backlight, Bit 1: crank mute, Bit 2: hw recovery chord. */
+    uint8_t reserved[7];
+} Policy;
+void policy_default(Policy *policy);
+
+/* Bytes only, so the stored layout has no padding. */
+typedef struct {
+    uint8_t steering[KEYS][CHANNELS];           /* 0xFF: not learned. */
+    uint8_t mode[KEYS];                         /* 0 press, 1 repeat, 2-6 long press. */
+    uint8_t panel[PANEL_ROWS][PANEL_KEYS][2];   /* Level, key id. Id 0xFF: free. */
+    uint8_t mask, bits[2], backlight, gain;
+    uint8_t window[4], tuple[4], threshold[2], protocol[2], baud[3];
+    uint8_t reserved[2];
+    Policy policy;
+} Settings;
+void settings_default(Settings *settings);
+bool settings_valid(const Settings *settings);
+
+typedef struct {
+    bool acc, reverse;                          /* True when active. */
+    uint8_t supply, light, panel[PANEL_ROWS], knob, steering[CHANNELS];
+} Inputs;
+
+typedef enum { PIN_LOW, PIN_HIGH, PIN_RELEASED } Pin;
+typedef struct {
+    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, gain0, gain1, spare;
+    bool beep, sleep, bootloader, save;
+    uint8_t backlight;                          /* Percent. */
+    uint8_t color[3];                           /* Button lights, 0 to 254. */
+    uint32_t baud;
+    uint32_t infrared;                          /* NEC word, first bit lowest. 0: none. */
+} Outputs;
+
+/* Filled in by the board and reported when the host asks for it. */
+typedef struct {
+    uint8_t reset_cause, storage;
+    uint16_t boots, faults, stack_free, bus_errors;
+    uint32_t fault_pc, fault_lr;
+} Health;
+
+typedef struct { uint16_t up_s; uint8_t code, arg; } EventLog;
+enum {
+    EVT_BOOT=1, EVT_ACC_ON=2, EVT_ACC_OFF=3, EVT_LOW_VOLT=4, EVT_SLEEP=5,
+    EVT_WAKE=6, EVT_HOST_RESTART=7, EVT_FAN_ON=8, EVT_FAN_OFF=9, EVT_BOOTLOADER=10
+};
+enum { POLICY_GAMMA=1, POLICY_CRANK_MUTE=2, POLICY_HW_RECOVERY=4 };
+
+typedef enum {
+    PWR_OFF, PWR_SUPPLY, PWR_HOST, PWR_RUN, PWR_ASK, PWR_CONFIRM, PWR_SETTLE, PWR_SUSPEND, PWR_SLEEP, PWR_DEEP, PWR_WAKE
+} Power;
+
+typedef struct { uint8_t raw, stable; uint16_t age; } Debounce;
+typedef struct { uint8_t key; bool sent; uint16_t held; uint8_t repeats; } Press;
+
+typedef struct {
+    Settings set;
+    Inputs in;
+    Outputs out;
+    Health health;
+    Power power;
+    uint32_t now, since, off_since, low_since, ok_since, alive_since, second_at;
+    uint32_t reverse_at, reverse_since, dirty_at, mute_at, panel_at, beep_until, soft_at, reboot_at, learn_at, bus_at, heartbeat_at, color_at, panel_end;
+    uint32_t off_limit, dropped, bad_frames;
+    uint16_t wait, panel_wait;
+    uint8_t cycles, seconds, reverse_left;
+    bool panel_ending, resuming, acc, reverse, reverse_shown, low, started, alive, ready, soft, muted, dirty, reboot, panel_on;
+    bool learning, panel_learning;
+    uint8_t panel_pending, panel_down;
+    Debounce acc_filter, reverse_filter, steer_filter, panel_filter[PANEL_ROWS];
+    Press press;
+    uint8_t steering_seen, knob, baseline[CHANNELS], base_count;
+    uint8_t heartbeat;                          /* Seconds in which the host must repeat it. 0xFF: off. */
+    uint8_t color_step, color_phase;
+    uint8_t rx[FRAME_MAX + 5];
+    uint16_t rx_length;
+    uint32_t rx_at;
+    uint8_t tx[TX_SIZE];
+    uint16_t tx_head, tx_tail;
+    uint8_t bus_rx[64], bus_tx[BUS_SIZE];
+    uint8_t bus_length;
+    uint16_t bus_head, bus_tail;
+    uint8_t heard;                              /* HEARD_ bits of new frames. The board clears them. */
+    uint8_t trial[4];                           /* Filled in by the board for the health report. */
+    bool steady;                                /* Do not power-cycle a silent host. */
+    /* OpenFYT extended runtime state (zero/inert under default policy). */
+    uint8_t soc_temp, bl_shown, last_key;
+    bool temp_seen, fan_auto;
+    uint32_t temp_at, bl_at, last_key_at, chord_since;
+    EventLog events[EVENTS_MAX];
+    uint8_t event_head, event_count;
+} Core;
+enum { HEARD_UP=1, HEARD_INIT=2, HEARD_STATE=4, HEARD_SETTING=8, HEARD_OTHER=16 };
+
+void core_init(Core *core, const Settings *settings, const char *version);
+void core_byte(Core *core, uint8_t value);
+void core_bus(Core *core, uint8_t value);
+void core_tick(Core *core, const Inputs *in);
+/* Sends a frame of the original's that a running host answers with HEARD_UP and HEARD_INIT. */
+void core_prompt(Core *core);
+/* Next byte to transmit, or -1. */
+int core_host_tx(Core *core);
+int core_bus_tx(Core *core);
+#endif

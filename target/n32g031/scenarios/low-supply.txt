@@ -1,0 +1,9 @@
+0 host on
+0 acc on
+8000 expect sound on
+8000 supply 40
+8300 expect sound on
+9000 expect sound off
+9000 expect power run
+12000 supply 200
+15000 expect sound on

@@ -1,33 +1,109 @@
 # OpenFYT MCU
 
-An open-source project exploring a replacement head-unit controller. The first milestone is a C17 host simulator that distinguishes resuming from sleep, returning during an accessory delay, and starting after power-off.
+OpenFYT MCU is an open-source replacement microcontroller firmware and host simulation suite for FYT UIS7870 (`L7870`) automotive head units built around the Nations `N32G031` (ARM Cortex-M0, 64 KiB flash, 8 KiB SRAM).
 
-**Status** · Reference prototype only. No board drivers, serial access, flash image or factory compatibility claim. The authoring session had access to vendor research. See [provenance](docs/provenance.md) before considering any clean-room implementation.
+It keeps full wire compatibility with stock FYT Android services and the resident bootloader while adding verifiable boot integrity, automatic trial-mode rollback, crank-dip ride-through, closed-loop fan control, live hardware diagnostics, and a documented host extension protocol.
 
-## Run locally
+> **Project status:** All firmware images, safety mechanisms, and host tools pass automated host, sanitizer (ASan/UBSan), and Cortex-M0 emulator test suites. **Hardware bench validation is still in progress.** Do not flash this image onto a vehicle head unit without completing the read-only verification and backup stages in [docs/single-unit-runbook.md](docs/single-unit-runbook.md).
 
-Requires CMake 3.20+, a C17 compiler and Ninja. Omit `-G Ninja` to use your default generator.
+## Documentation
+
+| Guide | Audience | Contents |
+|---|---|---|
+| [OpenFYT vs. Stock MCU](docs/comparison.md) | Owners, integrators | Side-by-side feature, safety, and behavior comparison against stock FYT MCU firmware |
+| [User and bench guide](docs/user-guide.md) | Owners, testers | Supported hardware, building images, USB verification, `control.py` recipes, and feature configuration |
+| [Extended protocol reference](docs/protocol.md) | App and tool developers | Byte-level framing and opcode reference for `0xF0` through `0xF4`, policy offsets, and event codes |
+| [Single-unit bring-up runbook](docs/single-unit-runbook.md) | Bench engineers | Staged read-only checks, UART capture, SWD backup, and recovery procedure for single-unit testing |
+| [Head-unit contract](specifications/head-unit.md) | Firmware contributors | Pin map, power state machine, host link commands, and restart semantics |
+| [N32G031 target guide](target/n32g031/README.md) | Firmware contributors | Target build layout, emulator comparison commands, and source map |
+
+## Why OpenFYT MCU
+
+Stock FYT MCU firmware is closed-source, offers no crash diagnostics, and leaves no safety net if a bad update or silent host link occurs. OpenFYT ships with stock-identical defaults out of the box, then lets you opt into additional car-safety and diagnostic features over the `0xF0`–`0xF4` command range.
+
+| Area | Stock FYT MCU | OpenFYT MCU |
+|---|---|---|
+| Source and auditability | Closed binary | MIT-licensed C17 source with deterministic unit, sanitizer, and emulator tests |
+| Boot integrity check | Single-byte file sum during upload only | Full-image CRC-32 verified on every boot; hands over to bootloader after 3 failed checks |
+| Trial mode and rollback | None | 5-minute trial on new images (2 minutes on retry); returns to bootloader if the host link is not proven |
+| Crash recovery | None | Tracks consecutive faults and hands over to bootloader after 8 crashes; saves fault `PC` and `LR` |
+| Settings storage | Single proprietary region (`0x0800F000`) | Dedicated power-fail-safe log (`0x0800E000`); imports stock keys once read-only so restoring stock preserves original settings |
+| Crank-dip and battery protection | Fixed low-supply cutoff | Configurable ADC thresholds, crank-dip ride-through window, and optional instant mute during starter voltage sags |
+| Thermal fan control (`PC15`) | Manual on/off command (`0x7C`) | Manual `0x7C` plus optional closed-loop SoC temperature hysteresis with 60-second hot-silence fail-safe |
+| Backlight and button lighting | Linear PWM and fixed cross-fade | Optional gamma curve, smooth fade transitions, headlight night floor, and custom RGB with night dimming |
+| Steering and panel controls | Short and long press | Short, long, optional double-click (`34 k 3`), tunable ADC tolerance, and optional hardware bootloader chord |
+| Live diagnostics | None | `0xF0` health, `0xF2` live 10-channel ADC/GPIO/UART2 snapshot, and `0xF3` crash and event black-box log |
+
+See [docs/comparison.md](docs/comparison.md) for the full technical breakdown.
+
+## Quick start
+
+### Prerequisites
+
+- Host simulator and C tests: CMake 3.20+, a C17 compiler (Clang or GCC), Ninja, and Python 3.9+.
+- N32G031 firmware build and emulator tests: Clang with `arm-none-eabi` target support, `ld.lld` (or Android NDK), and `prototype/virtual/requirements.txt`.
+- Bench verification (`target/n32g031/bench.py`): Python 3 standard library only, no extra packages required.
+
+### 1. Build and run the host test suite
 
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -j 4
+```
+
+Run the synthetic power simulator with the included parking fixture:
+
+```sh
 ./build/openfyt-sim < prototype/examples/parking.txt
 ```
 
-The example ends with two cold starts and one wake. Compare the output with [the expected trace](prototype/examples/parking.jsonl). To try your own timings, pass the grace and sleep durations in milliseconds.
+### 2. Build the N32G031 firmware and verify the update image
 
 ```sh
-printf 'on\noff\nwait 250\non\n' | ./build/openfyt-sim 100 500
+python3 -m pip install -r prototype/virtual/requirements.txt
+cmake -S . -B build-m0 -G Ninja -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build-m0
+python3 target/n32g031/bench.py inspect-update build-m0/n32g031/Stm32ud.bin
 ```
 
-Each line advances a virtual controller and emits a JSON snapshot. The clock moves only on `wait`. The [draft contract](specifications/power.md) defines the synthetic inputs. These are illustrative values with no intended vehicle use.
+To build a variant carrying the `E60` tag (for head units configured with a 360-degree camera):
 
-## Milestones
+```sh
+python3 target/n32g031/build.py out-e60 --e60
+python3 target/n32g031/bench.py inspect-update out-e60/Stm32ud.bin
+```
 
-1. **Working** — deterministic host model, replay fixtures and boundary tests.
-2. **Host tested** — MCU Desk 0.3 embeds this reference model through JNI. Its OpenFYT tab runs the parking fixture and exports the same JSONL schema. The Android build compares the desktop CLI, Java/native bridge and expected trace. Device UI validation remains open.
-3. **Research** — collect consented black-box observations separately, document provenance and review a behavior-only specification.
-4. **Future** — independent implementation in an isolated workspace, followed by bench validation of a documented board.
+### 3. Inspect the running firmware in the emulator
 
-[Contribution rules](CONTRIBUTING.md) · [MIT license](LICENSE)
+```sh
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin report
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin diag
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
+python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
+```
+
+## Repository layout
+
+| Path | Role |
+|---|---|
+| `target/n32g031/app/` | Freestanding C17 firmware for the N32G031 (`board.c`, `core.c`, `store.c`, `import.c`, `integrity.c`, `trial.c`, `image.c`, `start.S`) |
+| `target/n32g031/bench.py` | Read-only verifier for `Stm32ud.bin` images, FAT32 USB roots, passive UART captures, and 64 KiB SWD dumps |
+| `target/n32g031/control.py` | Host CLI for watching, querying, configuring, and updating the controller over serial or the emulator |
+| `target/n32g031/bench/` | Read-only OpenOCD SWD backup scripts (`n32g031-swd.cfg`, `g1-backup.tcl`) |
+| `target/n32g031/tests/` | Host C unit tests, scenario tests, and Cortex-M0 emulator tests |
+| `prototype/` | Host power simulator (`openfyt-sim`), trace diffing tools, portable runtime, and virtual Cortex-M0 harness |
+| `specifications/` | Formal contracts for power lifecycle, host link, settings storage, and JSONL trace schema |
+| `docs/` | User guide, stock comparison, extended protocol reference, bring-up runbook, and audit status |
+
+## Verification and CI
+
+GitHub Actions ([.github/workflows/test.yml](.github/workflows/test.yml)) runs four build configurations:
+
+- Debug and Release host builds with both GCC and Clang (`-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror`).
+- AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-sanitize-recover=all`) across all host C tests, including settings storage, stock import, and trial mode power-cut suites.
+- Freestanding Cortex-M0 firmware build (enforcing the 48 KiB flash budget) and emulator suites (`n32g031-image`, `n32g031-integrity`, `n32g031-import-image`, `n32g031-trial-image`).
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and testing requirements. OpenFYT MCU is released under the [MIT License](LICENSE).

@@ -16,50 +16,77 @@ const char *phase_name(Phase phase)
     }
 }
 
-/* At most two timed transitions. Zero-length phases expire immediately. */
-static void advance(Model *s, uint64_t delta)
+bool model_valid(const Model *s)
 {
-    s->now_ms += delta;
-    if (s->phase == GRACE && delta >= s->remaining_ms) {
+    if (!s) return false;
+    switch (s->phase) {
+    case OFF:
+    case ACTIVE: return s->remaining_ms == 0;
+    case GRACE: return s->remaining_ms && s->remaining_ms <= s->grace_ms;
+    case SLEEPING: return s->remaining_ms && s->remaining_ms <= s->sleep_ms;
+    default: return false;
+    }
+}
+
+static void enter(Model *s, Phase phase, uint64_t duration, Changes *out)
+{
+    if (out && phase != s->phase)
+        out->edges[out->count++] = (Transition){s->now_ms, s->phase, phase};
+    s->phase = phase;
+    s->remaining_ms = duration;
+}
+
+const char *model_error(ModelResult result)
+{
+    switch (result) {
+    case MODEL_OK: return "ok";
+    case MODEL_BAD_STATE: return "invalid state";
+    case MODEL_BAD_INPUT: return "invalid event";
+    case MODEL_TIME_OVERFLOW: return "time overflow";
+    case MODEL_COUNTER_FULL: return "counter full";
+    default: return "unknown";
+    }
+}
+
+ModelResult model_try(Model *s, Event event, uint64_t delta, Changes *out)
+{
+    if (!model_valid(s)) return MODEL_BAD_STATE;
+    if (event != IGNITION_ON && event != IGNITION_OFF && event != ADVANCE) return MODEL_BAD_INPUT;
+    if (event != ADVANCE && delta != 0) return MODEL_BAD_INPUT;
+    if (delta > UINT64_MAX - s->now_ms) return MODEL_TIME_OVERFLOW;
+    if (event == IGNITION_ON &&
+        ((s->phase == OFF && s->starts == UINT64_MAX) ||
+         (s->phase == SLEEPING && s->wakes == UINT64_MAX))) return MODEL_COUNTER_FULL;
+    if (out) out->count = 0;
+    if (event == IGNITION_ON) {
+        if (s->phase == OFF) s->starts++;
+        if (s->phase == SLEEPING) s->wakes++;
+        enter(s, ACTIVE, 0, out);
+    } else if (event == IGNITION_OFF && s->phase == ACTIVE) {
+        enter(s, GRACE, s->grace_ms, out);
+    }
+
+    /* Deadlines advance only GRACE -> SLEEPING -> OFF. */
+    while (s->phase == GRACE || s->phase == SLEEPING) {
+        if (delta < s->remaining_ms) {
+            s->remaining_ms -= delta;
+            break;
+        }
         delta -= s->remaining_ms;
-        s->phase = SLEEPING;
-        s->remaining_ms = s->sleep_ms;
+        s->now_ms += s->remaining_ms;
+        if (s->phase == GRACE) enter(s, SLEEPING, s->sleep_ms, out);
+        else enter(s, OFF, 0, out);
     }
-    if (s->phase == SLEEPING && delta >= s->remaining_ms) {
-        s->phase = OFF;
-        s->remaining_ms = 0;
-    } else if (s->phase == GRACE || s->phase == SLEEPING) {
-        s->remaining_ms -= delta;
-    }
+    s->now_ms += delta;
+    return MODEL_OK;
+}
+
+bool model_step(Model *s, Event event, uint64_t delta, Changes *out)
+{
+    return model_try(s, event, delta, out) == MODEL_OK;
 }
 
 bool model_apply(Model *s, Event event, uint64_t delta)
 {
-    if (!s || (event != ADVANCE && delta != 0)) return false;
-    switch (event) {
-    case IGNITION_ON:
-        if (s->phase == OFF) {
-            if (s->starts == UINT64_MAX) return false;
-            s->starts++;
-        } else if (s->phase == SLEEPING) {
-            if (s->wakes == UINT64_MAX) return false;
-            s->wakes++;
-        }
-        s->phase = ACTIVE;
-        s->remaining_ms = 0;
-        break;
-    case IGNITION_OFF:
-        if (s->phase == ACTIVE) {
-            s->phase = GRACE;
-            s->remaining_ms = s->grace_ms;
-            advance(s, 0);
-        }
-        break;
-    case ADVANCE:
-        if (delta > UINT64_MAX - s->now_ms) return false;
-        advance(s, delta);
-        break;
-    default: return false;
-    }
-    return true;
+    return model_step(s, event, delta, 0);
 }

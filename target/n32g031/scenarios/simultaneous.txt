@@ -1,0 +1,17 @@
+# Two inputs at one time are both seen. A value replaced at the same time never is.
+0 host on
+0 acc on
+5000 acc off
+5000 reverse on
+5600 expect sent 01 00 23 03
+5600 expect sent 01 00 00 32
+8000 acc on
+9000 acc off
+9000 acc on
+10000 expect silent 01 00 00 32
+10000 expect power run
+# Cranking for less than half a second is ignored.
+11000 acc off
+11450 acc on
+12500 expect silent 01 00 00 32
+12500 expect power run

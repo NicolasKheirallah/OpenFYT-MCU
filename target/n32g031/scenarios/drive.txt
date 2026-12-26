@@ -1,0 +1,30 @@
+# Start, drive, park, resume, park for long, start again.
+0 host on
+0 acc on
+2500 expect power run
+2500 expect host on
+6000 expect sound on
+6000 send 0b 03 28
+6010 expect sent 0b 04 28
+7000 reverse on
+7100 expect a8 off
+7100 expect sent 01 00 23 03
+9000 reverse off
+9100 expect a8 on
+20000 acc off
+20600 expect sent 01 00 00 32
+20600 expect sound off
+49000 expect power run
+60000 expect power sleep
+60000 expect host off
+60000 expect supply on
+70000 acc on
+72000 expect power run
+72000 expect host on
+80000 acc off
+240000 expect power deep
+240000 expect supply off
+240000 expect sleep on
+250000 acc on
+252000 expect power run
+252000 expect supply on

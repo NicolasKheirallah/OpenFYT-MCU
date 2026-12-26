@@ -5,6 +5,7 @@
 | Project goals | Owner conversation with prior exposure to firmware analysis | Reference side only |
 | PWR-001, C17 model and tests | New synthetic design written in that same session | Reference side only |
 | Parking fixture | Handwritten synthetic events and expected results | Reference side only |
+| target/n32g031, HU specification | Written in the same exposed session. Behavior observed by running a private original image in a machine model. Register layout from the public device header | Reference side only. Not independent |
 | Vendor images, disassembly, private logs, credentials | External to this project | Excluded |
 
 ## Separation plan
