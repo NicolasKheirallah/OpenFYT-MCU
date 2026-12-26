@@ -2,7 +2,7 @@
 
 A complete application for the 64 KB / 8 KB N32G031 controller. It replaces the original application, keeps the resident bootloader, and uses the original serial protocol. See the [specification](../../specifications/head-unit.md).
 
-> **Never run on a physical board.** All results come from a machine model. Do not install it: no recovery route is proven yet, and it was compared with one original build only. Your unit may run another.
+> **Flash at your own risk: it can leave the unit unusable.** An earlier build has started on one unit. The current version has been tested only in a machine model and compared with one original build. Your unit may run another. It is not certified and not affiliated with FYT. Read the [warnings](../../README.md#warnings-read-before-flashing) first.
 
 It was written with knowledge of the original firmware, so it is reference-side work and not an independent implementation. See [provenance](../../docs/provenance.md). No original code or image is included.
 

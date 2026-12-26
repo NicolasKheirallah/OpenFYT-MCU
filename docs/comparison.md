@@ -2,7 +2,9 @@
 
 This document compares OpenFYT MCU against standard stock FYT `L7870` (`NOR`, `SHTU`, `YIN`, `AYI`) MCU firmware for Nations `N32G031` (64 KiB flash) head units.
 
-OpenFYT is designed to drop in behind existing FYT Android 13 services without breaking stock features. When every OpenFYT policy field is left at its default value, power sequencing, key reporting, brightness, gain, mute, amplifier control, IR, buzzer, fan, and CAN-box pass-through follow the stock `2026.07.21` build in the emulator comparison, except for the [deliberate differences](../specifications/head-unit.md#deliberate-differences). This has not been measured on a board. Extended capabilities are opt-in through the `0xF0`–`0xF4` command range.
+> OpenFYT is not certified and not affiliated with FYT. Flashing is at your own risk and can leave the unit unusable. Read the [warnings](../README.md#warnings-read-before-flashing) first.
+
+OpenFYT is designed to work with the existing FYT Android 13 services. When every OpenFYT policy field is left at its default value, power sequencing, key reporting, brightness, gain, mute, amplifier control, IR, buzzer, fan, and CAN-box pass-through follow the stock `2026.07.21` build in the emulator comparison, except for the [deliberate differences](../specifications/head-unit.md#deliberate-differences). This has not been measured on a board. Extended capabilities are opt-in through the `0xF0`–`0xF4` command range.
 
 ## Summary matrix
 
@@ -31,13 +33,13 @@ OpenFYT is designed to drop in behind existing FYT Android 13 services without b
 | **Diagnostics and tooling** | Live telemetry | None | `0xF0` health report, `0xF2` live 10-channel ADC/GPIO snapshot, `0xF4` feature query |
 | | Pre-flash USB and ADB verification | Manual | Automated read-only `bench.py` checks for checksums, USB roots, ADB properties, and live `com.syu.ms` APKs |
 
-## Architectural differences that protect your unit
+## Design differences
 
 ### 1. Boot integrity and trial-mode safety net
 
 Stock firmware relies on a single-byte additive checksum during upload. A corrupted flash page or an incompatible image that boots cleanly but cannot speak to Android leaves the head unit stranded until a debug probe is soldered to SWD.
 
-OpenFYT adds three layered protections in software:
+OpenFYT adds three protections in software. They lower the risk but cannot recover every failure, such as a damaged bootloader or power lost during a write:
 
 1. **Start-up CRC-32 check (`integrity.c`):** Before driving any output pins, the firmware computes a CRC-32 across its entire flash image. Three consecutive mismatches hand the unit straight back to the resident bootloader.
 2. **Trial mode (`trial.c`):** Every newly flashed image starts in trial state, tracked in dedicated flash pages (`0x0800E800`–`0x0800EFFF`). Each paid time slice is committed before it elapses, so rapid power cycling cannot reset the clock. If the host does not prove a working two-way link within 5 minutes of ignition-on time (2 minutes after a prior fallback), the MCU hands control back to the resident bootloader so a stock USB stick can be flashed.
@@ -47,9 +49,9 @@ OpenFYT adds three layered protections in software:
 
 OpenFYT never writes to the stock settings region (`0x0800F000`–`0x0800FFFF`). On first boot with an empty OpenFYT log, `import.c` reads the stock pages once and copies valid learned steering keys, panel keys, brightness, and gain settings into OpenFYT's own CRC-protected log at `0x0800E000`–`0x0800E7FF`. If you later restore stock firmware, your original settings remain intact.
 
-### 3. Opt-in car enhancements without breaking Android
+### 3. Opt-in car features
 
-Every extended feature in `Policy` (crank-dip ride-through, thermal fan control, pop-free unmute delay, gamma backlight, custom RGB, steering double-click, and hardware recovery chord) defaults to zero or `0xFF`, which disables the override and runs stock timing and outputs. You can enable individual features at runtime through `0xF1` and revert all of them back to stock defaults at any time with `0xF4 01`.
+Every extended feature in `Policy` (crank-dip ride-through, thermal fan control, pop-free unmute delay, gamma backlight, custom RGB, steering double-click, and hardware recovery chord) defaults to zero or `0xFF`, which turns the override off. Behavior then follows stock except for the documented differences. You can enable individual features at runtime through `0xF1` and revert all of them back to their defaults at any time with `0xF4 01`.
 
 ### 4. Deliberate behavioral improvements over stock
 

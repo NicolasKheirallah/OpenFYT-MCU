@@ -25,7 +25,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
- * OpenFYT Companion & Route B Updater — First-Party Material 3 Automotive Shell.
+ * OpenFYT Companion & Route B Updater — Material 3 Shell.
  *
  * Uses a left-hand Material 3 Navigation Rail for wide 1280x720 / 2000x1200 head units,
  * clean top app bar with contextual Refresh action and live FYT/USB-UART status chips,
@@ -362,7 +362,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onResetStock() {
                 boolean ok = serial.send(OpenFytProtocol.cmdPolicyReset());
-                snackbar.show(ok ? "Stock policy restored on MCU" : "No USB-UART link — cannot reset policy", null, null);
+                snackbar.show(ok ? "Default policy restored on MCU" : "No USB-UART link — cannot reset policy", null, null);
             }
 
             @Override

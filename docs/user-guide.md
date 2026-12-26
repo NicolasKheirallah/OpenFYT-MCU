@@ -2,9 +2,13 @@
 
 This guide walks through supported hardware, building firmware images, verifying USB update sticks, configuring OpenFYT features, and checking live diagnostics.
 
+> **Warning:** Flashing is at your own risk and can leave the unit unusable. OpenFYT is not certified and not affiliated with FYT. Use it only on the hardware listed below, keep a stock recovery USB stick for your exact unit, and read all the [warnings](../README.md#warnings-read-before-flashing) first.
+
+> **Video while driving:** if the handbrake wire is not connected, or handbrake reporting is off, the unit reports the handbrake as on, and Android may allow video while the car is moving. Stock behaves the same way. The driver must never watch video while driving.
+
 ## Supported hardware
 
-OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB flash Nations `N32G031` microcontroller on the generic `NOR` firmware branch.
+OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB flash Nations `N32G031` microcontroller on the generic `NOR` firmware branch. Being listed means the build targets this hardware, not that it has been validated on every board. Other branches can be stamped but have not been compared with their own stock firmware.
 
 | Component | Target specification |
 |---|---|
@@ -159,13 +163,15 @@ python3 target/n32g031/control.py PORT rgb 255 255 255 --night 100
 # Enable steering-key double-click within 500 ms (offset 11 = 5 tenths)
 python3 target/n32g031/control.py PORT config 11 5
 
-# Reset all OpenFYT policy fields to stock-identical defaults (0xF4 01)
+# Reset all OpenFYT policy fields to their defaults (0xF4 01)
 python3 target/n32g031/control.py PORT send f401
 ```
 
 See [docs/protocol.md](protocol.md) for the complete `Policy` offset table and wire formats.
 
 ## Android companion app and Route B updater
+
+> **Before you download or flash:** flashing is at your own risk and can leave the unit unusable. Read the [warnings](../README.md#warnings-read-before-flashing) first.
 
 The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.openfyt.companion`), an Android head-unit app with four tabs:
 

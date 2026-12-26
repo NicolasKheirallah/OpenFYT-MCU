@@ -14,7 +14,7 @@ import java.io.File;
 import java.util.Locale;
 
 /**
- * First-party Material 3 Route B MCU Updater screen.
+ * Material 3 Route B MCU Updater screen.
  * Features live vehicle preconditions (ACC/power & FYT service), clean hairline-divided
  * M3 pre-flight verification rows, quiet SHA-256 digest footer, explicit warning
  * acknowledgment gate for variant tags (e.g. _3G_), and locked FLASH MCU confirmation.
@@ -142,9 +142,12 @@ public final class UpdaterScreen {
         safetyCard.addView(sHead);
         M3Components.addGap(ctx, safetyCard, 8);
         safetyCard.addView(M3Components.text(ctx,
-                "• Park the vehicle and keep ignition ACC ON with stable battery voltage.\n"
-                + "• Updates are locked to the verified FYT Route B handoff path.\n"
-                + "• If a write is interrupted or fails, reboot Android before retrying.",
+                "• Flashing is at your own risk and can leave the unit unusable.\n"
+                + "• Use only on listed hardware. Keep a stock recovery USB stick for this exact unit.\n"
+                + "• Park the vehicle and keep ignition ACC ON with stable battery voltage.\n"
+                + "• If a write is interrupted or fails, reboot Android before retrying.\n"
+                + "• If the handbrake wire is not connected or its reporting is off, Android may allow video while driving.\n"
+                + "• OpenFYT is not certified and not affiliated with FYT.",
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_WARNING_CONTAINER, false));
         left.addView(safetyCard);
 
@@ -171,7 +174,7 @@ public final class UpdaterScreen {
         chkVehicle = new CheckRow(ctx, "Vehicle & Service Readiness", "Checking FYT service and ACC power state");
         chkChecksum = new CheckRow(ctx, "Checksum & 56 KiB Size Limit", "Awaiting firmware file");
         chkHeader = new CheckRow(ctx, "N32G031 Header & Cortex-M0 Vectors", "Family signature and Thumb reset vector");
-        chkPlatform = new CheckRow(ctx, "Hardware Platform Match (_L7870_)", "Confirms UIS7870 head-unit compatibility");
+        chkPlatform = new CheckRow(ctx, "Platform Tag (_L7870_)", "Checks the platform tag, not your board or wiring");
         chkCrc = new CheckRow(ctx, "OpenFYT Integrity (OFCK CRC-32)", "Verifies embedded image checksum");
 
         CheckRow[] rows = new CheckRow[]{chkVehicle, chkChecksum, chkHeader, chkPlatform, chkCrc};
@@ -242,7 +245,7 @@ public final class UpdaterScreen {
             boolean voltOk = lastDiag.supply >= 115;
             boolean ok = accOk && voltOk;
             chkVehicle.setState(ctx, ok ? 1 : 3, ok ? "Ready" : (!accOk ? "ACC OFF" : "Low Power"),
-                    String.format(Locale.US, "Parked · ACC %s · %s · FYT Ready",
+                    String.format(Locale.US, "ACC %s · %s · FYT ready · Confirm vehicle parked",
                             accOk ? "ON" : "OFF", M3Components.formatSupplyVolts(lastDiag.supply)));
         } else {
             chkVehicle.setState(ctx, 1, "Service OK", "FYT service ready · Confirm vehicle parked & ACC ON");
@@ -276,7 +279,7 @@ public final class UpdaterScreen {
         }
 
         validatedFile = f;
-        overallChip.update(ctx, R.drawable.ic_check_circle, "Verified", M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
+        overallChip.update(ctx, R.drawable.ic_check_circle, "File OK", M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
         chkChecksum.setState(ctx, 1, "Pass", String.format(Locale.US, "%d B (%d blocks · 0xFF checksum)", res.totalSize, res.blocks));
         chkHeader.setState(ctx, 1, "Pass", res.family);
         chkPlatform.setState(ctx, 1, "Pass", res.version);
@@ -296,8 +299,8 @@ public final class UpdaterScreen {
         }
 
         updateFlashButtonState();
-        actions.onNotify(hasWarnings ? "Image verified — acknowledge variant notice to unlock update"
-                : "Image verified — ready for Route B update");
+        actions.onNotify(hasWarnings ? "File checks passed — acknowledge variant notice to unlock update"
+                : "File checks passed — ready for Route B update");
     }
 
     private void updateFlashButtonState() {
@@ -326,6 +329,8 @@ public final class UpdaterScreen {
                 .setTitle("Confirm MCU Firmware Write")
                 .setMessage("Write " + validatedFile.getName()
                         + " to the N32G031 via FYT Route B (cmd 27, sub 3)?\n\n"
+                        + "This is at your own risk and can leave the head unit unusable. "
+                        + "Continue only if this is listed hardware and you have a stock recovery USB stick for this exact unit.\n\n"
                         + "Keep vehicle parked with stable power and ACC ON. Type FLASH MCU to proceed:")
                 .setView(confirm)
                 .setNegativeButton("Cancel", null)

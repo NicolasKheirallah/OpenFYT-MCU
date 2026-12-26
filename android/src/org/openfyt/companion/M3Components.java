@@ -23,7 +23,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 /**
- * First-party Material 3 UI building blocks implemented directly on Android SDK 35 views
+ * Material 3 UI building blocks implemented directly on Android SDK 35 views
  * (zero external Gradle dependencies). Every interactive element enforces >= 48dp touch targets,
  * RippleDrawable feedback, haptic confirmation, tabular numerals, and sp text scaling.
  */

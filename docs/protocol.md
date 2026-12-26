@@ -133,7 +133,7 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 | `4..5` | 2 | `panel[0..1]` | Raw `PA0` and `PA2` panel ladder readings |
 | `6` | 1 | `knob` | Raw `PA4` rotary knob reading |
 | `7..12` | 6 | `steering[0..5]` | Raw 6-channel steering-wheel ladder readings |
-| `13` | 1 | `dig_in` | Bit `0`: `acc`; `1`: `reverse`; `2`: `handbrake`; `3`: `PA13` audio mute is on (an output, kept here because `dig_out` is full) |
+| `13` | 1 | `dig_in` | Bit `0`: `acc`; `1`: `reverse`; `2`: `handbrake` (an unconnected wire reads as on); `3`: `PA13` audio mute is on (an output, kept here because `dig_out` is full) |
 | `14` | 1 | `dig_out` | Bit `0`: `supply`; `1`: `host_power`; `2`: `panel`; `3`: `acc_out`; `4`: `fan`; `5`: `unmute`; `6`: `amp`; `7`: `ant` |
 | `15` | 1 | `backlight` | Active backlight output percent (after fade and gamma) |
 | `16` | 1 | `soc_temp` | Last SoC temperature received via `F1 02` (°C) |
@@ -200,6 +200,6 @@ A run of the same sound event (`13` or `14`) keeps only its first and its latest
 
 ## `0xF4`: Safe maintenance
 
-- `F4 01`: resets the 24-byte OpenFYT `Policy` struct to stock-identical defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
+- `F4 01`: resets the 24-byte OpenFYT `Policy` struct to its defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
 - `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x000003FF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter.
 - `F4 03`: clears the CAN-box counters in `F2` and lets the next bus error be logged again. Replies `F4 03 00`.

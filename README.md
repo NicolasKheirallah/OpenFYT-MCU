@@ -2,9 +2,17 @@
 
 OpenFYT MCU is an open-source replacement microcontroller firmware and host simulation suite for FYT UIS7870 (`L7870`) automotive head units built around the Nations `N32G031` (ARM Cortex-M0, 64 KiB flash, 8 KiB SRAM).
 
-It keeps full wire compatibility with stock FYT Android services and the resident bootloader while adding verifiable boot integrity, automatic trial-mode rollback, crank-dip ride-through, closed-loop fan control, live hardware diagnostics, and a documented host extension protocol.
+It is designed to work with the stock FYT Android services and the resident bootloader, and adds a start-up integrity check, automatic trial-mode rollback, crank-dip ride-through, closed-loop fan control, live hardware diagnostics, and a documented host extension protocol.
 
-> **Project status:** All firmware images, safety mechanisms, and host tools pass automated host, sanitizer (ASan/UBSan), and Cortex-M0 emulator test suites. **Hardware bench validation is still in progress.** Do not flash this image onto a vehicle head unit without completing the read-only verification and backup stages in [docs/single-unit-runbook.md](docs/single-unit-runbook.md).
+## Warnings: read before flashing
+
+- **Flash at your own risk.** A failed or unsuitable flash can leave the head unit unusable. The recovery features cannot rescue every failure, and there is [no warranty](LICENSE).
+- **Tested mainly in an emulator.** The current version has not been validated on a head unit. Results from one unit would not prove that it works on yours.
+- **Use only on the [listed hardware](docs/user-guide.md#supported-hardware).** A matching platform tag does not prove that your board is wired the same way.
+- **Keep a stock recovery USB stick** made for your exact unit, and complete the read-only checks in the [runbook](docs/single-unit-runbook.md) before you flash.
+- **Video while driving:** if the handbrake wire is not connected, or handbrake reporting is off, the unit reports the handbrake as on. Android may then allow video while the car is moving. The driver must never watch video while driving. Check the wire and your local law.
+- **Check the reversing camera and any parking tones** after flashing, while parked. Do not rely on them until you have.
+- **Not certified, not affiliated.** OpenFYT has no automotive, safety, EMC or radio certification. It is an independent hobby project, not made, approved or supported by FYT or any vehicle or head-unit maker.
 
 ## Documentation
 
@@ -20,7 +28,7 @@ It keeps full wire compatibility with stock FYT Android services and the residen
 
 ## Why OpenFYT MCU
 
-Stock FYT MCU firmware is closed-source, offers no crash diagnostics, and leaves no safety net if a bad update or silent host link occurs. OpenFYT ships with stock-identical defaults out of the box, then lets you opt into additional car-safety and diagnostic features over the `0xF0`–`0xF4` command range.
+Stock FYT MCU firmware is closed-source, offers no crash diagnostics, and leaves no safety net if a bad update or silent host link occurs. OpenFYT's defaults follow stock behavior apart from the [documented differences](specifications/head-unit.md#deliberate-differences). You can then opt into extra protection and diagnostic features over the `0xF0`–`0xF4` command range.
 
 | Area | Stock FYT MCU | OpenFYT MCU |
 |---|---|---|
@@ -62,6 +70,8 @@ Run the synthetic power simulator with the included parking fixture:
 
 ### 2. Build the N32G031 firmware and verify the update image
 
+> **Before you download or flash:** flashing is at your own risk and can leave the unit unusable. Read the [warnings](#warnings-read-before-flashing) first.
+
 ```sh
 python3 -m pip install -r prototype/virtual/requirements.txt
 cmake -S . -B build-m0 -G Ninja -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
@@ -93,6 +103,8 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 
 ### 4. Android companion app and Route B updater
 
+> **The app can flash the MCU.** Flashing is at your own risk and can leave the unit unusable. Read the [warnings](#warnings-read-before-flashing) first.
+
 Download the latest prebuilt APK from [GitHub Releases (`companion-v0.2.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.2.0), or build it locally (requires JDK 21 and Android SDK platform 35 `build-tools/35.0.1`, no Gradle needed):
 
 ```sh
@@ -100,7 +112,7 @@ Download the latest prebuilt APK from [GitHub Releases (`companion-v0.2.0`)](htt
 adb install -r android/OpenFYT-Companion.apk
 ```
 
-The companion app uses a Google Material 3 Automotive dark interface designed for 1280×720 and 2000×1200 landscape head units with a driver-side Navigation Rail, live `0xF0`–`0xF4` telemetry, categorized tactile policy tuning with Day/Night RGB preview, crash black-box timeline, and a stepped Route B MCU updater. See [android/README.md](android/README.md) for full details and all screen previews.
+The companion app uses a dark interface based on Material 3, designed for 1280×720 and 2000×1200 landscape head units with a driver-side Navigation Rail, live `0xF0`–`0xF4` telemetry, categorized tactile policy tuning with Day/Night RGB preview, crash black-box timeline, and a stepped Route B MCU updater. See [android/README.md](android/README.md) for full details and all screen previews.
 
 | MCU Dashboard | Policy Tuning (Display & RGB) |
 |---|---|

@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * First-party Material 3 Dashboard screen for OpenFYT Companion.
+ * Material 3 Dashboard screen for OpenFYT Companion.
  * Displays a glanceable 2x2 automotive telemetry grid, stateful Material 3 Segmented
  * Audio/Amplifier/Gain controls, display backlight control, live auto-poll & background
  * SoC thermal feed switches, and an animated collapsible raw diagnostics panel.

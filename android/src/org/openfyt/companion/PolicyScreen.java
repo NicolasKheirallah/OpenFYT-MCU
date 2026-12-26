@@ -13,7 +13,7 @@ import java.util.Arrays;
 import java.util.Locale;
 
 /**
- * First-party Material 3 Policy Tuning screen (0xF1).
+ * Material 3 Policy Tuning screen (0xF1).
  * Covers all 21 active OpenFYT policy fields (offsets 0..20) with cross-field validation
  * and safe write ordering so coupled thresholds (low_off/low_on, fan_on/fan_off) never
  * get silently rejected by the MCU.
@@ -64,7 +64,7 @@ public final class PolicyScreen {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        topBar.addView(M3Components.outlinedDangerButton(ctx, "Reset to Stock", 0, v -> confirmReset()));
+        topBar.addView(M3Components.outlinedDangerButton(ctx, "Reset to Defaults", 0, v -> confirmReset()));
         M3Components.addGap(ctx, topBar, 12);
 
         dirtyChip = new M3Components.StatusChip(ctx, R.drawable.ic_check_circle, "Synced · Flash saves 2s after apply",
@@ -438,10 +438,10 @@ public final class PolicyScreen {
 
     private void confirmReset() {
         new AlertDialog.Builder(ctx)
-                .setTitle("Reset Policy to Stock?")
-                .setMessage("Restores all 24 OpenFYT policy fields on the MCU to stock-identical FYT defaults.")
+                .setTitle("Reset Policy to Defaults?")
+                .setMessage("Restores all 24 OpenFYT policy fields on the MCU to their defaults. These follow stock FYT behavior, apart from the documented differences.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Reset to Stock", (d, w) -> actions.onResetStock())
+                .setPositiveButton("Reset to Defaults", (d, w) -> actions.onResetStock())
                 .show();
     }
 }

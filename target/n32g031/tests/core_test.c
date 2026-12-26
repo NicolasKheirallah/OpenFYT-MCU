@@ -452,7 +452,7 @@ static void host_outputs(void) {
     bool wrap_ok=true;
     for(unsigned i=0;i<250;++i) {
         int v=core_bus_tx(&c);
-        if(v!=((65300u+i)&0xFF)) wrap_ok=false;
+        if(v!=(int)((65300u+i)&0xFF)) wrap_ok=false;
     }
     CHECK(wrap_ok && core_bus_tx(&c)==-1);
     /* EVT_BUS_ERR also triggers on bus_ovf (not only bus_fe). */

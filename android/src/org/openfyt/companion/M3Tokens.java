@@ -7,7 +7,7 @@ import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 
 /**
- * First-party Google Material 3 Dark Automotive Color System, Type Scale, Spacing, Shape, and Motion tokens.
+ * Material 3 Dark Color System, Type Scale, Spacing, Shape, and Motion tokens.
  * Uses Google Blue (#1A73E8 -> #A8C7FA dark role) with cool neutral slate tonal surfaces
  * and semantic Google Emerald / Amber / Red for hardware status chips.
  */

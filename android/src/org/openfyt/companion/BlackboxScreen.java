@@ -10,7 +10,7 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * First-party Material 3 Crash Black-Box & Firmware Capabilities screen.
+ * Material 3 Crash Black-Box & Firmware Capabilities screen.
  * Balances Retained Fault State, decoded Firmware Capability chips, and Bus Health on the left
  * against a clean M3 hairline-divided Lifecycle Event Timeline with humanized units on the right.
  */
