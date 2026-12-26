@@ -321,6 +321,10 @@ class Machine:
                 self.reset_request = 'software'
                 uc.emu_stop()
         else:
+            if word in (DMA + 0xC, DMA + 0x10, DMA + 0x14, DMA + 0x18) and regs.get(DMA + 8, 0) & 1:
+                return                       # Real silicon ignores DMA CH1 config writes while CHEN=1.
+            if word in (DMA + 0x5C, DMA + 0x60, DMA + 0x64, DMA + 0x68) and regs.get(DMA + 0x58, 0) & 1:
+                return                       # Real silicon ignores DMA CH5 config writes while CHEN=1.
             if word == DMA + 0x5C:
                 regs['dma5'] = value         # Reload value for circular mode.
             if word == TIM1 and value & 1 and not regs.get(word, 0) & 1:

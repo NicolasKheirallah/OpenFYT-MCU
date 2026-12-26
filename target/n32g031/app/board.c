@@ -179,15 +179,23 @@ static void pwm_setup(uint32_t base, bool advanced) {
     REG(base+0x14)=1; REG(base)=0x81;
 }
 static void adc_setup(void) {
+    DMA(8)=0; DMA(4)=0x0000000Fu;
+    ADC(8)=0;
     ADC(4)=0x100;
+    ADC(8)=0x000E0002u;
     ADC(0x10)=0xEE; ADC(0x14)=0xEEEEEEEE;
     ADC(0x30)=(CHANNEL_COUNT-1u)<<20; ADC(0x34)=0x4A0E6; ADC(0x38)=0xA418820;  /* Inputs 0 to 9 in order. */
     DMA(0xC)=CHANNEL_COUNT; DMA(0x10)=0x40020850; DMA(0x14)=(uint32_t)adc; DMA(0x18)=0;
     DMA(8)=0x2AA1;
-    ADC(8)=0x1E0103; while(!(ADC(0x54)&0x20)) {}
-    ADC(8)=0x5E0103;
+    ADC(8)=0x000E0102u;
+    ADC(8)=0x000E0103u;
+    while(!(ADC(0x54)&0x20)) {}
+    ADC(8)=0x005E0103u;
 }
 static void uart_setup(void) {
+    /* The resident bootloader leaves DMA CH5 and UART1 enabled; DMA_MADDR/TXNUM are read-only while CHEN=1. */
+    DMA(0x58)=0; DMA(4)=0x000F0000u;
+    UART1(0xC)=0; UART2(0xC)=0;
     UART1(8)=0x1A1;                              /* 115200. */
     DMA(0x5C)=RX_SIZE; DMA(0x60)=0x40013804; DMA(0x64)=(uint32_t)rx; DMA(0x68)=2;
     DMA(0x58)=0x30A1;
@@ -301,12 +309,13 @@ static uint8_t reset_evidence(void) {
 }
 _Noreturn void board_main(void) {
     REMAP=0x80000000u|application;
+    RCC(0x20)|=1u;                               /* Ensure LSI is enabled for IWDG. */
     IWDG(0)=0xCCCC; IWDG(0)=0x5555;
-    while(IWDG(0xC)&1u) {}
+    for(volatile uint32_t w=0;w<48000u && (IWDG(0xC)&1u);++w) {}
     IWDG(4)=4;
-    while(IWDG(0xC)&2u) {}
+    for(volatile uint32_t w=0;w<48000u && (IWDG(0xC)&2u);++w) {}
     IWDG(8)=2500;
-    while(IWDG(0xC)&3u) {}
+    for(volatile uint32_t w=0;w<48000u && (IWDG(0xC)&3u);++w) {}
     IWDG(0)=0xAAAA;                              /* About 5 s. */
     uint8_t cause=reset_evidence();
     /* An image that keeps failing hands the unit to the bootloader for replacement. */
