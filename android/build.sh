@@ -10,7 +10,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-mkdir -p "$out/test" "$out/classes"
+mkdir -p "$out/test" "$out/classes" "$out/gen"
 
 # 1. Run pure-JVM unit tests (also validating built OpenFYT Stm32ud.bin if present)
 javac --release 8 -d "$out/test" \
@@ -26,8 +26,8 @@ fi
 
 # 2. Package resources, compile Android sources, dex, zipalign, and sign APK
 "$bt/aapt2" compile --dir res -o "$out/res.zip"
-"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -o "$out/base.apk" "$out/res.zip"
-javac --release 8 -cp "$jar" -d "$out/classes" src/org/openfyt/companion/*.java
+"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml --java "$out/gen" -o "$out/base.apk" "$out/res.zip"
+javac --release 8 -cp "$jar" -d "$out/classes" "$out"/gen/org/openfyt/companion/R.java src/org/openfyt/companion/*.java
 "$bt/d8" --min-api 26 --lib "$jar" --output "$out" "$out"/classes/org/openfyt/companion/*.class
 (cd "$out" && zip -qr base.apk classes.dex)
 "$bt/zipalign" -f 4 "$out/base.apk" "$out/aligned.apk"

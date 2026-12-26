@@ -1,0 +1,397 @@
+package org.openfyt.companion;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.Locale;
+
+/**
+ * First-party Material 3 Policy Tuning screen (0xF1).
+ * Uses 8dp M3 FilterChips, 52dp AAOS steppers, disabled Apply when synced,
+ * physically separated Reset action, labeled Day/Night RGB preview swatches,
+ * colored preset chips, and channel-tinted R/G/B sliders.
+ */
+public final class PolicyScreen {
+    public interface Actions {
+        void onReadPolicy();
+        void onApplyPolicy(int[][] kvPairs, int r, int g, int b, int nightPct);
+        void onResetStock();
+    }
+
+    public final LinearLayout root;
+    private final Context ctx;
+    private final Actions actions;
+
+    private final M3Components.FilterChip[] catChips = new M3Components.FilterChip[5];
+    private final LinearLayout[] catPanels = new LinearLayout[5];
+    private int activeCat = 0;
+
+    private final M3Components.StatusChip dirtyChip;
+    private final LinearLayout readRevertBtn;
+    private final LinearLayout applyBtn;
+
+    private final M3Components.SliderRow sLowOff, sLowOn, sCrankDs, sAccGrace;
+    private final M3Components.SliderRow sFanOn, sFanOff;
+    private final M3Components.SliderRow sUnmuteLag, sAmpOnDs, sAmpOffDs, sTempMuteDs, sBeepMs;
+    private final M3Components.SliderRow sNightFloor, sFadeMs, sRgbR, sRgbG, sRgbB, sRgbNight;
+    private final M3Components.SliderRow sKeyTol, sDblClick;
+
+    private final M3Components.SwitchRow swGamma, swCrankMute, swHwRecovery, swBusCheck, swAmpAlwaysOn, swRevMute;
+
+    private final TextView hysteresisLabel;
+    private final View daySwatch, nightSwatch;
+    private final TextView nightSwatchLabel, rgbSummary;
+
+    private boolean dirty = false;
+
+    public PolicyScreen(Context ctx, Actions actions) {
+        this.ctx = ctx;
+        this.actions = actions;
+        root = new LinearLayout(ctx);
+        root.setOrientation(LinearLayout.VERTICAL);
+
+        // --- Top Action Bar (Reset safely separated on left; Read & Apply on right) ---
+        LinearLayout topBar = new LinearLayout(ctx);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        topBar.addView(M3Components.outlinedDangerButton(ctx, "Reset to Stock", 0, v -> confirmReset()));
+        M3Components.addGap(ctx, topBar, 12);
+
+        dirtyChip = new M3Components.StatusChip(ctx, R.drawable.ic_check_circle, "Synced · Flash saves 2s after apply",
+                M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        LinearLayout chipWrap = new LinearLayout(ctx);
+        chipWrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        chipWrap.addView(dirtyChip.root);
+        topBar.addView(chipWrap);
+
+        readRevertBtn = M3Components.outlinedButton(ctx, "Read", R.drawable.ic_refresh, v -> actions.onReadPolicy());
+        topBar.addView(readRevertBtn);
+        M3Components.addGap(ctx, topBar, 8);
+        applyBtn = M3Components.filledButton(ctx, "Apply Policy", R.drawable.ic_check_circle, v -> emitApply());
+        M3Components.setPillButtonEnabled(applyBtn, false);
+        topBar.addView(applyBtn);
+        root.addView(topBar);
+
+        M3Components.addGap(ctx, root, 12);
+
+        // --- M3 Filter Chips (8dp radius with checkmark) ---
+        HorizontalScrollView chipScroll = new HorizontalScrollView(ctx);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(ctx);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] catNames = {"Power & Sleep", "Thermal & Fan", "Audio & Amp", "Display & RGB", "Steering & Bus"};
+        for (int i = 0; i < catNames.length; i++) {
+            final int idx = i;
+            catChips[i] = new M3Components.FilterChip(ctx, catNames[i], i == 0, v -> selectCategory(idx));
+            chipRow.addView(catChips[i].root);
+            if (i < catNames.length - 1) M3Components.addGap(ctx, chipRow, 8);
+        }
+        chipScroll.addView(chipRow);
+        root.addView(chipScroll);
+
+        M3Components.addGap(ctx, root, 14);
+
+        // --- Category 0: Power & Sleep ---
+        LinearLayout pPower = new LinearLayout(ctx);
+        pPower.setOrientation(LinearLayout.VERTICAL);
+        sCrankDs = addSlider(pPower, "Crank-dip ride-through", "Keep head unit alive during starter voltage dips",
+                0, 50, 1, 20, v -> v == 0 ? "Stock (0.5 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+        sAccGrace = addSlider(pPower, "ACC-off grace delay", "Wait time before entering sleep after ignition off",
+                0, 180, 5, 30, v -> v == 0 ? "Stock (30 s)" : (v + " s"));
+        sLowOff = addSlider(pPower, "Low-voltage shutoff threshold", "Supply ADC cutoff (0 uses stock 64)",
+                0, 140, 2, 0, v -> v == 0 ? "Stock (64)" : ("ADC " + v));
+        sLowOn = addSlider(pPower, "Low-voltage recovery threshold", "Supply ADC level to resume power (0 uses stock 70)",
+                0, 150, 2, 0, v -> v == 0 ? "Stock (70)" : ("ADC " + v));
+        swCrankMute = addSwitch(pPower, "Instant mute during crank dip",
+                "Hardware-mute audio output immediately if supply dips during engine cranking", false);
+        swHwRecovery = addSwitch(pPower, "Hardware bootloader chord on boot",
+                "Allow physical panel key chord at cold power-on to enter N32G031 recovery", false);
+        catPanels[0] = pPower;
+
+        // --- Category 1: Thermal & Fan ---
+        LinearLayout pThermal = new LinearLayout(ctx);
+        pThermal.setOrientation(LinearLayout.VERTICAL);
+        hysteresisLabel = M3Components.tabularText(ctx, "Closed-loop hysteresis: 10 °C (ON at 65 °C, OFF at 55 °C)",
+                M3Tokens.TYPE_BODY_MD, M3Tokens.ON_TERTIARY_CONTAINER, true);
+        hysteresisLabel.setBackground(M3Components.roundedShape(ctx, M3Tokens.TERTIARY_CONTAINER, M3Tokens.R_MD, 0, 0));
+        hysteresisLabel.setPadding(M3Tokens.dp(ctx, 14), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 14), M3Tokens.dp(ctx, 10));
+        pThermal.addView(hysteresisLabel);
+        M3Components.addGap(ctx, pThermal, 10);
+
+        sFanOn = addSlider(pThermal, "Closed-loop fan ON temperature", "Turn cooling fan on when SoC reaches this temperature (0 disables)",
+                0, 95, 1, 65, v -> v == 0 ? "Disabled" : (v + " °C"));
+        sFanOff = addSlider(pThermal, "Closed-loop fan OFF temperature", "Turn cooling fan off once SoC cools below this threshold",
+                0, 85, 1, 55, v -> v + " °C");
+        catPanels[1] = pThermal;
+
+        // --- Category 2: Audio & Amp ---
+        LinearLayout pAudio = new LinearLayout(ctx);
+        pAudio.setOrientation(LinearLayout.VERTICAL);
+        sUnmuteLag = addSlider(pAudio, "Pop-free unmute lag", "Delay before releasing hardware mute after boot or wake",
+                0, 30, 1, 9, v -> v == 0 ? "Stock (0.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+        sAmpOnDs = addSlider(pAudio, "AMP ON → unmute delay", "Settle time after enabling external amplifier before unmuting",
+                0, 30, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+        sAmpOffDs = addSlider(pAudio, "Mute → AMP OFF delay", "Hold mute before cutting external amplifier power",
+                0, 30, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+        sTempMuteDs = addSlider(pAudio, "Temporary mute duration", "Duration of transient navigation/alert mute",
+                0, 60, 1, 0, v -> v == 0 ? "Stock (2.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+        sBeepMs = addSlider(pAudio, "Key-beep pulse duration", "Length of tactile panel beep tone",
+                0, 25, 1, 0, v -> v == 0 ? "Stock (60 ms)" : ((v * 10) + " ms"));
+        swAmpAlwaysOn = addSwitch(pAudio, "Auto-enable external amplifier trigger",
+                "Assert external amplifier power pin whenever the head unit is awake", false);
+        swRevMute = addSwitch(pAudio, "Mute speakers in reverse gear",
+                "Apply hardware mute whenever the reverse signal is active", false);
+        catPanels[2] = pAudio;
+
+        // --- Category 3: Display & RGB ---
+        LinearLayout pDisplay = new LinearLayout(ctx);
+        pDisplay.setOrientation(LinearLayout.VERTICAL);
+
+        // Live Labeled Day / Night RGB Preview Card
+        LinearLayout rgbCard = M3Components.tonalCard(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_LG, 14);
+        LinearLayout rgbTop = new LinearLayout(ctx);
+        rgbTop.setOrientation(LinearLayout.HORIZONTAL);
+        rgbTop.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout dayBox = new LinearLayout(ctx);
+        dayBox.setOrientation(LinearLayout.VERTICAL);
+        dayBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        daySwatch = new View(ctx);
+        daySwatch.setLayoutParams(new LinearLayout.LayoutParams(M3Tokens.dp(ctx, 48), M3Tokens.dp(ctx, 48)));
+        dayBox.addView(daySwatch);
+        TextView dayCap = M3Components.text(ctx, "Day", M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, true);
+        dayCap.setPadding(0, M3Tokens.dp(ctx, 4), 0, 0);
+        dayBox.addView(dayCap);
+        rgbTop.addView(dayBox);
+        M3Components.addGap(ctx, rgbTop, 10);
+
+        LinearLayout nightBox = new LinearLayout(ctx);
+        nightBox.setOrientation(LinearLayout.VERTICAL);
+        nightBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        nightSwatch = new View(ctx);
+        nightSwatch.setLayoutParams(new LinearLayout.LayoutParams(M3Tokens.dp(ctx, 48), M3Tokens.dp(ctx, 48)));
+        nightBox.addView(nightSwatch);
+        nightSwatchLabel = M3Components.tabularText(ctx, "Night 100%", M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, true);
+        nightSwatchLabel.setPadding(0, M3Tokens.dp(ctx, 4), 0, 0);
+        nightBox.addView(nightSwatchLabel);
+        rgbTop.addView(nightBox);
+        M3Components.addGap(ctx, rgbTop, 16);
+
+        LinearLayout rgbInfo = new LinearLayout(ctx);
+        rgbInfo.setOrientation(LinearLayout.VERTICAL);
+        rgbInfo.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rgbInfo.addView(M3Components.text(ctx, "Button RGB Backlight Preview", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
+        rgbSummary = M3Components.tabularText(ctx, "Stock FYT button lighting · 0–254 custom, 255 restores stock", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        rgbInfo.addView(rgbSummary);
+        rgbTop.addView(rgbInfo);
+        rgbCard.addView(rgbTop);
+
+        M3Components.addGap(ctx, rgbCard, 12);
+        LinearLayout presetRow = new LinearLayout(ctx);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        addPreset(presetRow, "Stock", 255, 255, 255, M3Tokens.OUTLINE);
+        addPreset(presetRow, "OEM Amber", 254, 110, 0, Color.rgb(254, 110, 0));
+        addPreset(presetRow, "Ice Blue", 72, 185, 254, Color.rgb(72, 185, 254));
+        addPreset(presetRow, "Emerald", 46, 210, 112, Color.rgb(46, 210, 112));
+        addPreset(presetRow, "Crimson", 240, 42, 42, Color.rgb(240, 42, 42));
+        rgbCard.addView(presetRow);
+        pDisplay.addView(rgbCard);
+        M3Components.addGap(ctx, pDisplay, 10);
+
+        sRgbR = addSlider(pDisplay, "Button RGB Red", "Red channel intensity (255 = stock)",
+                0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
+        sRgbR.setAccentColor(M3Tokens.CHANNEL_RED);
+        sRgbG = addSlider(pDisplay, "Button RGB Green", "Green channel intensity (255 = stock)",
+                0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
+        sRgbG.setAccentColor(M3Tokens.CHANNEL_GREEN);
+        sRgbB = addSlider(pDisplay, "Button RGB Blue", "Blue channel intensity (255 = stock)",
+                0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
+        sRgbB.setAccentColor(M3Tokens.CHANNEL_BLUE);
+        sRgbNight = addSlider(pDisplay, "Button RGB night dim level", "Percentage of button brightness when headlights are on",
+                0, 100, 5, 100, v -> v + "%");
+        sNightFloor = addSlider(pDisplay, "Headlight night backlight floor", "Minimum display brightness when headlights are on",
+                0, 100, 1, 15, v -> v + "%");
+        sFadeMs = addSlider(pDisplay, "Backlight fade step", "Smoothness of display brightness transitions (0 = instant)",
+                0, 20, 1, 2, v -> v == 0 ? "Instant" : ((v * 10) + " ms"));
+        swGamma = addSwitch(pDisplay, "Gamma-corrected backlight curve",
+                "Apply perceptual gamma curve for finer low-brightness control at night", false);
+        catPanels[3] = pDisplay;
+
+        // --- Category 4: Steering & Bus ---
+        LinearLayout pBus = new LinearLayout(ctx);
+        pBus.setOrientation(LinearLayout.VERTICAL);
+        sKeyTol = addSlider(pBus, "Steering wheel ADC tolerance", "Matching window for resistive SWC ladder keys (0 = stock 25)",
+                0, 60, 1, 0, v -> v == 0 ? "Stock (25)" : ("±" + v));
+        sDblClick = addSlider(pBus, "Steering double-click window", "Max interval between taps to register a double-click",
+                0, 15, 1, 5, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+        swBusCheck = addSwitch(pBus, "Drop damaged CAN-box frames",
+                "Discard UART2 frames failing checksum validation instead of forwarding them to Android", false);
+        catPanels[4] = pBus;
+
+        for (int i = 0; i < catPanels.length; i++) {
+            catPanels[i].setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            root.addView(catPanels[i]);
+        }
+        updateDerivedVisuals();
+    }
+
+    private void addPreset(LinearLayout row, String name, int r, int g, int b, int dotColor) {
+        LinearLayout btn = M3Components.outlinedButton(ctx, name, 0, v -> {
+            sRgbR.setValue(r, false);
+            sRgbG.setValue(g, false);
+            sRgbB.setValue(b, false);
+            markDirty();
+            updateDerivedVisuals();
+        });
+        View dot = new View(ctx);
+        int ds = M3Tokens.dp(ctx, 10);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ds, ds);
+        dlp.rightMargin = M3Tokens.dp(ctx, 8);
+        dot.setLayoutParams(dlp);
+        dot.setBackground(M3Components.roundedShape(ctx, dotColor, M3Tokens.R_PILL, 0, 0));
+        btn.addView(dot, 0);
+        row.addView(btn);
+        M3Components.addGap(ctx, row, 8);
+    }
+
+    private M3Components.SliderRow addSlider(
+            LinearLayout parent, String title, String subtitle,
+            int min, int max, int step, int initial, M3Components.IntFormatter fmt) {
+        M3Components.SliderRow row = new M3Components.SliderRow(ctx, title, subtitle, min, max, step, initial, fmt, v -> {
+            markDirty();
+            updateDerivedVisuals();
+        });
+        parent.addView(row.root);
+        M3Components.addGap(ctx, parent, 10);
+        return row;
+    }
+
+    private M3Components.SwitchRow addSwitch(LinearLayout parent, String title, String subtitle, boolean initial) {
+        M3Components.SwitchRow row = new M3Components.SwitchRow(ctx, title, subtitle, initial, c -> markDirty());
+        parent.addView(row.root);
+        M3Components.addGap(ctx, parent, 10);
+        return row;
+    }
+
+    private void selectCategory(int idx) {
+        if (idx == activeCat) return;
+        activeCat = idx;
+        for (int i = 0; i < catChips.length; i++) {
+            catChips[i].setSelected(ctx, i == idx);
+            catPanels[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+        }
+        M3Components.animateFadeThrough(ctx, catPanels[idx]);
+    }
+
+    private void markDirty() {
+        if (!dirty) {
+            dirty = true;
+            M3Components.setPillButtonEnabled(applyBtn, true);
+            M3Components.setPillButtonLabel(readRevertBtn, "Revert");
+            dirtyChip.update(ctx, R.drawable.ic_warning, "Unsaved changes",
+                    M3Tokens.WARNING_CONTAINER, M3Tokens.ON_WARNING_CONTAINER);
+        }
+    }
+
+    public void markSynced(String label) {
+        dirty = false;
+        M3Components.setPillButtonEnabled(applyBtn, false);
+        M3Components.setPillButtonLabel(readRevertBtn, "Read");
+        dirtyChip.update(ctx, R.drawable.ic_check_circle, label,
+                M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+    }
+
+    private void updateDerivedVisuals() {
+        int onT = sFanOn.getValue();
+        int offT = sFanOff.getValue();
+        if (onT == 0) {
+            hysteresisLabel.setText("Closed-loop fan control disabled (MCU uses stock fan behavior)");
+        } else {
+            int diff = onT - offT;
+            hysteresisLabel.setText(String.format(Locale.US,
+                    "Closed-loop hysteresis: %d °C (ON at %d °C · OFF at %d °C)%s",
+                    diff, onT, offT, diff <= 2 ? " — widen gap to prevent fan hunting" : ""));
+        }
+
+        int r = sRgbR.getValue(), g = sRgbG.getValue(), b = sRgbB.getValue(), night = sRgbNight.getValue();
+        boolean stock = (r == 255 && g == 255 && b == 255);
+        int dr = stock ? 46 : r;
+        int dg = stock ? 210 : g;
+        int db = stock ? 112 : b;
+        int nr = Math.round(dr * night / 100f);
+        int ng = Math.round(dg * night / 100f);
+        int nb = Math.round(db * night / 100f);
+
+        daySwatch.setBackground(M3Components.roundedShape(ctx, Color.rgb(dr, dg, db), M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
+        nightSwatch.setBackground(M3Components.roundedShape(ctx, Color.rgb(nr, ng, nb), M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
+        nightSwatchLabel.setText(String.format(Locale.US, "Night %d%%", night));
+        rgbSummary.setText(stock
+                ? String.format(Locale.US, "Stock FYT lighting · Night dim %d%%", night)
+                : String.format(Locale.US, "Custom RGB (%d, %d, %d) · Night dim %d%%", r, g, b, night));
+    }
+
+    public void loadPolicy(OpenFytProtocol.Policy pol) {
+        sLowOff.setValue(pol.raw[0], false);
+        sLowOn.setValue(pol.raw[1], false);
+        sCrankDs.setValue(pol.raw[2], false);
+        sAccGrace.setValue(pol.raw[3], false);
+        sFanOn.setValue(pol.raw[4], false);
+        sFanOff.setValue(pol.raw[5], false);
+        sUnmuteLag.setValue(pol.raw[7], false);
+        sNightFloor.setValue(pol.raw[8], false);
+        sFadeMs.setValue(pol.raw[9], false);
+        sKeyTol.setValue(pol.raw[10], false);
+        sDblClick.setValue(pol.raw[11], false);
+        sRgbR.setValue(pol.raw[12], false);
+        sRgbG.setValue(pol.raw[13], false);
+        sRgbB.setValue(pol.raw[14], false);
+        sRgbNight.setValue(pol.raw[15], false);
+        swGamma.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_GAMMA) != 0);
+        swCrankMute.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_CRANK_MUTE) != 0);
+        swHwRecovery.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_HW_RECOVERY) != 0);
+        swBusCheck.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_BUS_CHECK) != 0);
+        swAmpAlwaysOn.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_AMP_ALWAYS_ON) != 0);
+        swRevMute.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0);
+        sAmpOnDs.setValue(pol.raw[17], false);
+        sAmpOffDs.setValue(pol.raw[18], false);
+        sTempMuteDs.setValue(pol.raw[19], false);
+        sBeepMs.setValue(pol.raw[20], false);
+        updateDerivedVisuals();
+        markSynced("Policy synced from MCU");
+    }
+
+    private void emitApply() {
+        int flags = (swGamma.isChecked() ? OpenFytProtocol.POLICY_GAMMA : 0)
+                | (swCrankMute.isChecked() ? OpenFytProtocol.POLICY_CRANK_MUTE : 0)
+                | (swHwRecovery.isChecked() ? OpenFytProtocol.POLICY_HW_RECOVERY : 0)
+                | (swBusCheck.isChecked() ? OpenFytProtocol.POLICY_BUS_CHECK : 0)
+                | (swAmpAlwaysOn.isChecked() ? OpenFytProtocol.POLICY_AMP_ALWAYS_ON : 0)
+                | (swRevMute.isChecked() ? OpenFytProtocol.POLICY_REV_MUTE : 0);
+        int[][] pairs = {
+            {0, sLowOff.getValue()}, {1, sLowOn.getValue()}, {2, sCrankDs.getValue()},
+            {3, sAccGrace.getValue()}, {4, sFanOn.getValue()}, {5, sFanOff.getValue()},
+            {7, sUnmuteLag.getValue()}, {8, sNightFloor.getValue()}, {9, sFadeMs.getValue()},
+            {10, sKeyTol.getValue()}, {11, sDblClick.getValue()}, {16, flags},
+            {17, sAmpOnDs.getValue()}, {18, sAmpOffDs.getValue()},
+            {19, sTempMuteDs.getValue()}, {20, sBeepMs.getValue()}
+        };
+        actions.onApplyPolicy(pairs, sRgbR.getValue(), sRgbG.getValue(), sRgbB.getValue(), sRgbNight.getValue());
+        markSynced("Saved · Commits to flash in 2s");
+    }
+
+    private void confirmReset() {
+        new AlertDialog.Builder(ctx)
+                .setTitle("Reset Policy to Stock?")
+                .setMessage("Restores all 24 OpenFYT policy fields on the MCU to stock-identical FYT defaults.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Reset to Stock", (d, w) -> actions.onResetStock())
+                .show();
+    }
+}

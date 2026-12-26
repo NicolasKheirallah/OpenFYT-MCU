@@ -43,5 +43,11 @@ adb install -r android/OpenFYT-Companion.apk
 | `src/org/openfyt/companion/FytServiceClient.java` | `com.syu.ms` Binder client and locked Route B `cmd(27, {3, 0, 0}, path)` trigger |
 | `src/org/openfyt/companion/SerialLink.java` | Optional USB-UART `115200 8N1` link for direct `0xF0`–`0xF4` bench access |
 | `src/org/openfyt/companion/ThermalReader.java` | Reads `/sys/class/thermal/thermal_zone*/temp` in degrees Celsius |
-| `src/org/openfyt/companion/MainActivity.java` | Four-tab head-unit UI (`Dashboard`, `Policy`, `Black-Box`, `Route B Updater`) |
+| `src/org/openfyt/companion/M3Tokens.java` | Material 3 automotive dark color roles, type scale, spacing, shape, and motion tokens |
+| `src/org/openfyt/companion/M3Components.java` | Reusable M3 views: Navigation Rail items, segmented toggles, filter chips, 52dp steppers, switches, and Snackbar |
+| `src/org/openfyt/companion/DashboardScreen.java` | 2×2 telemetry cluster, stateful audio/AMP controls, thermal feeder, and collapsible raw diagnostics |
+| `src/org/openfyt/companion/PolicyScreen.java` | 5-category tactile policy editor with live Day/Night RGB preview, presets, and dirty-state tracking |
+| `src/org/openfyt/companion/BlackboxScreen.java` | Retained Cortex-M0 fault registers, decoded capability chips, and lifecycle event timeline |
+| `src/org/openfyt/companion/UpdaterScreen.java` | Stepped Route B updater with live vehicle/service preconditions, variant acknowledgment, and confirmation gate |
+| `src/org/openfyt/companion/MainActivity.java` | Material 3 Navigation Rail shell, edge-to-edge WindowInsets, fade-through transitions, and Snackbar host |
 | `test/CompanionTests.java` | Pure-JVM unit tests for validation and protocol codecs |

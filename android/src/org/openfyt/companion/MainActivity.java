@@ -1,62 +1,68 @@
 package org.openfyt.companion;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.util.Locale;
 
 /**
- * OpenFYT Companion & Route B MCU Updater.
- * Four-tab automotive UI designed for 1280x720 LVDS and 2000x1200 MIPI head units:
- * Dashboard (F0/F2 + FYT status), Policy (F1), Black-Box (F3/F4), Route B Updater (cmd 27 sub 3).
+ * OpenFYT Companion & Route B Updater — First-Party Material 3 Automotive Shell.
+ *
+ * Uses a left-hand Material 3 Navigation Rail for wide 1280x720 / 2000x1200 head units,
+ * clean top app bar with contextual Refresh action and live FYT/USB-UART status chips,
+ * edge-to-edge WindowInsets, Material Fade-Through transitions, and a floating Snackbar.
  */
 public final class MainActivity extends Activity implements FytServiceClient.Listener, SerialLink.Listener {
     private static final int REQ_PICK_UPDATE = 1001;
-    private static final int BG = 0xFF0E1116;
-    private static final int CARD = 0xFF171C24;
-    private static final int ACCENT = 0xFF2EA043;
-    private static final int WARN = 0xFFD29922;
-    private static final int DANGER = 0xFFF85149;
-    private static final int TEXT = 0xFFE6EDF3;
-    private static final int MUTED = 0xFF8B949E;
+
+    private static final String[] DEST_TITLES = {
+        "MCU Dashboard", "Policy Tuning", "Crash Black-Box", "Route B Updater"
+    };
+    private static final String[] RAIL_LABELS = {
+        "Dashboard", "Policy", "Black-Box", "Updater"
+    };
+    private static final int[] RAIL_ICONS = {
+        R.drawable.ic_nav_dashboard,
+        R.drawable.ic_nav_tune,
+        R.drawable.ic_nav_blackbox,
+        R.drawable.ic_nav_update
+    };
 
     private FytServiceClient fyt;
     private SerialLink serial;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean autoTempFeed;
+    private int activeTab = 0;
 
-    private TextView headerStatus, dashSummary, dashDiag, blackboxView, featuresView;
-    private EditText updatePathInput;
-    private TextView updateReportView, updateResultView;
-    private Button flashButton;
-    private File validatedUpdateFile;
+    private TextView screenTitle;
+    private M3Components.StatusChip fytChip, serialChip;
+    private LinearLayout topRefreshBtn;
+    private final M3Components.RailItem[] railItems = new M3Components.RailItem[4];
+    private final View[] panels = new View[4];
+    private ScrollView contentScroll;
+    private M3Components.Snackbar snackbar;
 
-    // Policy inputs
-    private EditText inLowOff, inLowOn, inCrankDs, inAccGrace, inFanOn, inFanOff, inUnmuteLag;
-    private EditText inAmpOnDs, inAmpOffDs, inTempMuteDs, inBeepMs;
-    private EditText inNightFloor, inFadeMs, inKeyTol, inDblClick, inRgbR, inRgbG, inRgbB, inRgbNight;
-    private CheckBox cbGamma, cbCrankMute, cbHwRecovery, cbBusCheck, cbAmpAlwaysOn, cbRevMute;
-
-    private final View[] tabPanels = new View[4];
-    private final Button[] tabButtons = new Button[4];
+    private DashboardScreen dashboardScreen;
+    private PolicyScreen policyScreen;
+    private BlackboxScreen blackboxScreen;
+    private UpdaterScreen updaterScreen;
 
     private final Runnable tempPoll = new Runnable() {
         @Override
@@ -73,51 +79,271 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureEdgeToEdge();
+
         fyt = new FytServiceClient(this, this);
         serial = new SerialLink(this, this);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        FrameLayout windowRoot = new FrameLayout(this);
+        windowRoot.setBackgroundColor(M3Tokens.SURFACE);
 
-        TextView title = label("OpenFYT Companion & Route B Updater", 20, TEXT, true);
-        headerStatus = label("Connecting to FYT service...", 13, MUTED, false);
-        root.addView(title);
-        root.addView(headerStatus);
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.HORIZONTAL);
+        shell.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout tabBar = new LinearLayout(this);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setPadding(0, dp(10), 0, dp(10));
-        String[] names = {"Dashboard", "Policy (F1)", "Black-Box (F3)", "Route B Updater"};
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            Button b = actionBtn(names[i], CARD, v -> showTab(idx));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(i == 0 ? 0 : dp(6), 0, 0, 0);
-            b.setLayoutParams(lp);
-            tabButtons[i] = b;
-            tabBar.addView(b);
-        }
-        root.addView(tabBar);
+        shell.addView(buildNavigationRail());
 
-        tabPanels[0] = buildDashboardTab();
-        tabPanels[1] = buildPolicyTab();
-        tabPanels[2] = buildBlackboxTab();
-        tabPanels[3] = buildUpdaterTab();
+        LinearLayout mainCol = new LinearLayout(this);
+        mainCol.setOrientation(LinearLayout.VERTICAL);
+        mainCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        mainCol.setBackgroundColor(M3Tokens.SURFACE);
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout contentHost = new LinearLayout(this);
-        contentHost.setOrientation(LinearLayout.VERTICAL);
-        for (View panel : tabPanels) contentHost.addView(panel);
-        scroll.addView(contentHost);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        mainCol.addView(buildTopAppBar());
+        mainCol.addView(M3Components.hairlineDivider(this));
 
-        setContentView(root);
-        showTab(0);
+        buildScreens();
+
+        contentScroll = new ScrollView(this);
+        contentScroll.setFillViewport(true);
+        contentScroll.setClipToPadding(false);
+        int pad = M3Tokens.dp(this, M3Tokens.SP_20);
+        contentScroll.setPadding(pad, M3Tokens.dp(this, M3Tokens.SP_16), pad, M3Tokens.dp(this, M3Tokens.SP_24));
+        LinearLayout host = new LinearLayout(this);
+        host.setOrientation(LinearLayout.VERTICAL);
+        for (View p : panels) host.addView(p);
+        contentScroll.addView(host);
+        mainCol.addView(contentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        shell.addView(mainCol);
+        windowRoot.addView(shell);
+
+        snackbar = new M3Components.Snackbar(this);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                M3Tokens.dp(this, 420), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+        slp.rightMargin = M3Tokens.dp(this, 24);
+        slp.bottomMargin = M3Tokens.dp(this, 20);
+        snackbar.root.setLayoutParams(slp);
+        windowRoot.addView(snackbar.root);
+
+        windowRoot.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets s = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                shell.setPadding(s.left, s.top, s.right, s.bottom);
+            } else {
+                @SuppressWarnings("deprecation")
+                int l = insets.getSystemWindowInsetLeft();
+                @SuppressWarnings("deprecation")
+                int t = insets.getSystemWindowInsetTop();
+                @SuppressWarnings("deprecation")
+                int r = insets.getSystemWindowInsetRight();
+                @SuppressWarnings("deprecation")
+                int b = insets.getSystemWindowInsetBottom();
+                shell.setPadding(l, t, r, b);
+            }
+            return insets;
+        });
+
+        setContentView(windowRoot);
+        selectDestination(0, false);
+
         fyt.open();
         serial.connectFirstUsb();
+    }
+
+    private void configureEdgeToEdge() {
+        Window w = getWindow();
+        if (w != null) {
+            w.setStatusBarColor(M3Tokens.SURFACE_CONTAINER_LOW);
+            w.setNavigationBarColor(M3Tokens.SURFACE_CONTAINER_LOW);
+        }
+    }
+
+    private LinearLayout buildNavigationRail() {
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+        rail.setBackgroundColor(M3Tokens.SURFACE_CONTAINER_LOW);
+        rail.setLayoutParams(new LinearLayout.LayoutParams(M3Tokens.dp(this, 88), ViewGroup.LayoutParams.MATCH_PARENT));
+        rail.setPadding(0, M3Tokens.dp(this, 16), 0, M3Tokens.dp(this, 16));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_openfyt);
+        logo.setContentDescription("OpenFYT Companion");
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(M3Tokens.dp(this, 40), M3Tokens.dp(this, 40));
+        llp.bottomMargin = M3Tokens.dp(this, 20);
+        logo.setLayoutParams(llp);
+        rail.addView(logo);
+
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            railItems[i] = new M3Components.RailItem(this, RAIL_LABELS[i], RAIL_ICONS[i], v -> selectDestination(idx, true));
+            rail.addView(railItems[i].root);
+            if (i < 3) M3Components.addGap(this, rail, 6);
+        }
+
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 1f));
+        rail.addView(spacer);
+
+        TextView badge = M3Components.tabularText(this, "L7870", M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, true);
+        badge.setBackground(M3Components.roundedShape(this, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_PILL, 0, 0));
+        badge.setPadding(M3Tokens.dp(this, 10), M3Tokens.dp(this, 4), M3Tokens.dp(this, 10), M3Tokens.dp(this, 4));
+        rail.addView(badge);
+        return rail;
+    }
+
+    private LinearLayout buildTopAppBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(M3Tokens.SURFACE);
+        int px = M3Tokens.dp(this, M3Tokens.SP_20);
+        int py = M3Tokens.dp(this, M3Tokens.SP_12);
+        bar.setPadding(px, py, px, py);
+
+        screenTitle = M3Components.text(this, DEST_TITLES[0], M3Tokens.TYPE_HEADLINE_MD, M3Tokens.ON_SURFACE, true);
+        screenTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(screenTitle);
+
+        fytChip = new M3Components.StatusChip(this, R.drawable.ic_warning, "FYT: Connecting",
+                M3Tokens.WARNING_CONTAINER, M3Tokens.ON_WARNING_CONTAINER);
+        bar.addView(fytChip.root);
+        M3Components.addGap(this, bar, 8);
+
+        serialChip = new M3Components.StatusChip(this, 0, "USB-UART: Idle",
+                M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        bar.addView(serialChip.root);
+        M3Components.addGap(this, bar, 10);
+
+        topRefreshBtn = M3Components.tonalButton(this, "Refresh", R.drawable.ic_refresh, v -> pollTelemetry());
+        topRefreshBtn.setMinimumHeight(M3Tokens.dp(this, 40));
+        topRefreshBtn.setPadding(M3Tokens.dp(this, 14), M3Tokens.dp(this, 6), M3Tokens.dp(this, 14), M3Tokens.dp(this, 6));
+        bar.addView(topRefreshBtn);
+        return bar;
+    }
+
+    private void pollTelemetry() {
+        if (!serial.isConnected()) serial.connectFirstUsb();
+        boolean ok = serial.send(OpenFytProtocol.cmdHealth());
+        serial.send(OpenFytProtocol.cmdDiag());
+        serial.send(OpenFytProtocol.cmdFeatures());
+        snackbar.show(ok ? "Refreshed MCU health, diagnostics, and firmware info"
+                : "No USB-UART adapter connected — operating in FYT service mode", null, null);
+    }
+
+    private void buildScreens() {
+        dashboardScreen = new DashboardScreen(this, new DashboardScreen.Actions() {
+            @Override
+            public void onPollNow() {
+                pollTelemetry();
+            }
+
+            @Override
+            public void onToggleTempFeed(boolean enabled) {
+                autoTempFeed = enabled;
+                ui.removeCallbacks(tempPoll);
+                if (autoTempFeed) ui.post(tempPoll);
+                snackbar.show("Automatic SoC thermal feed " + (autoTempFeed ? "enabled" : "paused"), null, null);
+            }
+
+            @Override
+            public void onAudioMuteChanged(boolean muted) {
+                byte[] cmd = muted ? OpenFytProtocol.cmdMuteToggle() : OpenFytProtocol.cmdUnmute();
+                sendAudioCmd(cmd, muted ? "Speaker output muted" : "Speaker output unmuted");
+            }
+
+            @Override
+            public void onAmpChanged(boolean on) {
+                sendAudioCmd(OpenFytProtocol.cmdAmp(on), on ? "External amplifier enabled" : "External amplifier turned off");
+            }
+        });
+
+        policyScreen = new PolicyScreen(this, new PolicyScreen.Actions() {
+            @Override
+            public void onReadPolicy() {
+                boolean ok = serial.send(OpenFytProtocol.cmdPolicyGet());
+                snackbar.show(ok ? "Reading live policy from MCU" : "Connect USB-UART to read live policy", null, null);
+            }
+
+            @Override
+            public void onApplyPolicy(int[][] kvPairs, int r, int g, int b, int nightPct) {
+                boolean any = false;
+                for (int[] kv : kvPairs) any |= serial.send(OpenFytProtocol.cmdPolicySet(kv[0], kv[1]));
+                any |= serial.send(OpenFytProtocol.cmdRgb(r, g, b, nightPct));
+                snackbar.show(any ? "Policy applied — MCU saves to flash in 2s"
+                        : "No USB-UART link — connect adapter to write policy", null, null);
+            }
+
+            @Override
+            public void onResetStock() {
+                boolean ok = serial.send(OpenFytProtocol.cmdPolicyReset());
+                snackbar.show(ok ? "Stock policy restored on MCU" : "No USB-UART link — cannot reset policy", null, null);
+            }
+        });
+
+        blackboxScreen = new BlackboxScreen(this, new BlackboxScreen.Actions() {
+            @Override
+            public void onRefreshBlackbox() {
+                serial.send(OpenFytProtocol.cmdFeatures());
+                boolean ok = serial.send(OpenFytProtocol.cmdBlackbox());
+                snackbar.show(ok ? "Fetched latest Black-Box log" : "Connect USB-UART to fetch Black-Box log", null, null);
+            }
+
+            @Override
+            public void onClearCanCounters() {
+                boolean ok = serial.send(OpenFytProtocol.cmdCanClear());
+                snackbar.show(ok ? "CAN & UART2 bus counters reset" : "Connect USB-UART to reset bus counters", null, null);
+            }
+        });
+
+        updaterScreen = new UpdaterScreen(this, new UpdaterScreen.Actions() {
+            @Override
+            public void onPickFile() {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_PICK_UPDATE);
+            }
+
+            @Override
+            public String onExecuteRouteBFlash(File validatedFile) {
+                return fyt.flashMcuRouteB(validatedFile);
+            }
+
+            @Override
+            public void onNotify(String message) {
+                snackbar.show(message, null, null);
+            }
+        });
+
+        panels[0] = dashboardScreen.root;
+        panels[1] = policyScreen.root;
+        panels[2] = blackboxScreen.root;
+        panels[3] = updaterScreen.root;
+    }
+
+    private void sendAudioCmd(byte[] frame, String okMsg) {
+        boolean ok = serial.send(frame);
+        snackbar.show(ok ? okMsg : "USB-UART not connected", null, null);
+    }
+
+    private void selectDestination(int index, boolean animate) {
+        activeTab = index;
+        screenTitle.setText(DEST_TITLES[index]);
+        topRefreshBtn.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < 4; i++) {
+            railItems[i].setActive(i == index, animate);
+            panels[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+        }
+        contentScroll.scrollTo(0, 0);
+        if (animate) {
+            M3Components.animateFadeThrough(this, panels[index]);
+        }
     }
 
     @Override
@@ -127,219 +353,6 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         serial.close();
         fyt.close();
         super.onDestroy();
-    }
-
-    private void showTab(int index) {
-        for (int i = 0; i < 4; i++) {
-            tabPanels[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
-            tabButtons[i].setBackgroundColor(i == index ? ACCENT : CARD);
-        }
-    }
-
-    private View buildDashboardTab() {
-        LinearLayout box = card();
-        dashSummary = mono("MCU version: awaiting com.syu.ms\nHealth (F0): awaiting OpenFYT serial link");
-        dashDiag = mono("Diagnostics (F2): awaiting OpenFYT serial link\nSoC thermal zone: " + ThermalReader.readSocTempC() + " C");
-        box.addView(label("Live Controller Status", 16, TEXT, true));
-        box.addView(dashSummary);
-        box.addView(label("Live ADC / GPIO / UART2 Snapshot", 15, TEXT, true));
-        box.addView(dashDiag);
-
-        LinearLayout row = hrow();
-        row.addView(actionBtn("Poll F0/F2", ACCENT, v -> {
-            if (!serial.isConnected()) serial.connectFirstUsb();
-            serial.send(OpenFytProtocol.cmdHealth());
-            serial.send(OpenFytProtocol.cmdDiag());
-            serial.send(OpenFytProtocol.cmdFeatures());
-        }));
-        row.addView(actionBtn("Toggle 5s SoC Temp Feed", CARD, v -> {
-            autoTempFeed = !autoTempFeed;
-            ui.removeCallbacks(tempPoll);
-            if (autoTempFeed) ui.post(tempPoll);
-            headerStatus.setText("SoC thermal feed: " + (autoTempFeed ? "ON (every 5s)" : "OFF"));
-        }));
-        box.addView(row);
-
-        LinearLayout audioRow = hrow();
-        audioRow.addView(actionBtn("Unmute", ACCENT, v -> serial.send(OpenFytProtocol.cmdUnmute())));
-        audioRow.addView(actionBtn("Mute Toggle", CARD, v -> serial.send(OpenFytProtocol.cmdMuteToggle())));
-        audioRow.addView(actionBtn("AMP ON", ACCENT, v -> serial.send(OpenFytProtocol.cmdAmp(true))));
-        audioRow.addView(actionBtn("AMP OFF", DANGER, v -> serial.send(OpenFytProtocol.cmdAmp(false))));
-        box.addView(audioRow);
-
-        LinearLayout gainRow = hrow();
-        for (int g = 0; g < 4; g++) {
-            final int level = g;
-            gainRow.addView(actionBtn("Gain " + g, CARD, v -> serial.send(OpenFytProtocol.cmdGain(level))));
-        }
-        box.addView(gainRow);
-        return box;
-    }
-
-    private View buildPolicyTab() {
-        LinearLayout box = card();
-        box.addView(label("OpenFYT Policy Configuration (0xF1)", 16, TEXT, true));
-        box.addView(label("All fields default to stock-identical behavior (0 / 255). Changes save to OpenFYT flash log (0x0800E000) after 2s.", 12, MUTED, false));
-
-        inLowOff = fieldRow(box, "Low supply ADC off (0=64)", "0");
-        inLowOn = fieldRow(box, "Low supply ADC recover (0=70)", "0");
-        inCrankDs = fieldRow(box, "Crank-dip ride-through (0.1s, 0=5)", "20");
-        inAccGrace = fieldRow(box, "ACC-off grace delay (s, 0=30)", "30");
-        inFanOn = fieldRow(box, "Closed-loop fan ON temp (C, 0=off)", "65");
-        inFanOff = fieldRow(box, "Closed-loop fan OFF temp (C)", "55");
-        inUnmuteLag = fieldRow(box, "Pop-free unmute lag (0.1s, 0=9)", "9");
-        inAmpOnDs = fieldRow(box, "AMP ON -> unmute delay (0.1s, 0=off)", "0");
-        inAmpOffDs = fieldRow(box, "Mute -> AMP OFF delay (0.1s, 0=off)", "0");
-        inTempMuteDs = fieldRow(box, "01 AA 71 temp-mute (0.1s, 0=29)", "0");
-        inBeepMs = fieldRow(box, "Key-beep duration (10ms, 0=60ms)", "0");
-        inNightFloor = fieldRow(box, "Headlight night backlight floor (%)", "15");
-        inFadeMs = fieldRow(box, "Backlight fade step (10ms, 0=instant)", "2");
-        inKeyTol = fieldRow(box, "Steering ADC tolerance (0=25)", "0");
-        inDblClick = fieldRow(box, "Steering double-click (0.1s, 0=off)", "5");
-        inRgbR = fieldRow(box, "Button RGB Red (0-254, 255=stock)", "255");
-        inRgbG = fieldRow(box, "Button RGB Green (0-254)", "255");
-        inRgbB = fieldRow(box, "Button RGB Blue (0-254)", "255");
-        inRgbNight = fieldRow(box, "Button RGB night dim (%)", "100");
-
-        cbGamma = check("Gamma-corrected backlight (bit 0)");
-        cbCrankMute = check("Instant mute during crank dip (bit 1)");
-        cbHwRecovery = check("Hardware bootloader chord on boot (bit 2)");
-        box.addView(cbGamma);
-        box.addView(cbCrankMute);
-        box.addView(cbHwRecovery);
-        cbBusCheck = check("Drop damaged CAN-box frames (bit 3)");
-        box.addView(cbBusCheck);
-        cbAmpAlwaysOn = check("Auto-enable external AMP_CON PB13 (bit 4)");
-        cbRevMute = check("Hardware mute PB6 in reverse (bit 5)");
-        box.addView(cbAmpAlwaysOn);
-        box.addView(cbRevMute);
-
-        LinearLayout row = hrow();
-        row.addView(actionBtn("Read Policy (F1 00)", CARD, v -> serial.send(OpenFytProtocol.cmdPolicyGet())));
-        row.addView(actionBtn("Apply Policy (F1 01)", ACCENT, v -> applyPolicy()));
-        row.addView(actionBtn("Reset Stock (F4 01)", DANGER, v -> serial.send(OpenFytProtocol.cmdPolicyReset())));
-        box.addView(row);
-
-        LinearLayout audioRow = hrow();
-        audioRow.addView(actionBtn("Unmute", ACCENT, v -> serial.send(OpenFytProtocol.cmdUnmute())));
-        audioRow.addView(actionBtn("Mute Toggle", CARD, v -> serial.send(OpenFytProtocol.cmdMuteToggle())));
-        audioRow.addView(actionBtn("AMP ON", ACCENT, v -> serial.send(OpenFytProtocol.cmdAmp(true))));
-        audioRow.addView(actionBtn("AMP OFF", DANGER, v -> serial.send(OpenFytProtocol.cmdAmp(false))));
-        box.addView(audioRow);
-
-        LinearLayout gainRow = hrow();
-        for (int g = 0; g < 4; g++) {
-            final int level = g;
-            gainRow.addView(actionBtn("Gain " + g, CARD, v -> serial.send(OpenFytProtocol.cmdGain(level))));
-        }
-        box.addView(gainRow);
-        return box;
-    }
-
-    private View buildBlackboxTab() {
-        LinearLayout box = card();
-        box.addView(label("Crash & Event Black-Box (0xF3 / 0xF4)", 16, TEXT, true));
-        featuresView = mono("Features (F4 02): awaiting response");
-        blackboxView = mono("Black-Box (F3): awaiting response");
-        box.addView(featuresView);
-        box.addView(blackboxView);
-        box.addView(actionBtn("Clear CAN counters (F4 03)", CARD, v -> serial.send(OpenFytProtocol.cmdCanClear())));
-        box.addView(actionBtn("Refresh Black-Box (F3)", ACCENT, v -> {
-            serial.send(OpenFytProtocol.cmdFeatures());
-            serial.send(OpenFytProtocol.cmdBlackbox());
-        }));
-        return box;
-    }
-
-    private View buildUpdaterTab() {
-        LinearLayout box = card();
-        box.addView(label("Route B In-Android MCU Updater (cmd 27, sub 3)", 16, TEXT, true));
-        box.addView(label(
-                "Sends Stm32ud.bin through com.syu.ms main-module command 27 with fixed args {3, 0, 0}. "
-                + "Every image is verified (byte sum 0xFF, N32G031 family, vectors, _L7870_, OpenFYT CRC-32) before flashing. "
-                + "Never remove power during a write. If an attempt fails, reboot Android before retrying.",
-                12, WARN, false));
-
-        updatePathInput = new EditText(this);
-        updatePathInput.setText("/sdcard/Stm32ud.bin");
-        updatePathInput.setTextColor(TEXT);
-        updatePathInput.setHintTextColor(MUTED);
-        updatePathInput.setBackgroundColor(BG);
-        updatePathInput.setPadding(dp(10), dp(8), dp(10), dp(8));
-        box.addView(updatePathInput);
-
-        LinearLayout row = hrow();
-        row.addView(actionBtn("Pick Stm32ud.bin", CARD, v -> {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("*/*");
-            startActivityForResult(i, REQ_PICK_UPDATE);
-        }));
-        row.addView(actionBtn("Validate File", ACCENT, v -> validateSelectedPath()));
-        box.addView(row);
-
-        updateReportView = mono("No file validated yet.");
-        box.addView(updateReportView);
-
-        flashButton = actionBtn("Flash via Route B (Locked until validated)", DANGER, v -> confirmRouteBFlash());
-        flashButton.setEnabled(false);
-        box.addView(flashButton);
-
-        updateResultView = mono("");
-        box.addView(updateResultView);
-        return box;
-    }
-
-    private void validateSelectedPath() {
-        validatedUpdateFile = null;
-        flashButton.setEnabled(false);
-        flashButton.setText("Flash via Route B (Locked until validated)");
-        File f = new File(updatePathInput.getText().toString().trim());
-        UpdateValidator.Result res = UpdateValidator.validateFile(f);
-        if (!res.valid) {
-            updateReportView.setTextColor(DANGER);
-            updateReportView.setText("VALIDATION FAILED\n" + res.error);
-            return;
-        }
-        validatedUpdateFile = f;
-        StringBuilder sb = new StringBuilder();
-        sb.append("VALID N32G031 UPDATE IMAGE\n");
-        sb.append("File:    ").append(f.getAbsolutePath()).append('\n');
-        sb.append("Size:    ").append(res.totalSize).append(" B (").append(res.blocks).append(" blocks)\n");
-        sb.append("Type:    ").append(res.isOpenFyt ? "OpenFYT (CRC-32 verified)" : "Stock FYT").append('\n');
-        sb.append("Family:  ").append(res.family).append('\n');
-        sb.append("Version: ").append(res.version).append('\n');
-        sb.append("SHA-256: ").append(res.sha256);
-        for (String w : res.warnings) sb.append("\nWARNING: ").append(w);
-        updateReportView.setTextColor(ACCENT);
-        updateReportView.setText(sb.toString());
-        flashButton.setEnabled(true);
-        flashButton.setText("Flash via Route B (cmd 27, sub 3)");
-    }
-
-    private void confirmRouteBFlash() {
-        if (validatedUpdateFile == null) return;
-        EditText confirm = new EditText(this);
-        confirm.setHint("Type FLASH MCU");
-        confirm.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        new AlertDialog.Builder(this)
-                .setTitle("Confirm Route B MCU Write")
-                .setMessage("This will write " + validatedUpdateFile.getName()
-                        + " to the N32G031 over com.syu.ms (cmd 27, sub 3).\n\n"
-                        + "Keep stable power and ACC ON. Type FLASH MCU to proceed:")
-                .setView(confirm)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Flash", (d, w) -> {
-                    if (!"FLASH MCU".equals(confirm.getText().toString().trim())) {
-                        updateResultView.setTextColor(WARN);
-                        updateResultView.setText("Cancelled: confirmation text did not match FLASH MCU.");
-                        return;
-                    }
-                    String status = fyt.flashMcuRouteB(validatedUpdateFile);
-                    updateResultView.setTextColor(status.startsWith("OK:") ? ACCENT : DANGER);
-                    updateResultView.setText(status);
-                })
-                .show();
     }
 
     @Override
@@ -353,206 +366,70 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 byte[] buf = new byte[4096];
                 int n;
                 while (in != null && (n = in.read(buf)) > 0) out.write(buf, 0, n);
-                updatePathInput.setText(staged.getAbsolutePath());
-                validateSelectedPath();
+                updaterScreen.setPathAndValidate(staged.getAbsolutePath());
             } catch (Exception e) {
-                updateReportView.setTextColor(DANGER);
-                updateReportView.setText("Failed to stage selected file: " + e.getMessage());
+                snackbar.show("Failed to stage file: " + e.getMessage(), null, null);
             }
         }
     }
 
-    private void applyPolicy() {
-        int flags = (cbGamma.isChecked() ? OpenFytProtocol.POLICY_GAMMA : 0)
-                | (cbCrankMute.isChecked() ? OpenFytProtocol.POLICY_CRANK_MUTE : 0)
-                | (cbHwRecovery.isChecked() ? OpenFytProtocol.POLICY_HW_RECOVERY : 0)
-                | (cbBusCheck.isChecked() ? OpenFytProtocol.POLICY_BUS_CHECK : 0)
-                | (cbAmpAlwaysOn.isChecked() ? OpenFytProtocol.POLICY_AMP_ALWAYS_ON : 0)
-                | (cbRevMute.isChecked() ? OpenFytProtocol.POLICY_REV_MUTE : 0);
-        int[][] pairs = {
-            {0, parseInt(inLowOff, 0)}, {1, parseInt(inLowOn, 0)}, {2, parseInt(inCrankDs, 0)},
-            {3, parseInt(inAccGrace, 0)}, {4, parseInt(inFanOn, 0)}, {5, parseInt(inFanOff, 0)},
-            {7, parseInt(inUnmuteLag, 0)}, {8, parseInt(inNightFloor, 0)}, {9, parseInt(inFadeMs, 0)},
-            {10, parseInt(inKeyTol, 0)}, {11, parseInt(inDblClick, 0)}, {16, flags},
-            {17, parseInt(inAmpOnDs, 0)}, {18, parseInt(inAmpOffDs, 0)},
-            {19, parseInt(inTempMuteDs, 0)}, {20, parseInt(inBeepMs, 0)}
-        };
-        for (int[] kv : pairs) serial.send(OpenFytProtocol.cmdPolicySet(kv[0], kv[1]));
-        serial.send(OpenFytProtocol.cmdRgb(
-                parseInt(inRgbR, 255), parseInt(inRgbG, 255), parseInt(inRgbB, 255), parseInt(inRgbNight, 100)));
-        headerStatus.setText("Policy frames sent (saved automatically after 2s)");
-    }
-
     @Override
     public void onFytStatus(String status, boolean connected) {
-        headerStatus.setText("FYT: " + status);
-        headerStatus.setTextColor(connected ? ACCENT : WARN);
+        fytChip.update(this,
+                connected ? R.drawable.ic_check_circle : R.drawable.ic_warning,
+                connected ? "FYT: Ready" : "FYT: Offline",
+                connected ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
+                connected ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
+        fytChip.root.setContentDescription(status);
+        updaterScreen.updateFytReady(connected);
     }
 
     @Override
     public void onMcuVersion(String version) {
-        dashSummary.setText("MCU version (FYT): " + version + "\n" + dashSummary.getText());
+        dashboardScreen.updateMcuVersion(version);
     }
 
     @Override
     public void onMainSignal(int code, String value) {
-        // Reflected in header or telemetry as needed
+        // Available for future main-module telemetry bindings
     }
 
     @Override
     public void onSerialStatus(String status, boolean connected) {
-        if (connected) headerStatus.setText(headerStatus.getText() + " | " + status);
+        serialChip.update(this,
+                connected ? R.drawable.ic_check_circle : 0,
+                connected ? "USB-UART: 115200" : "USB-UART: Idle",
+                connected ? M3Tokens.TERTIARY_CONTAINER : M3Tokens.SURFACE_CONTAINER_HIGH,
+                connected ? M3Tokens.ON_TERTIARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
+        serialChip.root.setContentDescription(status);
     }
 
     @Override
     public void onFrame(byte[] payload) {
         OpenFytProtocol.HealthReport h = OpenFytProtocol.decodeHealth(payload);
         if (h != null) {
-            String st = h.storage < OpenFytProtocol.STORAGE_NAMES.length ? OpenFytProtocol.STORAGE_NAMES[h.storage] : String.valueOf(h.storage);
-            String pw = h.power < OpenFytProtocol.POWER_STATES.length ? OpenFytProtocol.POWER_STATES[h.power] : String.valueOf(h.power);
-            dashSummary.setText(String.format(Locale.US,
-                    "OpenFYT Health (F0): up %ds | power %s | starts %d | faults %d\n"
-                    + "Storage: %s | Free stack: %d B | Dropped: %d | Bad RX: %d\n"
-                    + "Trial: %s",
-                    h.uptimeSeconds, pw, h.boots, h.faults, st, h.stackFree, h.dropped, h.badFrames, h.trialSummary()));
+            dashboardScreen.updateHealth(h);
             return;
         }
         OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(payload);
         if (d != null) {
-            String canLine = d.hasCanStats
-                    ? String.format(Locale.US, "\nCAN UART2: %d bps | RX %d B | TX %d B | ORE %d FE %d NE %d OVF %d",
-                            d.baud, d.busRxBytes, d.busTxBytes, d.busOre, d.busFe, d.busNe, d.busOvf)
-                    : "";
-            if (d.hasCanTotals) canLine += String.format(Locale.US,
-                    "\nCAN totals: RX %d B | queued %d B | sent %d B | dropped RX %d TX %d | damaged %d | TX pin %s",
-                    d.canRx, d.canQueued, d.canSent, d.canRxDropped, d.canTxDropped, d.canDamaged, d.canTxPin ? "ON" : "OFF");
-            if (d.hasAudioDiag) canLine += String.format(Locale.US,
-                    "\nAudio: Gain %d | Mute mask 0x%02X", d.gain, d.muteReason);
-            dashDiag.setText(String.format(Locale.US,
-                    "Supply ADC: %d | Light ADC: %d | Panel: %d, %d | Knob: %d\n"
-                    + "Steering: %d, %d, %d, %d, %d, %d\n"
-                    + "ACC: %s | Reverse: %s | Fan: %s | Unmute: %s | AMP: %s | ANT: %s | Backlight: %d%%\n"
-                    + "SoC Temp: %d C | UART2 Errors: %d%s",
-                    d.supply, d.light, d.panel0, d.panel1, d.knob,
-                    d.steering[0], d.steering[1], d.steering[2], d.steering[3], d.steering[4], d.steering[5],
-                    d.acc() ? "ON" : "OFF", d.reverse() ? "ON" : "OFF", d.fanOn() ? "ON" : "OFF",
-                    d.unmuted() ? "ON" : "MUTE", d.ampOn() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF",
-                    d.backlight, d.socTemp, d.busErrors, canLine));
+            dashboardScreen.updateDiag(d);
+            updaterScreen.updateDiag(d);
             return;
         }
         OpenFytProtocol.Policy pol = OpenFytProtocol.Policy.decode(payload);
         if (pol != null) {
-            inLowOff.setText(String.valueOf(pol.raw[0]));
-            inLowOn.setText(String.valueOf(pol.raw[1]));
-            inCrankDs.setText(String.valueOf(pol.raw[2]));
-            inAccGrace.setText(String.valueOf(pol.raw[3]));
-            inFanOn.setText(String.valueOf(pol.raw[4]));
-            inFanOff.setText(String.valueOf(pol.raw[5]));
-            inUnmuteLag.setText(String.valueOf(pol.raw[7]));
-            inAmpOnDs.setText(String.valueOf(pol.raw[17]));
-            inAmpOffDs.setText(String.valueOf(pol.raw[18]));
-            inTempMuteDs.setText(String.valueOf(pol.raw[19]));
-            inBeepMs.setText(String.valueOf(pol.raw[20]));
-            inNightFloor.setText(String.valueOf(pol.raw[8]));
-            inFadeMs.setText(String.valueOf(pol.raw[9]));
-            inKeyTol.setText(String.valueOf(pol.raw[10]));
-            inDblClick.setText(String.valueOf(pol.raw[11]));
-            inRgbR.setText(String.valueOf(pol.raw[12]));
-            inRgbG.setText(String.valueOf(pol.raw[13]));
-            inRgbB.setText(String.valueOf(pol.raw[14]));
-            inRgbNight.setText(String.valueOf(pol.raw[15]));
-            cbGamma.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_GAMMA) != 0);
-            cbCrankMute.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_CRANK_MUTE) != 0);
-            cbHwRecovery.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_HW_RECOVERY) != 0);
-            cbBusCheck.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_BUS_CHECK) != 0);
-            cbAmpAlwaysOn.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_AMP_ALWAYS_ON) != 0);
-            cbRevMute.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0);
+            policyScreen.loadPolicy(pol);
             return;
         }
         OpenFytProtocol.BlackboxLog bb = OpenFytProtocol.decodeBlackbox(payload);
         if (bb != null) {
-            StringBuilder sb = new StringBuilder();
-            sb.append(String.format(Locale.US, "Last Fault PC: 0x%08X | LR: 0x%08X | UART2 Errors: %d\nEvents (%d):\n",
-                    bb.faultPc, bb.faultLr, bb.busErrors, bb.events.size()));
-            for (OpenFytProtocol.EventEntry e : bb.events) {
-                sb.append(String.format(Locale.US, "  [%5ds] %-14s arg=%d\n", e.uptimeS, e.name(), e.arg));
-            }
-            blackboxView.setText(sb.toString());
+            blackboxScreen.updateBlackbox(bb);
             return;
         }
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(payload);
         if (fi != null) {
-            featuresView.setText(String.format(Locale.US, "Feature Mask: 0x%08X | Version: %s", fi.mask, fi.version));
+            blackboxScreen.updateFeatures(fi);
         }
-    }
-
-    // --- UI helpers ---
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private LinearLayout card() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setBackgroundColor(CARD);
-        l.setPadding(dp(14), dp(12), dp(14), dp(12));
-        return l;
-    }
-    private LinearLayout hrow() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.HORIZONTAL);
-        l.setPadding(0, dp(8), 0, dp(4));
-        return l;
-    }
-    private TextView label(String text, int sp, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        if (bold) t.setTypeface(null, Typeface.BOLD);
-        t.setPadding(0, dp(4), 0, dp(4));
-        return t;
-    }
-    private TextView mono(String text) {
-        TextView t = label(text, 12, TEXT, false);
-        t.setTypeface(Typeface.MONOSPACE);
-        t.setBackgroundColor(BG);
-        t.setPadding(dp(10), dp(8), dp(10), dp(8));
-        return t;
-    }
-    private Button actionBtn(String text, int bg, View.OnClickListener onClick) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(bg);
-        b.setAllCaps(false);
-        b.setPadding(dp(12), dp(8), dp(12), dp(8));
-        b.setOnClickListener(onClick);
-        return b;
-    }
-    private EditText fieldRow(LinearLayout parent, String caption, String def) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView l = label(caption, 13, TEXT, false);
-        l.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        EditText e = new EditText(this);
-        e.setText(def);
-        e.setTextColor(TEXT);
-        e.setBackgroundColor(BG);
-        e.setInputType(InputType.TYPE_CLASS_NUMBER);
-        e.setPadding(dp(8), dp(4), dp(8), dp(4));
-        e.setLayoutParams(new LinearLayout.LayoutParams(dp(90), LinearLayout.LayoutParams.WRAP_CONTENT));
-        row.addView(l);
-        row.addView(e);
-        parent.addView(row);
-        return e;
-    }
-    private CheckBox check(String caption) {
-        CheckBox cb = new CheckBox(this);
-        cb.setText(caption);
-        cb.setTextColor(TEXT);
-        return cb;
-    }
-    private static int parseInt(EditText e, int fallback) {
-        try { return Integer.parseInt(e.getText().toString().trim()); }
-        catch (Exception ignored) { return fallback; }
     }
 }
