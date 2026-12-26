@@ -288,11 +288,12 @@ static void apply(Outputs *out) {
     pin(B,14,out->supply); pin(B,3,out->host_power); pin(B,15,out->power_key);
     pin(A,8,out->camera); pin(B,6,out->unmute); pin(C,13,out->panel); pin(C,14,out->acc_out);
     pin(C,15,out->fan); pin(F,0,out->gain0); pin(F,1,out->gain1);
+    pin(B,13,out->amp); pin(B,7,out->ant);
     if(out->spare!=PIN_RELEASED) pin(A,13,out->spare);
     if(asleep!=out->sleep) {
         asleep=out->sleep;
         Pin spare=asleep ? PIN_RELEASED : PIN_LOW;
-        pin(B,7,spare); pin(B,13,spare); pin(A,11,spare); pin(A,12,spare);
+        pin(A,11,spare); pin(A,12,spare);
     }
     /* With the host unpowered, the idle-high transmit line would feed it through its input. */
     bool dark=asleep && out->supply==PIN_LOW;

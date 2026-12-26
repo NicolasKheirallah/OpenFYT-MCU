@@ -46,7 +46,7 @@ typedef struct {
 
 typedef enum { PIN_LOW, PIN_HIGH, PIN_RELEASED } Pin;
 typedef struct {
-    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, gain0, gain1, spare;
+    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, gain0, gain1, spare, amp, ant;
     bool beep, sleep, bootloader, save;
     uint8_t backlight;                          /* Percent. */
     uint8_t color[3];                           /* Button lights, 0 to 254. */
@@ -87,6 +87,7 @@ typedef struct {
     uint16_t wait, panel_wait;
     uint8_t cycles, seconds, reverse_left;
     bool panel_ending, resuming, acc, reverse, reverse_shown, low, started, alive, ready, soft, muted, dirty, reboot, panel_on;
+    bool panel_host, amp_on, ant_on, cam_host;
     bool learning, panel_learning;
     uint8_t panel_pending, panel_down;
     Debounce acc_filter, reverse_filter, steer_filter, panel_filter[PANEL_ROWS];

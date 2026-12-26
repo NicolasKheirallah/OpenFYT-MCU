@@ -230,8 +230,43 @@ static void extensions(void) {
     CHECK(c.out.bootloader);
     quiet=saved_quiet;
 }
+static void host_outputs(void) {
+    Inputs saved_quiet=quiet;
+    quiet=(Inputs){.acc=true, .supply=200, .light=200, .panel={0xFF,0xFF}, .knob=0xFF, .steering={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}};
+    core_init(&c,0,"OpenFYT-out");
+    run(3000);
+    CHECK(c.out.panel==PIN_HIGH && c.out.amp==PIN_LOW && c.out.ant==PIN_LOW && c.out.camera==PIN_HIGH);
+    SEND(0x01,0,0); run(2);
+    CHECK(c.out.panel==PIN_LOW);
+    drain();
+    SEND(0x01,0,0x97); run(2);
+    CHECK(c.out.panel==PIN_HIGH && SAID(0x01,0,0x96,1) && SAID(0x01,0,0x13,0));
+    SEND(0x01,0,0x96); run(2);
+    CHECK(c.out.panel==PIN_LOW && SAID(0x01,0,0x96,0) && SAID(0x01,0,0x12,0));
+    SEND(0x01,0,0xC7); run(2);
+    CHECK(c.out.panel==PIN_HIGH && SAID(0x01,0,0x13,0));
+    SEND(0x01,0,0xC6); run(2);
+    CHECK(c.out.panel==PIN_LOW && SAID(0x01,0,0x12,0));
+    SEND(0x01,0,0x57); run(2);
+    CHECK(c.out.amp==PIN_HIGH && SAID(0x01,0,0x56,1));
+    SEND(0x01,0,0x56); run(2);
+    CHECK(c.out.amp==PIN_LOW && SAID(0x01,0,0x56,0));
+    SEND(0x01,0,0x63); run(2);
+    CHECK(c.out.ant==PIN_HIGH && SAID(0x01,0,0x62,1));
+    SEND(0x01,0,0x62); run(2);
+    CHECK(c.out.ant==PIN_LOW && SAID(0x01,0,0x62,0));
+    SEND(0x01,0,0xC5); run(2);
+    CHECK(c.out.camera==PIN_LOW && SAID(0x01,0,0x23,3));
+    SEND(0x01,0,0xC4); run(2);
+    CHECK(c.out.camera==PIN_HIGH && SAID(0x01,0,0x23,2));
+    SEND(0x01,0xAA,0x60); run(2);
+    CHECK(c.out.unmute==PIN_HIGH);
+    SEND(0x01,0xAA,0x71); run(2);
+    CHECK(c.out.unmute==PIN_LOW);
+    quiet=saved_quiet;
+}
 int main(void) {
-    link_rules(); limits(); power_rules(); storage(); start(); hostile_input(); extensions();
+    link_rules(); limits(); power_rules(); storage(); start(); hostile_input(); extensions(); host_outputs();
     if(failures) printf("%d failures\n",failures); else puts("core and storage: ok");
     return failures!=0;
 }

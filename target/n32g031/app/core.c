@@ -309,6 +309,7 @@ static void power_command(Core *c, uint8_t code) {
         break;
     case 0x61: if(c->power==PWR_CONFIRM) c->power=PWR_SETTLE; break;
     case 0x62: if(c->power==PWR_SETTLE) { c->power=PWR_SUSPEND; c->since=c->now; } break;
+    case 0x71: c->muted=true; c->resuming=false; break;
     case 0x80: event(c,0,0x89,0x81); break;
     default: break;
     }
@@ -321,8 +322,18 @@ static void state_command(Core *c, uint8_t code) {
     case 0x06: if(c->muted) { c->muted=false; c->mute_at=c->now; } event(c,0,0,3); break;
     case 0x1C: event(c,0,0,0x10); break;
     case 0x52: beep(c); break;
+    case 0x56: c->amp_on=false; event(c,0,0x56,0); break;
+    case 0x57: c->amp_on=true; event(c,0,0x56,1); break;
+    case 0x62: c->ant_on=false; event(c,0,0x62,0); break;
+    case 0x63: c->ant_on=true; event(c,0,0x62,1); break;
+    case 0x96: c->panel_host=false; event(c,0,0x96,0); event(c,0,0x12,0); break;
+    case 0x97: c->panel_host=true; event(c,0,0x96,1); event(c,0,0x13,0); break;
     case 0xA0: event(c,0,0,5); break;
     case 0xA1: case 0xA2: event(c,0,0,4); break;
+    case 0xC4: c->cam_host=false; event(c,0,0x23,2); break;
+    case 0xC5: c->cam_host=true; event(c,0,0x23,3); break;
+    case 0xC6: c->panel_host=false; event(c,0,0x12,0); break;
+    case 0xC7: c->panel_host=true; event(c,0,0x13,0); break;
     case 0xF5: event(c,0,0xF5,0); break;
     case 0xF6: event(c,0,0xF5,1); break;
     default: break;
@@ -582,8 +593,9 @@ void core_bus(Core *c, uint8_t value) {
 static bool running(const Core *c) { return c->power>=PWR_RUN && c->power<=PWR_SETTLE; }
 static void rest(Core *c) {
     c->alive=c->ready=c->soft=c->reboot=c->learning=c->panel_learning=false;
+    c->panel_host=c->amp_on=c->ant_on=c->cam_host=false;
     c->soft_at=0; c->muted=true; c->resuming=false; c->heartbeat=NONE;
-    c->out.unmute=PIN_LOW;
+    c->out.unmute=PIN_LOW; c->out.amp=PIN_LOW; c->out.ant=PIN_LOW;
 }
 static void cut(Core *c, uint16_t wait) {
     rest(c);
@@ -597,7 +609,7 @@ static void release(Core *c) {
     log_event(c,EVT_SLEEP,0);
     c->power=PWR_SLEEP; c->since=c->now;
     c->out.camera=c->out.panel=c->out.acc_out=c->out.fan=PIN_RELEASED;
-    c->out.gain0=c->out.gain1=PIN_RELEASED;
+    c->out.gain0=c->out.gain1=c->out.amp=c->out.ant=PIN_RELEASED;
     if(c->out.spare!=PIN_RELEASED) c->out.spare=PIN_LOW;
     c->out.host_power=PIN_LOW; c->out.sleep=true;
 }
@@ -611,6 +623,7 @@ static void deep(Core *c) {
 }
 static void awake(Core *c) {
     c->cycles=0; c->out.sleep=false; c->out.camera=PIN_HIGH; c->out.fan=PIN_HIGH; c->out.panel=c->out.acc_out=PIN_LOW;
+    c->out.amp=c->out.ant=PIN_LOW;
     c->temp_seen=false; c->fan_auto=true;
     log_event(c,EVT_WAKE,0);
     if(c->out.spare!=PIN_RELEASED) c->out.spare=PIN_HIGH;
@@ -690,20 +703,26 @@ static void outputs(Core *c) {
     bool crank_mute=(pol->flags&POLICY_CRANK_MUTE) && c->in.supply<=s_low;
     if(c->power==PWR_RUN) {
         if(c->acc && age(c,c->since)>=T_FIRST) c->out.acc_out=PIN_HIGH;
-        c->out.camera=c->reverse ? PIN_LOW : PIN_HIGH;
+        c->out.camera=(c->reverse || c->cam_host) ? PIN_LOW : PIN_HIGH;
         c->out.unmute=on && !crank_mute && !lead_mute && c->alive && !c->muted && age(c,c->mute_at)>=t_unmute ? PIN_HIGH : PIN_LOW;
+        c->out.amp=on && c->amp_on ? PIN_HIGH : PIN_LOW;
+        c->out.ant=on && c->ant_on ? PIN_HIGH : PIN_LOW;
         update_thermal_fan(c);
-        bool show=on && !c->ready && !c->reverse;
+        bool show=on && (c->ready ? c->panel_host : !c->reverse);
         /* The panel goes off a little after the ignition, even if the ignition returns meanwhile. */
         bool ending=c->panel_ending && !c->reverse && !c->soft && !c->low && !c->reboot && !c->soft_at;
         if(ending) show=age(c,c->panel_end)<T_PANEL_OFF;
         if(!show) c->panel_at=c->now;
-        bool panel_on=show && (c->panel_on || age(c,c->panel_at)>=c->panel_wait);
+        bool panel_on=show && (c->panel_on || (c->ready && c->panel_host) || age(c,c->panel_at)>=c->panel_wait);
         if(panel_on!=c->panel_on) {
             c->panel_on=panel_on;
-            if(panel_on) { event(c,0,0,1); event(c,0,0,0x21); event(c,1,0x21,1); event(c,0,5,0xF2); }
-            else { if(!ending) event(c,0,0x12,0); c->panel_ending=false; }
-            send_reverse(c);
+            if(!c->ready) {
+                if(panel_on) { event(c,0,0,1); event(c,0,0,0x21); event(c,1,0x21,1); event(c,0,5,0xF2); }
+                else { if(!ending) event(c,0,0x12,0); c->panel_ending=false; }
+                send_reverse(c);
+            } else if(!panel_on) {
+                c->panel_ending=false;
+            }
         }
         c->out.panel=panel_on ? PIN_HIGH : PIN_LOW;
     }
@@ -793,8 +812,10 @@ static void input_changes(Core *c) {
         c->reverse_shown=c->reverse;
         if(c->power==PWR_RUN) event(c,0,4,c->reverse ? 6 : 14);
     }
-    /* Unknown function. Follows the levels seen on the original's pin. */
-    if(c->now>=T_SPARE && c->out.spare==PIN_RELEASED && c->power==PWR_RUN) c->out.spare=PIN_HIGH;
+    /* PA13 function unknown. Stock defers its first rise after ACC loss
+     * even if the host had already blanked the panel. */
+    if(c->now>=T_SPARE && c->out.spare==PIN_RELEASED && c->power==PWR_RUN &&
+       (c->acc || age(c,c->off_since)>=T_PANEL_OFF)) c->out.spare=PIN_HIGH;
     if(c->out.spare==PIN_HIGH && c->reverse && age(c,c->reverse_since)>=T_SPARE_REVERSE) c->out.spare=PIN_LOW;
     uint8_t s_low=pol->low_off ? pol->low_off : SUPPLY_LOW;
     uint8_t s_ok=pol->low_on ? pol->low_on : SUPPLY_OK;
