@@ -2,7 +2,7 @@
 
 `OpenFYT Companion` (`org.openfyt.companion`) is a standalone, zero-Gradle Android head-unit application for FYT UIS7870 (`L7870`) devices built with a first-party **Google Material 3 Automotive** dark interface (Google Blue tonal palette, driver-side Navigation Rail, Material Fade-Through transitions, tactile 52dp steppers, haptic feedback, and edge-to-edge `WindowInsets`). It pairs live `0xF0`–`0xF4` OpenFYT telemetry and policy control with a guarded Route B MCU updater that talks to FYT's `com.syu.ms` service.
 
-**Download:** Get the latest signed APK from [GitHub Releases (`companion-v0.1.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.1.0).
+**Download:** Get the latest signed APK from [GitHub Releases (`companion-v0.2.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.2.0).
 
 ## Screenshots
 
@@ -20,10 +20,11 @@
 
 ## Features
 
-- **MCU Dashboard:** Glanceable 2×2 telemetry grid (Power & Uptime, Thermal & Fan, Supply & Backlight with approximate voltage readout, and CAN/UART2 bus stats), stateful Material 3 segmented controls for Speaker Output and External Amplifier, a 5-second `/sys/class/thermal` SoC thermal feeder (`0xF1 02`), and a collapsible raw ADC/GPIO/UART2 diagnostics drawer.
-- **Policy Tuning (`0xF1`):** Reads, edits, reverts, applies, and resets (`0xF4 01`) all 24 OpenFYT policy fields organized into 5 Material 3 FilterChip categories (`Power & Sleep`, `Thermal & Fan`, `Audio & Amp`, `Display & RGB`, `Steering & Bus`) with 52dp automotive sliders/steppers, live labeled Day/Night button RGB preview swatches, OEM presets, dirty-state tracking, and confirmation-guarded stock reset.
-- **Crash Black-Box (`0xF3` / `0xF4`):** Displays retained Cortex-M0 fault `PC` and `LR`, `USART2` framing error count, decoded firmware capability chips (`0xF4 02`), and a hairline-divided 8-entry lifecycle event timeline with humanized units.
-- **Route B Updater:** Stepped two-column safety workflow with live vehicle/service readiness checks, 5-point `Stm32ud.bin` pre-flight verification, `SHA-256` fingerprint, mandatory variant-warning acknowledgment, and a locked `FLASH MCU` confirmation dialog.
+- **MCU Dashboard:** Glanceable 2×2 telemetry grid (Power & Uptime with reset cause and stack headroom, Thermal & Fan, Supply & Backlight with approximate voltage readout, and CAN/UART2 bus stats), stateful Material 3 controls for Speaker Output (with decoded `mute_reason`), External Amplifier, Antenna Power (`ANT`), Manual Fan (`0x7C`), Key-Beep buzzer, Hardware Audio Gain (`0x0B 05`), and Display Backlight (`0x0B 03`), a 2-second live auto-poll toggle, a bench keep-alive (`01 AA 60`) toggle, a background foreground-service SoC thermal feeder (`0xF1 02`), and a collapsible raw ADC/GPIO/Health/FYT diagnostics drawer with one-tap report copy.
+- **Policy Tuning (`0xF1`):** Reads, edits, validates, reverts, applies (with safe coupled-threshold write ordering), and resets (`0xF4 01`) all 21 active OpenFYT policy fields (including `mute_lead_ds` at offset `6`) organized into 5 Material 3 FilterChip categories (`Power & Sleep`, `Thermal & Fan`, `Audio & Amp`, `Display & RGB`, `Steering & Bus`) with 52dp automotive sliders/steppers, live labeled Day/Night button RGB preview swatches, OEM presets, dirty-state tracking, and confirmation-guarded stock reset.
+- **Crash Black-Box (`0xF3` / `0xF4`):** Displays retained Cortex-M0 fault `PC` and `LR`, `USART2` framing error count, all 10 decoded firmware capability chips (`0xF4 02`), a hairline-divided 16-entry lifecycle event timeline (including `AMP` and `MUTE` events) with humanized units, and one-tap log copy.
+- **Route B Updater:** Stepped two-column safety workflow with live vehicle/service readiness checks (`com.syu.ms`, ACC, and supply voltage gating), 5-point `Stm32ud.bin` pre-flight verification, `SHA-256` fingerprint, mandatory variant-warning acknowledgment, and a locked `FLASH MCU` confirmation dialog.
+- **USB-UART Host Support:** Automatic Android USB permission prompt, hot-plug attach/detach handling, and `115200 8N1` initialization for CP210x, CH340/CH341, FTDI, PL2303, and CDC-ACM adapters.
 
 ## Route B safety gates
 
@@ -57,7 +58,8 @@ adb install -r android/OpenFYT-Companion.apk
 | `src/org/openfyt/companion/UpdateValidator.java` | Pre-flight `Stm32ud.bin` checksum, header, vector, tag, and CRC-32 validator |
 | `src/org/openfyt/companion/OpenFytProtocol.java` | `88 55` framing and `0xF0`–`0xF4` encoder/decoder |
 | `src/org/openfyt/companion/FytServiceClient.java` | `com.syu.ms` Binder client and locked Route B `cmd(27, {3, 0, 0}, path)` trigger |
-| `src/org/openfyt/companion/SerialLink.java` | Optional USB-UART `115200 8N1` link for direct `0xF0`–`0xF4` bench access |
+| `src/org/openfyt/companion/SerialLink.java` | Shared USB-UART `115200 8N1` link (CP210x/CH340/FTDI/CDC-ACM) with permission prompt and hot-plug |
+| `src/org/openfyt/companion/ThermalFeedService.java` | Foreground service feeding SoC temperature (`0xF1 02`) every 5s while running in the background |
 | `src/org/openfyt/companion/ThermalReader.java` | Reads `/sys/class/thermal/thermal_zone*/temp` in degrees Celsius |
 | `src/org/openfyt/companion/M3Tokens.java` | Material 3 automotive dark color roles, type scale, spacing, shape, and motion tokens |
 | `src/org/openfyt/companion/M3Components.java` | Reusable M3 views: Navigation Rail items, segmented toggles, filter chips, 52dp steppers, switches, and Snackbar |

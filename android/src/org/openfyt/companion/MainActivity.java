@@ -1,6 +1,8 @@
 package org.openfyt.companion;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -48,7 +50,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private FytServiceClient fyt;
     private SerialLink serial;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private boolean autoTempFeed;
+    private boolean autoPoll;
+    private boolean benchKeepAlive;
     private int activeTab = 0;
 
     private TextView screenTitle;
@@ -64,15 +67,26 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private BlackboxScreen blackboxScreen;
     private UpdaterScreen updaterScreen;
 
-    private final Runnable tempPoll = new Runnable() {
+    private final Runnable livePoll = new Runnable() {
         @Override
         public void run() {
-            if (!autoTempFeed) return;
-            int temp = ThermalReader.readSocTempC();
-            if (temp >= 0 && serial.isConnected()) {
-                serial.send(OpenFytProtocol.cmdSocTemp(temp));
+            if (!autoPoll) return;
+            if (serial.isConnected()) {
+                serial.send(OpenFytProtocol.cmdHealth());
+                serial.send(OpenFytProtocol.cmdDiag());
             }
-            ui.postDelayed(this, 5000);
+            ui.postDelayed(this, 2000);
+        }
+    };
+
+    private final Runnable keepAliveTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!benchKeepAlive) return;
+            if (serial.isConnected()) {
+                serial.send(OpenFytProtocol.cmdKeepAlive());
+            }
+            ui.postDelayed(this, 2000);
         }
     };
 
@@ -82,7 +96,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         configureEdgeToEdge();
 
         fyt = new FytServiceClient(this, this);
-        serial = new SerialLink(this, this);
+        serial = SerialLink.shared(this);
+        serial.setListener(this);
 
         FrameLayout windowRoot = new FrameLayout(this);
         windowRoot.setBackgroundColor(M3Tokens.SURFACE);
@@ -217,6 +232,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         serialChip = new M3Components.StatusChip(this, 0, "USB-UART: Idle",
                 M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        serialChip.root.setClickable(true);
+        serialChip.root.setFocusable(true);
+        serialChip.root.setOnClickListener(v -> {
+            serial.connectFirstUsb();
+            snackbar.show(serial.isConnected() ? "USB-UART link active" : "Scanning for USB-UART adapter…", null, null);
+        });
         bar.addView(serialChip.root);
         M3Components.addGap(this, bar, 10);
 
@@ -244,11 +265,40 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             }
 
             @Override
+            public void onToggleAutoPoll(boolean enabled) {
+                autoPoll = enabled;
+                ui.removeCallbacks(livePoll);
+                if (autoPoll) {
+                    if (!serial.isConnected()) serial.connectFirstUsb();
+                    ui.post(livePoll);
+                }
+                snackbar.show("Live telemetry auto-poll " + (autoPoll ? "enabled (2s)" : "paused"), null, null);
+            }
+
+            @Override
+            public void onToggleBenchKeepAlive(boolean enabled) {
+                benchKeepAlive = enabled;
+                ui.removeCallbacks(keepAliveTask);
+                if (benchKeepAlive) {
+                    if (!serial.isConnected()) serial.connectFirstUsb();
+                    ui.post(keepAliveTask);
+                }
+                snackbar.show("Bench keep-alive " + (benchKeepAlive ? "enabled (2s)" : "disabled"), null, null);
+            }
+
+            @Override
             public void onToggleTempFeed(boolean enabled) {
-                autoTempFeed = enabled;
-                ui.removeCallbacks(tempPoll);
-                if (autoTempFeed) ui.post(tempPoll);
-                snackbar.show("Automatic SoC thermal feed " + (autoTempFeed ? "enabled" : "paused"), null, null);
+                if (enabled) {
+                    if (Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1002);
+                    }
+                    ThermalFeedService.start(MainActivity.this);
+                    snackbar.show("Background SoC thermal feed started (5s interval)", null, null);
+                } else {
+                    ThermalFeedService.stop(MainActivity.this);
+                    snackbar.show("Background SoC thermal feed stopped", null, null);
+                }
             }
 
             @Override
@@ -260,6 +310,36 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onAmpChanged(boolean on) {
                 sendAudioCmd(OpenFytProtocol.cmdAmp(on), on ? "External amplifier enabled" : "External amplifier turned off");
+            }
+
+            @Override
+            public void onAntennaChanged(boolean on) {
+                sendAudioCmd(OpenFytProtocol.cmdAntenna(on), on ? "Antenna power enabled" : "Antenna power turned off");
+            }
+
+            @Override
+            public void onFanChanged(boolean on) {
+                sendAudioCmd(OpenFytProtocol.cmdFan(on), on ? "Manual cooling fan ON" : "Manual cooling fan OFF");
+            }
+
+            @Override
+            public void onKeyBeepChanged(boolean enabled) {
+                sendAudioCmd(OpenFytProtocol.cmdKeyBeep(enabled), enabled ? "Key-beep buzzer enabled" : "Key-beep buzzer muted");
+            }
+
+            @Override
+            public void onGainChanged(int gain) {
+                sendAudioCmd(OpenFytProtocol.cmdGain(gain), "Hardware audio gain set to G" + gain);
+            }
+
+            @Override
+            public void onBrightnessChanged(int percent) {
+                sendAudioCmd(OpenFytProtocol.cmdBrightness(percent), "Display backlight set to " + percent + "%");
+            }
+
+            @Override
+            public void onCopyDiagnostics(String report) {
+                copyToClipboard("OpenFYT Diagnostics", report);
             }
         });
 
@@ -284,6 +364,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 boolean ok = serial.send(OpenFytProtocol.cmdPolicyReset());
                 snackbar.show(ok ? "Stock policy restored on MCU" : "No USB-UART link — cannot reset policy", null, null);
             }
+
+            @Override
+            public void onPolicyValidationError(String error) {
+                snackbar.show("Invalid policy: " + error, null, null);
+            }
         });
 
         blackboxScreen = new BlackboxScreen(this, new BlackboxScreen.Actions() {
@@ -298,6 +383,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             public void onClearCanCounters() {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanClear());
                 snackbar.show(ok ? "CAN & UART2 bus counters reset" : "Connect USB-UART to reset bus counters", null, null);
+            }
+
+            @Override
+            public void onCopyBlackbox(String report) {
+                copyToClipboard("OpenFYT Black-Box", report);
             }
         });
 
@@ -327,6 +417,14 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         panels[3] = updaterScreen.root;
     }
 
+    private void copyToClipboard(String label, String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            snackbar.show(label + " copied to clipboard", null, null);
+        }
+    }
+
     private void sendAudioCmd(byte[] frame, String okMsg) {
         boolean ok = serial.send(frame);
         snackbar.show(ok ? okMsg : "USB-UART not connected", null, null);
@@ -347,10 +445,23 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (dashboardScreen != null) {
+            dashboardScreen.setTempFeedChecked(ThermalFeedService.isRunning());
+        }
+    }
+
+    @Override
     protected void onDestroy() {
-        autoTempFeed = false;
-        ui.removeCallbacks(tempPoll);
-        serial.close();
+        autoPoll = false;
+        benchKeepAlive = false;
+        ui.removeCallbacks(livePoll);
+        ui.removeCallbacks(keepAliveTask);
+        serial.setListener(null);
+        if (!ThermalFeedService.isRunning()) {
+            serial.close();
+        }
         fyt.close();
         super.onDestroy();
     }
@@ -391,7 +502,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onMainSignal(int code, String value) {
-        // Available for future main-module telemetry bindings
+        dashboardScreen.updateMainSignal(code, value);
     }
 
     @Override

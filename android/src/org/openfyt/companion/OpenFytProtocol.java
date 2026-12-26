@@ -30,8 +30,107 @@ public final class OpenFytProtocol {
     };
     public static final String[] EVENT_NAMES = {
         "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
-        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR", "CRANK_MUTE"
+        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR", "CRANK_MUTE",
+        "AMP", "MUTE"
     };
+    public static final String[] FEATURE_NAMES = {
+        "Integrity Check",
+        "Trial Mode",
+        "Stock Import",
+        "Black-Box",
+        "Policy (F1)",
+        "Thermal Fan",
+        "Gamma / Fade",
+        "SWC Double-Click",
+        "Live Diag (F2)",
+        "CAN Totals & Filter"
+    };
+    public static final String[] MUTE_REASON_NAMES = {
+        "host-muted", "temp-mute", "crank-mute", "reverse-mute",
+        "amp-warming", "amp-stop/lead", "power/host-down", "unmute-lag"
+    };
+
+    public static String decodeMuteReason(int mask) {
+        if (mask == 0) return "Unmuted";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < MUTE_REASON_NAMES.length; i++) {
+            if ((mask & (1 << i)) != 0) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(MUTE_REASON_NAMES[i]);
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : String.format("0x%02X", mask & 0xFF);
+    }
+
+    public static String decodeAmpReason(int arg) {
+        if (arg == 0) return "Off (host)";
+        if (arg == 1) return "ON";
+        if (arg == 2) return "Off (power)";
+        return "State " + arg;
+    }
+
+    /**
+     * Validates cross-field policy invariants matching target/n32g031/app/core.c settings_valid().
+     * Returns null when valid, or a human-readable error message.
+     */
+    public static String validatePolicyValues(int[] raw) {
+        if (raw == null || raw.length < 21) return "Incomplete policy array";
+        int lo = raw[0] != 0 ? raw[0] : 64;
+        int hi = raw[1] != 0 ? raw[1] : 70;
+        if (hi < lo) {
+            return "Low-voltage recovery (" + hi + ") must be >= shutoff (" + lo + ")";
+        }
+        if (raw[4] != 0 && raw[5] > raw[4]) {
+            return "Fan OFF (" + raw[5] + " °C) must be <= Fan ON (" + raw[4] + " °C)";
+        }
+        if (raw[8] > 100) return "Night backlight floor must be 0..100%";
+        if (raw[15] > 100) return "RGB night dim must be 0..100%";
+        if (raw[17] > 50) return "AMP ON delay must be 0..5.0 s";
+        if (raw[18] > 50) return "AMP OFF delay must be 0..5.0 s";
+        if (raw[19] > 100) return "Temp mute duration must be 0..10.0 s";
+        if (raw[20] > 50) return "Key-beep duration must be 0..500 ms";
+        return null;
+    }
+
+    /**
+     * Orders coupled policy writes (low_off/low_on and fan_on_c/fan_off_c) so that no
+     * intermediate single-byte F1 01 write violates MCU settings_valid() invariants.
+     */
+    public static int[][] orderPolicyWrites(int[][] pairs, int[] prevRaw) {
+        int[][] out = new int[pairs.length][];
+        for (int i = 0; i < pairs.length; i++) out[i] = new int[]{pairs[i][0], pairs[i][1]};
+        int oldHi = (prevRaw != null && prevRaw.length > 1 && prevRaw[1] != 0) ? prevRaw[1] : 70;
+        int oldFanOn = (prevRaw != null && prevRaw.length > 4) ? prevRaw[4] : 0;
+
+        int idx0 = findOffset(out, 0), idx1 = findOffset(out, 1);
+        if (idx0 >= 0 && idx1 >= 0) {
+            int newHi = out[idx1][1] != 0 ? out[idx1][1] : 70;
+            boolean wantHiFirst = newHi >= oldHi;
+            if (wantHiFirst && idx0 < idx1) swap(out, idx0, idx1);
+            if (!wantHiFirst && idx1 < idx0) swap(out, idx0, idx1);
+        }
+
+        int idx4 = findOffset(out, 4), idx5 = findOffset(out, 5);
+        if (idx4 >= 0 && idx5 >= 0) {
+            int newFanOn = out[idx4][1];
+            // Setting fan_on_c = 0 disables the hysteresis check immediately; otherwise raise fan_on first, lower fan_off first.
+            boolean wantOnFirst = (newFanOn == 0) || (newFanOn >= oldFanOn);
+            if (wantOnFirst && idx5 < idx4) swap(out, idx4, idx5);
+            if (!wantOnFirst && idx4 < idx5) swap(out, idx4, idx5);
+        }
+        return out;
+    }
+
+    private static int findOffset(int[][] pairs, int offset) {
+        for (int i = 0; i < pairs.length; i++) if (pairs[i][0] == offset) return i;
+        return -1;
+    }
+
+    private static void swap(int[][] a, int i, int j) {
+        int[] t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+    }
 
     private OpenFytProtocol() {}
 
@@ -99,9 +198,16 @@ public final class OpenFytProtocol {
     public static byte[] cmdBlackbox() { return frame(new byte[]{(byte) 0xF3}); }
     public static byte[] cmdPolicyReset() { return frame(new byte[]{(byte) 0xF4, 1}); }
     public static byte[] cmdCanClear() { return frame(new byte[]{(byte) 0xF4, 3}); }
+    public static byte[] cmdKeepAlive() { return frame(new byte[]{1, (byte) 0xAA, 0x60}); }
     public static byte[] cmdMuteToggle() { return frame(new byte[]{1, 0, 5}); }
     public static byte[] cmdUnmute() { return frame(new byte[]{1, 0, 6}); }
     public static byte[] cmdAmp(boolean on) { return frame(new byte[]{1, 0, (byte) (on ? 0x57 : 0x56)}); }
+    public static byte[] cmdAntenna(boolean on) { return frame(new byte[]{1, 0, (byte) (on ? 0x63 : 0x62)}); }
+    public static byte[] cmdKeyBeep(boolean enabled) { return frame(new byte[]{1, 0, (byte) (enabled ? 0x54 : 0x53)}); }
+    public static byte[] cmdFan(boolean on) { return frame(new byte[]{0x7C, (byte) (on ? 1 : 0)}); }
+    public static byte[] cmdBrightness(int percent) {
+        return frame(new byte[]{0x0B, 3, (byte) Math.max(0, Math.min(100, percent))});
+    }
     public static byte[] cmdGain(int gain) { return frame(new byte[]{0x0B, 5, (byte) Math.max(0, Math.min(3, gain))}); }
     public static byte[] cmdFeatures() { return frame(new byte[]{(byte) 0xF4, 2}); }
 

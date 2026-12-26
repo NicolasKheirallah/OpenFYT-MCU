@@ -18,6 +18,7 @@ public final class BlackboxScreen {
     public interface Actions {
         void onRefreshBlackbox();
         void onClearCanCounters();
+        void onCopyBlackbox(String report);
     }
 
     public final LinearLayout root;
@@ -92,6 +93,8 @@ public final class BlackboxScreen {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
         btnRow.addView(M3Components.filledButton(ctx, "Refresh Log", R.drawable.ic_refresh, v -> actions.onRefreshBlackbox()));
+        M3Components.addGap(ctx, btnRow, 8);
+        btnRow.addView(M3Components.outlinedButton(ctx, "Copy Log", 0, v -> actions.onCopyBlackbox(buildExportText())));
         View btnSpacer = new View(ctx);
         btnSpacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
         btnRow.addView(btnSpacer);
@@ -136,23 +139,27 @@ public final class BlackboxScreen {
         empty.addView(M3Components.text(ctx, "No black-box log loaded yet", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
         M3Components.addGap(ctx, empty, 4);
         TextView sub = M3Components.text(ctx,
-                "Tap Refresh Log over a USB-UART link to fetch the 8-entry retained lifecycle log.",
+                "Tap Refresh Log over a USB-UART link to fetch the 16-entry retained lifecycle log.",
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         sub.setGravity(Gravity.CENTER);
         empty.addView(sub);
         timelineHost.addView(empty);
     }
 
+    private OpenFytProtocol.BlackboxLog lastBlackbox;
+    private OpenFytProtocol.FeatureInfo lastFeatures;
+
     public void updateFeatures(OpenFytProtocol.FeatureInfo fi) {
+        lastFeatures = fi;
         featureVersionView.setText(fi.version.isEmpty() ? "No version string reported" : fi.version);
         featureMaskSub.setText(String.format(Locale.US, "Capability mask: 0x%08X", fi.mask));
 
         capabilityChipsHost.removeAllViews();
-        String[] caps = {"Health", "Policy", "Diagnostics", "Black-Box", "CAN Stats", "Audio Diag", "RGB"};
+        String[] caps = OpenFytProtocol.FEATURE_NAMES;
         LinearLayout row = null;
         for (int i = 0; i < caps.length; i++) {
             if ((fi.mask & (1L << i)) == 0) continue;
-            if (row == null || row.getChildCount() >= 3) {
+            if (row == null || row.getChildCount() >= 2) {
                 if (row != null) M3Components.addGap(ctx, capabilityChipsHost, 6);
                 row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -167,6 +174,7 @@ public final class BlackboxScreen {
     }
 
     public void updateBlackbox(OpenFytProtocol.BlackboxLog bb) {
+        lastBlackbox = bb;
         boolean clean = bb.faultPc == 0 && bb.faultLr == 0;
         faultChip.update(ctx,
                 clean ? R.drawable.ic_check_circle : R.drawable.ic_warning,
@@ -208,10 +216,13 @@ public final class BlackboxScreen {
         if ("BOOT".equals(name) || "ACC_ON".equals(name) || "WAKE".equals(name)) {
             badgeBg = M3Tokens.SUCCESS_CONTAINER;
             badgeFg = M3Tokens.ON_SUCCESS_CONTAINER;
-        } else if ("FAN_ON".equals(name) || "FAN_OFF".equals(name)) {
+        } else if ("FAN_ON".equals(name) || "FAN_OFF".equals(name) || "AMP".equals(name)) {
             badgeBg = M3Tokens.TERTIARY_CONTAINER;
             badgeFg = M3Tokens.ON_TERTIARY_CONTAINER;
-        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "CRANK_MUTE".equals(name)) {
+        } else if ("MUTE".equals(name)) {
+            badgeBg = e.arg == 0 ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.SECONDARY_CONTAINER;
+            badgeFg = e.arg == 0 ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_SECONDARY_CONTAINER;
+        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name)) {
             badgeBg = M3Tokens.WARNING_CONTAINER;
             badgeFg = M3Tokens.ON_WARNING_CONTAINER;
         } else if ("BOOTLOADER".equals(name)) {
@@ -242,15 +253,44 @@ public final class BlackboxScreen {
     }
 
     private static String formatEventDetail(String name, int arg) {
-        if ("BOOT".equals(name)) return "Power-on #" + arg;
-        if ("ACC_ON".equals(name)) return M3Components.formatSupplyVolts(arg);
+        if ("BOOT".equals(name)) return "Power-on";
+        if ("ACC_ON".equals(name)) return "Ignition on";
         if ("ACC_OFF".equals(name)) return "Ignition off";
-        if ("CRANK_MUTE".equals(name)) return M3Components.formatSupplyVolts(arg) + " dip";
         if ("LOW_VOLT".equals(name)) return M3Components.formatSupplyVolts(arg) + " cutoff";
+        if ("SLEEP".equals(name)) return "Entered sleep";
+        if ("WAKE".equals(name)) return "Woke from sleep";
+        if ("HOST_RESTART".equals(name)) return "Power-cycle #" + arg;
         if ("FAN_ON".equals(name) || "FAN_OFF".equals(name)) return arg + " °C SoC";
-        if ("SLEEP".equals(name)) return arg + " s grace";
-        if ("WAKE".equals(name)) return arg == 1 ? "Ignition wake" : ("Wake source " + arg);
+        if ("BOOTLOADER".equals(name)) {
+            if (arg == 0) return "Host request (EB 00 01)";
+            if (arg == 1) return "Hardware key chord";
+            return "Source " + arg;
+        }
+        if ("BUS_ERR".equals(name)) return arg + " UART2 errors";
+        if ("CRANK_MUTE".equals(name)) return M3Components.formatSupplyVolts(arg) + " dip";
+        if ("AMP".equals(name)) return OpenFytProtocol.decodeAmpReason(arg);
+        if ("MUTE".equals(name)) return OpenFytProtocol.decodeMuteReason(arg);
         return "Value " + arg;
+    }
+
+    private String buildExportText() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("OpenFYT Black-Box Report\n");
+        if (lastFeatures != null) {
+            sb.append(String.format(Locale.US, "Firmware: %s (mask 0x%08X)\n", lastFeatures.version, lastFeatures.mask));
+        }
+        if (lastBlackbox != null) {
+            sb.append(String.format(Locale.US, "Fault PC: 0x%08X | LR: 0x%08X | UART2 Errors: %d\n",
+                    lastBlackbox.faultPc, lastBlackbox.faultLr, lastBlackbox.busErrors));
+            sb.append("Events (").append(lastBlackbox.events.size()).append("):\n");
+            for (OpenFytProtocol.EventEntry e : lastBlackbox.events) {
+                sb.append(String.format(Locale.US, "  %s  %-12s  %s (raw=%d)\n",
+                        formatSeconds(e.uptimeS), e.name(), formatEventDetail(e.name(), e.arg), e.arg));
+            }
+        } else {
+            sb.append("No black-box log loaded yet.\n");
+        }
+        return sb.toString();
     }
 
     private void confirmClearCan() {

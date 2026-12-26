@@ -229,6 +229,7 @@ public final class UpdaterScreen {
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
         this.lastDiag = d;
         refreshVehicleCheck();
+        updateFlashButtonState();
     }
 
     private void refreshVehicleCheck() {
@@ -300,9 +301,14 @@ public final class UpdaterScreen {
     }
 
     private void updateFlashButtonState() {
-        boolean ready = validatedFile != null && (!hasWarnings || warningAck.isChecked());
+        boolean vehicleOk = fytReady && (lastDiag == null || (lastDiag.acc() && lastDiag.supply >= 115));
+        boolean ready = vehicleOk && validatedFile != null && (!hasWarnings || warningAck.isChecked());
         M3Components.setPillButtonEnabled(flashBtn, ready);
-        if (validatedFile == null) {
+        if (!fytReady) {
+            M3Components.setPillButtonLabel(flashBtn, "FYT Service Offline (Locked)");
+        } else if (lastDiag != null && (!lastDiag.acc() || lastDiag.supply < 115)) {
+            M3Components.setPillButtonLabel(flashBtn, !lastDiag.acc() ? "ACC OFF (Locked)" : "Low Supply Voltage (Locked)");
+        } else if (validatedFile == null) {
             M3Components.setPillButtonLabel(flashBtn, "Start MCU Update (Locked)");
         } else if (hasWarnings && !warningAck.isChecked()) {
             M3Components.setPillButtonLabel(flashBtn, "Acknowledge Variant Notice to Unlock");

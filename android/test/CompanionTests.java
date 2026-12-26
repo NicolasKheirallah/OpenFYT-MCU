@@ -81,10 +81,47 @@ public final class CompanionTests {
                 && dl.canSent == 9 && dl.canRxDropped == 3 && dl.canTxDropped == 4 && dl.canDamaged == 5 && dl.canTxPin
                 && dl.ampOn() && dl.antOn() && dl.hasAudioDiag && dl.gain == 2 && dl.muteReason == 0x05;
         assert OpenFytProtocol.EVENT_NAMES[12].equals("CRANK_MUTE");
+        assert OpenFytProtocol.EVENT_NAMES[13].equals("AMP");
+        assert OpenFytProtocol.EVENT_NAMES[14].equals("MUTE");
+        assert OpenFytProtocol.FEATURE_NAMES.length == 10;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAmp(true)).payloads.get(0)[2] == 0x57;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAntenna(true)).payloads.get(0)[2] == 0x63;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAntenna(false)).payloads.get(0)[2] == 0x62;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdKeyBeep(true)).payloads.get(0)[2] == 0x54;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdKeyBeep(false)).payloads.get(0)[2] == 0x53;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdFan(true)).payloads.get(0)[1] == 1;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdKeepAlive()).payloads.get(0)[2] == 0x60;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdMuteToggle()).payloads.get(0)[2] == 5;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdUnmute()).payloads.get(0)[2] == 6;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdGain(3)).payloads.get(0)[2] == 3;
+        byte[] br = OpenFytProtocol.parseFrames(OpenFytProtocol.cmdBrightness(75)).payloads.get(0);
+        assert br.length == 3 && br[0] == 0x0B && br[1] == 3 && br[2] == 75;
+        assert OpenFytProtocol.decodeMuteReason(0).equals("Unmuted");
+        assert OpenFytProtocol.decodeMuteReason(0x09).equals("host-muted, reverse-mute");
+        assert OpenFytProtocol.decodeAmpReason(0).equals("Off (host)");
+        assert OpenFytProtocol.decodeAmpReason(1).equals("ON");
+        assert OpenFytProtocol.decodeAmpReason(2).equals("Off (power)");
+
+        // 6. Policy cross-field validation and write ordering
+        int[] validPol = OpenFytProtocol.Policy.defaults().raw;
+        assert OpenFytProtocol.validatePolicyValues(validPol) == null;
+        int[] badLow = Arrays.copyOf(validPol, validPol.length);
+        badLow[0] = 80; badLow[1] = 75;
+        assert OpenFytProtocol.validatePolicyValues(badLow) != null;
+        int[] badFan = Arrays.copyOf(validPol, validPol.length);
+        badFan[4] = 60; badFan[5] = 65;
+        assert OpenFytProtocol.validatePolicyValues(badFan) != null;
+
+        int[] prev = OpenFytProtocol.Policy.defaults().raw;
+        prev[0] = 64; prev[1] = 70; prev[4] = 65; prev[5] = 55;
+        // Raising both low_off/low_on must write low_on (1) before low_off (0)
+        int[][] raised = OpenFytProtocol.orderPolicyWrites(new int[][]{{0, 80}, {1, 90}, {4, 75}, {5, 68}}, prev);
+        assert raised[0][0] == 1 && raised[1][0] == 0;
+        assert raised[2][0] == 4 && raised[3][0] == 5;
+        // Lowering both low_off/low_on must write low_off (0) before low_on (1), and fan_off (5) before fan_on (4)
+        int[][] lowered = OpenFytProtocol.orderPolicyWrites(new int[][]{{1, 55}, {0, 50}, {4, 50}, {5, 40}}, prev);
+        assert lowered[0][0] == 0 && lowered[1][0] == 1;
+        assert lowered[2][0] == 5 && lowered[3][0] == 4;
 
         byte[] f3Payload = new byte[]{
             (byte) 0xF3, 1, 0x08, 0x00, 0x23, 0x41, 0x08, 0x00, 0x2A, 0x01, 0, 2, 1, 0, 10, 4, 55

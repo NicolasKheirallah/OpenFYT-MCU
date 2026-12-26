@@ -1,26 +1,38 @@
 package org.openfyt.companion;
 
 import android.content.Context;
+import android.graphics.Color;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * First-party Material 3 Dashboard screen for OpenFYT Companion.
  * Displays a glanceable 2x2 automotive telemetry grid, stateful Material 3 Segmented
- * Audio/Amplifier controls, automatic SoC thermal feed, and an animated collapsible
- * raw ADC/GPIO/UART2 diagnostics panel.
+ * Audio/Amplifier/Gain controls, display backlight control, live auto-poll & background
+ * SoC thermal feed switches, and an animated collapsible raw diagnostics panel.
  */
 public final class DashboardScreen {
     public interface Actions {
         void onPollNow();
+        void onToggleAutoPoll(boolean enabled);
+        void onToggleBenchKeepAlive(boolean enabled);
         void onToggleTempFeed(boolean enabled);
         void onAudioMuteChanged(boolean muted);
         void onAmpChanged(boolean on);
+        void onAntennaChanged(boolean on);
+        void onFanChanged(boolean on);
+        void onKeyBeepChanged(boolean enabled);
+        void onGainChanged(int gain);
+        void onBrightnessChanged(int percent);
+        void onCopyDiagnostics(String report);
     }
 
     public final LinearLayout root;
@@ -33,6 +45,9 @@ public final class DashboardScreen {
     // Tile 2: Thermal & Fan
     private final TextView thermalValue, thermalSub;
     private final M3Components.StatusChip fanChip;
+    private final M3Components.SwitchRow autoPollSwitch;
+    private final M3Components.SwitchRow benchKeepAliveSwitch;
+    private final M3Components.SwitchRow keyBeepSwitch;
     private final M3Components.SwitchRow tempFeedSwitch;
 
     // Tile 3: Supply & Display
@@ -43,9 +58,15 @@ public final class DashboardScreen {
     private final TextView canValue, canSub;
     private final M3Components.StatusChip canChip;
 
-    // Stateful Segmented Controls
+    // Stateful Audio & Display Controls
     private final M3Components.SegmentedToggle audioToggle;
+    private final TextView muteReasonView;
     private final M3Components.SegmentedToggle ampToggle;
+    private final M3Components.SegmentedToggle antToggle;
+    private final M3Components.SegmentedToggle fanToggle;
+    private final TextView[] gainButtons = new TextView[4];
+    private int selectedGain = -1;
+    private final M3Components.SliderRow brightnessSlider;
 
     // Collapsible Raw Diagnostics with animated vector chevron
     private final ImageView rawChevron;
@@ -54,6 +75,9 @@ public final class DashboardScreen {
     private boolean rawExpanded = false;
 
     private String lastMcuVersion = "";
+    private OpenFytProtocol.HealthReport lastHealth;
+    private OpenFytProtocol.DiagSnapshot lastDiag;
+    private final Map<Integer, String> mainSignals = new TreeMap<>();
 
     public DashboardScreen(Context ctx, Actions actions) {
         this.ctx = ctx;
@@ -137,15 +161,15 @@ public final class DashboardScreen {
 
         M3Components.addGap(ctx, root, 14);
 
-        // --- Row 3: Stateful Audio & Thermal Controls ---
+        // --- Row 3: Stateful Audio, Display & Thermal Controls ---
         LinearLayout controlCard = M3Components.tonalCard(ctx, M3Tokens.SURFACE_CONTAINER_LOW, M3Tokens.R_LG, 16);
-        controlCard.addView(M3Components.text(ctx, "Cabin Audio & Thermal Controls", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true));
+        controlCard.addView(M3Components.text(ctx, "Cabin Audio, Display & Thermal Controls", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true));
         M3Components.addGap(ctx, controlCard, 12);
 
         LinearLayout toggleRow = new LinearLayout(ctx);
         toggleRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        // Speaker Audio Segmented Toggle
+        // Speaker Audio Segmented Toggle + Live Mute Reason
         LinearLayout audioCol = new LinearLayout(ctx);
         audioCol.setOrientation(LinearLayout.VERTICAL);
         audioCol.setLayoutParams(M3Components.weightParams(1f, 0));
@@ -153,6 +177,9 @@ public final class DashboardScreen {
         M3Components.addGap(ctx, audioCol, 6);
         audioToggle = new M3Components.SegmentedToggle(ctx, "Unmuted", "Muted", false, actions::onAudioMuteChanged);
         audioCol.addView(audioToggle.root);
+        muteReasonView = M3Components.tabularText(ctx, "Mute state: awaiting diagnostics", M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, false);
+        muteReasonView.setPadding(M3Tokens.dp(ctx, 4), M3Tokens.dp(ctx, 6), 0, 0);
+        audioCol.addView(muteReasonView);
         toggleRow.addView(audioCol);
 
         // External Amplifier Segmented Toggle
@@ -168,11 +195,108 @@ public final class DashboardScreen {
         controlCard.addView(toggleRow);
         M3Components.addGap(ctx, controlCard, 12);
 
+        // Antenna & Manual Fan Segmented Toggles
+        LinearLayout auxRow = new LinearLayout(ctx);
+        auxRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        LinearLayout antCol = new LinearLayout(ctx);
+        antCol.setOrientation(LinearLayout.VERTICAL);
+        antCol.setLayoutParams(M3Components.weightParams(1f, 0));
+        antCol.addView(M3Components.text(ctx, "Antenna Power (ANT)", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
+        M3Components.addGap(ctx, antCol, 6);
+        antToggle = new M3Components.SegmentedToggle(ctx, "ANT ON", "ANT OFF", true, off -> actions.onAntennaChanged(!off));
+        antCol.addView(antToggle.root);
+        auxRow.addView(antCol);
+
+        LinearLayout fanCol = new LinearLayout(ctx);
+        fanCol.setOrientation(LinearLayout.VERTICAL);
+        fanCol.setLayoutParams(M3Components.weightParams(1f, M3Tokens.dp(ctx, 14)));
+        fanCol.addView(M3Components.text(ctx, "Manual Cooling Fan (0x7C)", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
+        M3Components.addGap(ctx, fanCol, 6);
+        fanToggle = new M3Components.SegmentedToggle(ctx, "Fan ON", "Fan OFF", true, off -> actions.onFanChanged(!off));
+        fanCol.addView(fanToggle.root);
+        auxRow.addView(fanCol);
+
+        controlCard.addView(auxRow);
+        M3Components.addGap(ctx, controlCard, 12);
+
+        // Audio Gain (0x0B 05, 0..3)
+        LinearLayout gainWrap = new LinearLayout(ctx);
+        gainWrap.setOrientation(LinearLayout.HORIZONTAL);
+        gainWrap.setGravity(Gravity.CENTER_VERTICAL);
+        TextView gainLbl = M3Components.text(ctx, "Hardware Audio Gain (PF0/PF1)", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true);
+        gainLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gainWrap.addView(gainLbl);
+
+        LinearLayout gainBar = new LinearLayout(ctx);
+        gainBar.setOrientation(LinearLayout.HORIZONTAL);
+        gainBar.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_PILL, M3Tokens.OUTLINE_VARIANT, 1));
+        int gp = M3Tokens.dp(ctx, 3);
+        gainBar.setPadding(gp, gp, gp, gp);
+        for (int g = 0; g < 4; g++) {
+            final int level = g;
+            TextView btn = M3Components.tabularText(ctx, "G" + g, M3Tokens.TYPE_LABEL_LG, M3Tokens.ON_SURFACE_VARIANT, true);
+            btn.setGravity(Gravity.CENTER);
+            btn.setClickable(true);
+            btn.setFocusable(true);
+            btn.setMinWidth(M3Tokens.dp(ctx, 56));
+            btn.setMinimumHeight(M3Tokens.dp(ctx, 44));
+            btn.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 6), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 6));
+            btn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                setGainSelected(level);
+                actions.onGainChanged(level);
+            });
+            gainButtons[g] = btn;
+            gainBar.addView(btn);
+        }
+        gainWrap.addView(gainBar);
+        controlCard.addView(gainWrap);
+        M3Components.addGap(ctx, controlCard, 12);
+
+        // Display Backlight (0x0B 03, 0..100%)
+        brightnessSlider = new M3Components.SliderRow(
+                ctx,
+                "Display Backlight",
+                "Sets MCU PWM brightness level (0x0B 03)",
+                0, 100, 5, 50,
+                v -> v + "%",
+                actions::onBrightnessChanged);
+        controlCard.addView(brightnessSlider.root);
+        M3Components.addGap(ctx, controlCard, 10);
+
+        autoPollSwitch = new M3Components.SwitchRow(
+                ctx,
+                "Live Telemetry Auto-Poll",
+                "Refreshes MCU health and live diagnostics every 2 seconds while open",
+                false,
+                actions::onToggleAutoPoll);
+        controlCard.addView(autoPollSwitch.root);
+        M3Components.addGap(ctx, controlCard, 10);
+
+        benchKeepAliveSwitch = new M3Components.SwitchRow(
+                ctx,
+                "Bench Keep-Alive Heartbeat (01 AA 60)",
+                "Sends host heartbeat every 2s over USB-UART to prevent MCU host-timeout restarts on a bench",
+                false,
+                actions::onToggleBenchKeepAlive);
+        controlCard.addView(benchKeepAliveSwitch.root);
+        M3Components.addGap(ctx, controlCard, 10);
+
+        keyBeepSwitch = new M3Components.SwitchRow(
+                ctx,
+                "Panel Key-Beep Buzzer",
+                "Enables or mutes tactile panel buzzer clicks on the MCU (01 00 53/54)",
+                true,
+                actions::onKeyBeepChanged);
+        controlCard.addView(keyBeepSwitch.root);
+        M3Components.addGap(ctx, controlCard, 10);
+
         tempFeedSwitch = new M3Components.SwitchRow(
                 ctx,
                 "Automatic SoC Thermal Feed",
-                "Sends head-unit SoC temperature to the MCU every 5 seconds for closed-loop fan control",
-                false,
+                "Runs a background service sending SoC temperature every 5s for closed-loop fan control",
+                ThermalFeedService.isRunning(),
                 actions::onToggleTempFeed);
         controlCard.addView(tempFeedSwitch.root);
         root.addView(controlCard);
@@ -185,7 +309,7 @@ public final class DashboardScreen {
         rawHeader.setClickable(true);
         rawHeader.setFocusable(true);
         rawHeader.setMinimumHeight(M3Tokens.dp(ctx, 44));
-        rawHeader.addView(M3Components.text(ctx, "Raw ADC, GPIO & UART2 Diagnostics", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
+        rawHeader.addView(M3Components.text(ctx, "Raw ADC, GPIO, Health & FYT Diagnostics", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
 
         LinearLayout rawRight = new LinearLayout(ctx);
         rawRight.setOrientation(LinearLayout.HORIZONTAL);
@@ -207,8 +331,31 @@ public final class DashboardScreen {
         rawDiagView.setVisibility(View.GONE);
         rawCard.addView(rawDiagView);
 
+        LinearLayout copyBtn = M3Components.outlinedButton(ctx, "Copy Diagnostics Report", 0,
+                v -> actions.onCopyDiagnostics(rawDiagView.getText().toString()));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = M3Tokens.dp(ctx, 10);
+        copyBtn.setLayoutParams(clp);
+        rawCard.addView(copyBtn);
+
         rawHeader.setOnClickListener(v -> toggleRawDrawer());
         root.addView(rawCard);
+    }
+
+    private void setGainSelected(int gain) {
+        selectedGain = gain;
+        for (int i = 0; i < gainButtons.length; i++) {
+            boolean sel = (i == gain);
+            gainButtons[i].setBackground(M3Components.rippleSurface(
+                    ctx, sel ? M3Tokens.PRIMARY_CONTAINER : Color.TRANSPARENT,
+                    M3Tokens.RIPPLE_ON_DARK, M3Tokens.R_PILL, 0, 0));
+            gainButtons[i].setTextColor(sel ? M3Tokens.ON_PRIMARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
+        }
+    }
+
+    public void setTempFeedChecked(boolean checked) {
+        tempFeedSwitch.setCheckedQuiet(checked);
     }
 
     private void toggleRawDrawer() {
@@ -230,13 +377,22 @@ public final class DashboardScreen {
 
     public void updateMcuVersion(String version) {
         lastMcuVersion = version != null ? version : "";
+        rebuildRawDiag();
+    }
+
+    public void updateMainSignal(int code, String value) {
+        mainSignals.put(code, value);
+        rebuildRawDiag();
     }
 
     public void updateHealth(OpenFytProtocol.HealthReport h) {
+        lastHealth = h;
         String pw = h.power < OpenFytProtocol.POWER_STATES.length
                 ? OpenFytProtocol.POWER_STATES[h.power] : String.valueOf(h.power);
         String st = h.storage < OpenFytProtocol.STORAGE_NAMES.length
                 ? OpenFytProtocol.STORAGE_NAMES[h.storage] : String.valueOf(h.storage);
+        String cause = h.resetCause < OpenFytProtocol.RESET_CAUSES.length
+                ? OpenFytProtocol.RESET_CAUSES[h.resetCause] : String.valueOf(h.resetCause);
 
         powerValue.setText(formatUptime(h.uptimeSeconds));
         boolean healthy = h.faults == 0 && h.badFrames == 0;
@@ -246,11 +402,13 @@ public final class DashboardScreen {
                 healthy ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
                 healthy ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
         powerSub.setText(String.format(Locale.US,
-                "%d boots · %d faults · Storage %s · Trial %s",
-                h.boots, h.faults, st, h.trialSummary()));
+                "%d boots (%s) · %d faults · %d B stack · %s · %s",
+                h.boots, cause, h.faults, h.stackFree, st, h.trialSummary()));
+        rebuildRawDiag();
     }
 
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
+        lastDiag = d;
         thermalValue.setText(String.format(Locale.US, "%d °C", d.socTemp));
         fanChip.update(ctx,
                 0,
@@ -273,6 +431,21 @@ public final class DashboardScreen {
 
         audioToggle.setRightSelected(!d.unmuted());
         ampToggle.setRightSelected(!d.ampOn());
+        antToggle.setRightSelected(!d.antOn());
+        fanToggle.setRightSelected(!d.fanOn());
+        brightnessSlider.setValue(d.backlight, false);
+
+        if (d.hasAudioDiag) {
+            if (d.gain != selectedGain) setGainSelected(d.gain);
+            String reason = OpenFytProtocol.decodeMuteReason(d.muteReason);
+            muteReasonView.setText(d.muteReason == 0
+                    ? "Mute state: Unmuted"
+                    : String.format(Locale.US, "Muted (%s · 0x%02X)", reason, d.muteReason));
+            muteReasonView.setTextColor(d.muteReason == 0 ? M3Tokens.ON_SURFACE_VARIANT : M3Tokens.WARNING);
+        } else {
+            muteReasonView.setText(d.unmuted() ? "Mute state: Unmuted" : "Mute state: Muted");
+            muteReasonView.setTextColor(M3Tokens.ON_SURFACE_VARIANT);
+        }
 
         if (d.hasCanStats) {
             canValue.setText(String.format(Locale.US, "%d bps", d.baud));
@@ -295,33 +468,62 @@ public final class DashboardScreen {
             canValue.setText(String.format(Locale.US, "%d err", d.busErrors));
             canSub.setText("UART2 bus counters active");
         }
+        rebuildRawDiag();
+    }
 
+    private void rebuildRawDiag() {
         StringBuilder raw = new StringBuilder();
         if (!lastMcuVersion.isEmpty()) {
             raw.append("MCU Version: ").append(lastMcuVersion).append('\n');
         }
-        raw.append(String.format(Locale.US,
-                "Supply ADC: %d | Light ADC: %d | Panel: %d, %d | Knob: %d\n"
-                + "Steering ADC: %d, %d, %d, %d, %d, %d\n"
-                + "GPIO: ACC=%s REV=%s FAN=%s UNMUTE=%s AMP=%s ANT=%s BL=%d%%\n"
-                + "SoC Temp: %d C | UART2 Errors: %d",
-                d.supply, d.light, d.panel0, d.panel1, d.knob,
-                d.steering[0], d.steering[1], d.steering[2], d.steering[3], d.steering[4], d.steering[5],
-                d.acc() ? "ON" : "OFF", d.reverse() ? "ON" : "OFF", d.fanOn() ? "ON" : "OFF",
-                d.unmuted() ? "ON" : "MUTE", d.ampOn() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF",
-                d.backlight, d.socTemp, d.busErrors));
-        if (d.hasCanStats) {
+        if (lastHealth != null) {
+            String cause = lastHealth.resetCause < OpenFytProtocol.RESET_CAUSES.length
+                    ? OpenFytProtocol.RESET_CAUSES[lastHealth.resetCause] : String.valueOf(lastHealth.resetCause);
+            String st = lastHealth.storage < OpenFytProtocol.STORAGE_NAMES.length
+                    ? OpenFytProtocol.STORAGE_NAMES[lastHealth.storage] : String.valueOf(lastHealth.storage);
             raw.append(String.format(Locale.US,
-                    "\nCAN UART2: %d bps | RX %d B | TX %d B | ORE %d FE %d NE %d OVF %d",
-                    d.baud, d.busRxBytes, d.busTxBytes, d.busOre, d.busFe, d.busNe, d.busOvf));
+                    "Health: reset=%s | stack_free=%d B | dropped=%d | bad_frames=%d | storage=%s | trial=%s\n",
+                    cause, lastHealth.stackFree, lastHealth.dropped, lastHealth.badFrames, st, lastHealth.trialSummary()));
         }
-        if (d.hasCanTotals) {
+        if (lastDiag != null) {
+            OpenFytProtocol.DiagSnapshot d = lastDiag;
             raw.append(String.format(Locale.US,
-                    "\nCAN Totals: RX %d B | queued %d B | sent %d B | drop RX %d TX %d | damaged %d | TX pin %s",
-                    d.canRx, d.canQueued, d.canSent, d.canRxDropped, d.canTxDropped, d.canDamaged,
-                    d.canTxPin ? "ON" : "OFF"));
+                    "Supply ADC: %d | Light ADC: %d | Panel: %d, %d | Knob: %d\n"
+                    + "Steering ADC: %d, %d, %d, %d, %d, %d\n"
+                    + "GPIO: ACC=%s REV=%s FAN=%s UNMUTE=%s AMP=%s ANT=%s BL=%d%%\n"
+                    + "SoC Temp: %d C | UART2 Errors: %d",
+                    d.supply, d.light, d.panel0, d.panel1, d.knob,
+                    d.steering[0], d.steering[1], d.steering[2], d.steering[3], d.steering[4], d.steering[5],
+                    d.acc() ? "ON" : "OFF", d.reverse() ? "ON" : "OFF", d.fanOn() ? "ON" : "OFF",
+                    d.unmuted() ? "ON" : "MUTE", d.ampOn() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF",
+                    d.backlight, d.socTemp, d.busErrors));
+            if (d.hasAudioDiag) {
+                raw.append(String.format(Locale.US,
+                        "\nAudio: gain=%d | mute_reason=0x%02X (%s)",
+                        d.gain, d.muteReason, OpenFytProtocol.decodeMuteReason(d.muteReason)));
+            }
+            if (d.hasCanStats) {
+                raw.append(String.format(Locale.US,
+                        "\nCAN UART2: %d bps | RX %d B | TX %d B | ORE %d FE %d NE %d OVF %d",
+                        d.baud, d.busRxBytes, d.busTxBytes, d.busOre, d.busFe, d.busNe, d.busOvf));
+            }
+            if (d.hasCanTotals) {
+                raw.append(String.format(Locale.US,
+                        "\nCAN Totals: RX %d B | queued %d B | sent %d B | drop RX %d TX %d | damaged %d | TX pin %s",
+                        d.canRx, d.canQueued, d.canSent, d.canRxDropped, d.canTxDropped, d.canDamaged,
+                        d.canTxPin ? "ON" : "OFF"));
+            }
         }
-        rawDiagView.setText(raw.toString());
+        if (!mainSignals.isEmpty()) {
+            if (raw.length() > 0 && raw.charAt(raw.length() - 1) != '\n') raw.append('\n');
+            raw.append("FYT Main Signals:");
+            for (Map.Entry<Integer, String> e : mainSignals.entrySet()) {
+                raw.append(' ').append(e.getKey()).append('=').append(e.getValue());
+            }
+        }
+        if (raw.length() > 0) {
+            rawDiagView.setText(raw.toString());
+        }
     }
 
     private LinearLayout rowBetween() {

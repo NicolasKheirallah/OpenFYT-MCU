@@ -93,7 +93,7 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 
 ### 4. Android companion app and Route B updater
 
-Download the latest prebuilt APK from [GitHub Releases (`companion-v0.1.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.1.0), or build it locally (requires JDK 21 and Android SDK platform 35 `build-tools/35.0.1`, no Gradle needed):
+Download the latest prebuilt APK from [GitHub Releases (`companion-v0.2.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.2.0), or build it locally (requires JDK 21 and Android SDK platform 35 `build-tools/35.0.1`, no Gradle needed):
 
 ```sh
 ./android/build.sh
