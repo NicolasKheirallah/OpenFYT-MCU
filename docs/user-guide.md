@@ -18,13 +18,13 @@ OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB fl
 
 ## Building firmware images
 
-Standard build (`OpenFYT 0.1 NOR_53_L7870_N32`):
+Standard build (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_V:0.1_OpenFYT`):
 
 ```sh
 python3 target/n32g031/build.py out
 ```
 
-360-camera variant (`OpenFYT 0.1 NOR_53_L7870_N32_E60`):
+360-camera variant (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.1_OpenFYT`):
 
 ```sh
 python3 target/n32g031/build.py out-e60 --e60
@@ -46,7 +46,7 @@ python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --mat
 Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
 
 ```sh
-python3 target/n32g031/build.py out-custom --version "OpenFYT 0.1 NOR_53_L7870_N32_E60"
+python3 target/n32g031/build.py out-custom --version "2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.1_OpenFYT"
 ```
 
 Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and enforces a hard 48 KiB (`0xC000`) application size limit.
@@ -160,6 +160,24 @@ python3 target/n32g031/control.py PORT send f401
 ```
 
 See [docs/protocol.md](protocol.md) for the complete `Policy` offset table and wire formats.
+
+## Android companion app and Route B updater
+
+The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.openfyt.companion`), an Android head-unit app with four tabs:
+
+- **Dashboard:** Shows FYT `com.syu.ms` connection status, MCU version string, `0xF0` health and trial state, `0xF2` live 10-channel ADC/GPIO/UART2 diagnostics, and an optional 5-second SoC temperature feed (`/sys/class/thermal`) for closed-loop fan control.
+- **Policy (F1):** Read, edit, apply, and reset all 24 `Policy` bytes and custom RGB settings.
+- **Black-Box (F3):** Displays the last fault `PC`/`LR`, `USART2` error count, 8-entry event log, and `0xF4 02` feature bitmask.
+- **Route B Updater:** Picks or opens a `Stm32ud.bin` file, runs the same pre-flight checks as `bench.py` (`UpdateValidator`: additive `0xFF` byte sum, `N32G031` family header, Cortex-M0 vectors, `_L7870_` tag, SHA-256, and `OFCK` CRC-32), requires typed `FLASH MCU` confirmation, and invokes `com.syu.ms` main-module command `27` with fixed arguments `{3, 0, 0}`.
+
+Build and install (requires JDK 21 and Android SDK platform 35, no Gradle needed):
+
+```sh
+./android/build.sh
+adb install -r android/OpenFYT-Companion.apk
+```
+
+If a Route B update attempt fails, reboot Android before retrying so `com.syu.ms` does not remain stuck in update mode.
 
 ## Safe bring-up and recovery
 

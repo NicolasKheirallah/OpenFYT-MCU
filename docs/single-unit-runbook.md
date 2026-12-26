@@ -26,7 +26,7 @@ The unit has been updated from its original `2023.10.19` build to the official *
 | Route | How it writes | Needs | Status |
 |---|---|---|---|
 | A. Vendor USB upgrade (primary) | Recovery-mode updater sends `Stm32ud.bin` over the internal serial line | The official MCU package, a USB stick, a SoC that boots recovery | [static] only |
-| B. Factory MCU service (second software route) | Running Android service, main-module command 27, sub-command 3, file path | A small Android app that **does not exist yet** | Protocol [emulator], app path [static] |
+| B. Factory MCU service (second software route) | Running Android service, main-module command 27, sub-command 3, file path | `android/OpenFYT-Companion.apk` (`org.openfyt.companion`, built via `./android/build.sh`) | Protocol [emulator], app built and JVM-tested, IPC path [static] (untested on hardware) |
 | C. Debug probe on SWD (only independent fallback) | Writes flash directly | Probe, board pads, read protection off, a dump from this unit | [unknown]. Writing by SWD has no tested procedure |
 
 A and B share the serial line, the resident bootloader and the SoC. They are not independent of each other. If the resident bootloader is damaged, only C remains. **There is no proven recovery route today.**

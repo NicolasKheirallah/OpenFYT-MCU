@@ -16,6 +16,7 @@ It keeps full wire compatibility with stock FYT Android services and the residen
 | [Single-unit bring-up runbook](docs/single-unit-runbook.md) | Bench engineers | Staged read-only checks, UART capture, SWD backup, and recovery procedure for single-unit testing |
 | [Head-unit contract](specifications/head-unit.md) | Firmware contributors | Pin map, power state machine, host link commands, and restart semantics |
 | [N32G031 target guide](target/n32g031/README.md) | Firmware contributors | Target build layout, emulator comparison commands, and source map |
+| [Android companion and Route B updater](android/README.md) | Owners, Android developers | Building and installing `OpenFYT-Companion.apk`, live `0xF0`-`0xF4` UI, and Route B flashing |
 
 ## Why OpenFYT MCU
 
@@ -90,10 +91,20 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 ```
 
+### 4. Build the Android companion and Route B updater
+
+Requires JDK 21 and Android SDK platform 35 (`build-tools/35.0.1`), no Gradle needed:
+
+```sh
+./android/build.sh
+adb install -r android/OpenFYT-Companion.apk
+```
+
 ## Repository layout
 
 | Path | Role |
 |---|---|
+| `android/` | OpenFYT Companion and Route B in-Android MCU updater (`org.openfyt.companion`, JVM tests, and `build.sh`) |
 | `target/n32g031/app/` | Freestanding C17 firmware for the N32G031 (`board.c`, `core.c`, `store.c`, `import.c`, `integrity.c`, `trial.c`, `image.c`, `start.S`) |
 | `target/n32g031/bench.py` | Read-only verifier for `Stm32ud.bin`, USB roots, UART captures, SWD dumps, ADB/APK checks, and `stamp-variant` retargeting |
 | `target/n32g031/control.py` | Host CLI for watching, querying, configuring, and updating the controller over serial or the emulator |

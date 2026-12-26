@@ -1,0 +1,165 @@
+package org.openfyt.companion;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.zip.CRC32;
+
+/**
+ * Pure-Java pre-flight validator for N32G031 Stm32ud.bin update images.
+ * Mirrors target/n32g031/bench.py so Route B never sends a damaged or mismatched file.
+ */
+public final class UpdateValidator {
+    public static final int BLOCK = 256;
+    public static final int LIMIT = 0xE000;
+    public static final int CHECK_AT = 0x304;
+    public static final int CHECK_END = 0x310;
+    public static final byte[] FAMILY = "N32G031.Page0_5K.Flash64K.FYT.".getBytes(StandardCharsets.US_ASCII);
+    public static final byte[] MAGIC = "OFCK".getBytes(StandardCharsets.US_ASCII);
+
+    public static final class Result {
+        public final boolean valid;
+        public final boolean hasL7870;
+        public final boolean isOpenFyt;
+        public final int totalSize;
+        public final int appSize;
+        public final int blocks;
+        public final String sha256;
+        public final String family;
+        public final String product;
+        public final String version;
+        public final String error;
+        public final List<String> warnings;
+
+        Result(boolean valid, boolean hasL7870, boolean isOpenFyt, int totalSize, int appSize, int blocks,
+               String sha256, String family, String product, String version, String error, List<String> warnings) {
+            this.valid = valid;
+            this.hasL7870 = hasL7870;
+            this.isOpenFyt = isOpenFyt;
+            this.totalSize = totalSize;
+            this.appSize = appSize;
+            this.blocks = blocks;
+            this.sha256 = sha256;
+            this.family = family;
+            this.product = product;
+            this.version = version;
+            this.error = error;
+            this.warnings = warnings;
+        }
+    }
+
+    private UpdateValidator() {}
+
+    public static Result validateFile(File file) {
+        if (file == null || !file.isFile()) {
+            return fail("File not found: " + (file == null ? "null" : file.getPath()));
+        }
+        long len = file.length();
+        if (len <= 0 || len > LIMIT + 1) {
+            return fail("File size out of range (" + len + " bytes; max " + (LIMIT + 1) + ")");
+        }
+        byte[] data = new byte[(int) len];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int off = 0;
+            while (off < data.length) {
+                int n = in.read(data, off, data.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            if (off != data.length) return fail("Short read on " + file.getName());
+        } catch (IOException e) {
+            return fail("Read failed: " + e.getMessage());
+        }
+        return validateBytes(data);
+    }
+
+    public static Result validateBytes(byte[] data) {
+        if (data == null || data.length < 0x341) {
+            return fail("Image too small (" + (data == null ? 0 : data.length) + " bytes)");
+        }
+        int sum = 0;
+        for (byte b : data) sum = (sum + (b & 0xFF)) & 0xFF;
+        if (sum != 0xFF) {
+            return fail(String.format("Checksum mismatch (byte sum 0x%02X, expected 0xFF)", sum));
+        }
+        int appLen = data.length - 1;
+        if (appLen > LIMIT) {
+            return fail("Application exceeds 56 KiB bootloader limit (" + appLen + " bytes)");
+        }
+        if (!matchesAt(data, 0x200, FAMILY)) {
+            return fail("Family header mismatch (not an N32G031 FYT image)");
+        }
+        long sp = u32le(data, 0);
+        long entry = u32le(data, 4);
+        if (!(sp > 0x20000000L && sp <= 0x20002000L && (entry & 1L) == 1L
+                && entry >= 0x080020C0L && entry < 0x08002000L + appLen)) {
+            return fail(String.format("Invalid Cortex-M0 vectors (SP=0x%08X, PC=0x%08X)", sp, entry));
+        }
+        String family = cstr(data, 0x200, 64);
+        String product = cstr(data, 0x240, 64);
+        String version = cstr(data, 0x280, 128);
+        boolean hasMagic = matchesAt(data, CHECK_AT, MAGIC);
+        boolean isOpenFyt = hasMagic || version.startsWith("OpenFYT");
+        if (isOpenFyt) {
+            long storedLen = u32le(data, CHECK_AT + 4);
+            long storedCrc = u32le(data, CHECK_END - 4);
+            CRC32 crc = new CRC32();
+            crc.update(data, 0, CHECK_END - 4);
+            crc.update(data, CHECK_END, appLen - CHECK_END);
+            if (!hasMagic || storedLen != appLen || storedCrc != crc.getValue()) {
+                return fail("Damaged OpenFYT image: embedded length or CRC-32 mismatch");
+            }
+        }
+        boolean hasL7870 = version.contains("_L7870_");
+        List<String> warnings = new ArrayList<>();
+        if (!hasL7870) warnings.add("Version string lacks _L7870_ tag");
+        if (version.contains("_3G_")) warnings.add("Version carries _3G_ tag");
+        if (!version.contains("E60") && !isOpenFyt) warnings.add("Version lacks E60 tag");
+        int blocks = (appLen + BLOCK - 1) / BLOCK;
+        return new Result(hasL7870, hasL7870, isOpenFyt, data.length, appLen, blocks,
+                sha256Hex(data), family, product, version, hasL7870 ? null : "Missing _L7870_ platform tag", warnings);
+    }
+
+    private static Result fail(String err) {
+        return new Result(false, false, false, 0, 0, 0, "", "", "", "", err, new ArrayList<>());
+    }
+
+    private static boolean matchesAt(byte[] data, int off, byte[] needle) {
+        if (off + needle.length > data.length) return false;
+        for (int i = 0; i < needle.length; i++) {
+            if (data[off + i] != needle[i]) return false;
+        }
+        return true;
+    }
+
+    private static long u32le(byte[] b, int off) {
+        return (b[off] & 0xFFL)
+                | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16)
+                | ((b[off + 3] & 0xFFL) << 24);
+    }
+
+    private static String cstr(byte[] b, int off, int max) {
+        int end = off;
+        int lim = Math.min(b.length, off + max);
+        while (end < lim && b[end] != 0) end++;
+        return new String(Arrays.copyOfRange(b, off, end), StandardCharsets.US_ASCII);
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(data);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte x : digest) sb.append(String.format("%02x", x & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+}

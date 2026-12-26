@@ -1,0 +1,261 @@
+package org.openfyt.companion;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Wire codec for FYT 88 55 frames and OpenFYT 0xF0-0xF4 extension payloads.
+ * See docs/protocol.md.
+ */
+public final class OpenFytProtocol {
+    public static final int POLICY_SIZE = 24;
+    public static final int POLICY_GAMMA = 1;
+    public static final int POLICY_CRANK_MUTE = 2;
+    public static final int POLICY_HW_RECOVERY = 4;
+
+    public static final String[] STORAGE_NAMES = {
+        "empty", "ok", "failed", "other version kept", "imported from stock"
+    };
+    public static final String[] RESET_CAUSES = {
+        "none", "power", "watchdog", "software", "unknown"
+    };
+    public static final String[] POWER_STATES = {
+        "OFF", "SUPPLY", "HOST", "RUN", "ASK", "CONFIRM", "SETTLE", "SUSPEND", "SLEEP", "DEEP", "WAKE"
+    };
+    public static final String[] EVENT_NAMES = {
+        "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
+        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER"
+    };
+
+    private OpenFytProtocol() {}
+
+    public static byte[] frame(byte[] payload) {
+        int n = payload.length;
+        byte[] out = new byte[n + 5];
+        out[0] = (byte) 0x88;
+        out[1] = (byte) 0x55;
+        out[2] = (byte) ((n >> 8) & 0xFF);
+        out[3] = (byte) (n & 0xFF);
+        int xor = (out[2] & 0xFF) ^ (out[3] & 0xFF);
+        for (int i = 0; i < n; i++) {
+            out[4 + i] = payload[i];
+            xor ^= (payload[i] & 0xFF);
+        }
+        out[4 + n] = (byte) (xor & 0xFF);
+        return out;
+    }
+
+    public static final class ParseResult {
+        public final List<byte[]> payloads;
+        public final byte[] leftover;
+        ParseResult(List<byte[]> payloads, byte[] leftover) {
+            this.payloads = payloads;
+            this.leftover = leftover;
+        }
+    }
+
+    public static ParseResult parseFrames(byte[] data) {
+        List<byte[]> out = new ArrayList<>();
+        ByteArrayOutputStream junk = new ByteArrayOutputStream();
+        int at = 0;
+        while (at < data.length) {
+            if (at + 5 <= data.length && (data[at] & 0xFF) == 0x88 && (data[at + 1] & 0xFF) == 0x55) {
+                int len = ((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF);
+                int end = at + 5 + len;
+                if (len > 0 && len <= 300 && end <= data.length) {
+                    int xor = 0;
+                    for (int i = at + 2; i < end - 1; i++) xor ^= (data[i] & 0xFF);
+                    if ((xor & 0xFF) == (data[end - 1] & 0xFF)) {
+                        out.add(Arrays.copyOfRange(data, at + 4, end - 1));
+                        at = end;
+                        continue;
+                    }
+                }
+            }
+            junk.write(data[at++] & 0xFF);
+        }
+        return new ParseResult(out, junk.toByteArray());
+    }
+
+    // --- Command builders ---
+    public static byte[] cmdHealth() { return frame(new byte[]{(byte) 0xF0}); }
+    public static byte[] cmdPolicyGet() { return frame(new byte[]{(byte) 0xF1, 0}); }
+    public static byte[] cmdPolicySet(int offset, int value) {
+        return frame(new byte[]{(byte) 0xF1, 1, (byte) offset, (byte) value});
+    }
+    public static byte[] cmdSocTemp(int celsius) {
+        return frame(new byte[]{(byte) 0xF1, 2, (byte) Math.max(0, Math.min(150, celsius))});
+    }
+    public static byte[] cmdRgb(int r, int g, int b, int nightPct) {
+        return frame(new byte[]{(byte) 0xF1, 3, (byte) r, (byte) g, (byte) b, (byte) nightPct});
+    }
+    public static byte[] cmdDiag() { return frame(new byte[]{(byte) 0xF2}); }
+    public static byte[] cmdBlackbox() { return frame(new byte[]{(byte) 0xF3}); }
+    public static byte[] cmdPolicyReset() { return frame(new byte[]{(byte) 0xF4, 1}); }
+    public static byte[] cmdFeatures() { return frame(new byte[]{(byte) 0xF4, 2}); }
+
+    // --- Decoded structures ---
+    public static final class HealthReport {
+        public final int resetCause, storage, power, boots, faults, stackFree, dropped, badFrames;
+        public final long uptimeSeconds;
+        public final boolean hasTrial;
+        public final int trialState, trialSpent, trialLimit, trialFallbacks;
+
+        public HealthReport(int resetCause, int storage, int power, int boots, int faults, int stackFree,
+                            long uptimeSeconds, int dropped, int badFrames,
+                            boolean hasTrial, int trialState, int trialSpent, int trialLimit, int trialFallbacks) {
+            this.resetCause = resetCause;
+            this.storage = storage;
+            this.power = power;
+            this.boots = boots;
+            this.faults = faults;
+            this.stackFree = stackFree;
+            this.uptimeSeconds = uptimeSeconds;
+            this.dropped = dropped;
+            this.badFrames = badFrames;
+            this.hasTrial = hasTrial;
+            this.trialState = trialState;
+            this.trialSpent = trialSpent;
+            this.trialLimit = trialLimit;
+            this.trialFallbacks = trialFallbacks;
+        }
+
+        public String trialSummary() {
+            if (!hasTrial) return "n/a";
+            String base = (trialState & 0x7F) == 1
+                    ? "confirmed"
+                    : String.format("on trial (%d/%d slices, %d hand-overs)", trialSpent, trialLimit, trialFallbacks);
+            return (trialState & 0x80) != 0 ? base + " [not stored]" : base;
+        }
+    }
+
+    public static HealthReport decodeHealth(byte[] p) {
+        if (p == null || p.length < 19 || (p[0] & 0xFF) != 0xF0 || (p[1] & 0xFF) != 1) return null;
+        boolean hasTrial = p.length >= 23;
+        return new HealthReport(
+                p[2] & 0xFF, p[3] & 0xFF, p[4] & 0xFF,
+                u16(p, 5), u16(p, 7), u16(p, 9), u32(p, 11), u16(p, 15), u16(p, 17),
+                hasTrial,
+                hasTrial ? (p[19] & 0xFF) : 0,
+                hasTrial ? (p[20] & 0xFF) : 0,
+                hasTrial ? (p[21] & 0xFF) : 0,
+                hasTrial ? (p[22] & 0xFF) : 0);
+    }
+
+    public static final class Policy {
+        public final int[] raw = new int[POLICY_SIZE];
+
+        public static Policy defaults() {
+            Policy pol = new Policy();
+            pol.raw[12] = 255;
+            pol.raw[13] = 255;
+            pol.raw[14] = 255;
+            return pol;
+        }
+
+        public static Policy decode(byte[] p) {
+            if (p == null || p.length < 2 + POLICY_SIZE || (p[0] & 0xFF) != 0xF1 || (p[1] & 0xFF) != 0) return null;
+            Policy pol = new Policy();
+            for (int i = 0; i < POLICY_SIZE; i++) pol.raw[i] = p[2 + i] & 0xFF;
+            return pol;
+        }
+    }
+
+    public static final class DiagSnapshot {
+        public final int supply, light, panel0, panel1, knob;
+        public final int[] steering = new int[6];
+        public final int digIn, digOut, backlight, socTemp, busErrors;
+
+        DiagSnapshot(byte[] p) {
+            supply = p[2] & 0xFF;
+            light = p[3] & 0xFF;
+            panel0 = p[4] & 0xFF;
+            panel1 = p[5] & 0xFF;
+            knob = p[6] & 0xFF;
+            for (int i = 0; i < 6; i++) steering[i] = p[7 + i] & 0xFF;
+            digIn = p[13] & 0xFF;
+            digOut = p[14] & 0xFF;
+            backlight = p[15] & 0xFF;
+            socTemp = p[16] & 0xFF;
+            busErrors = u16(p, 17);
+        }
+
+        public boolean acc() { return (digIn & 1) != 0; }
+        public boolean reverse() { return (digIn & 2) != 0; }
+        public boolean fanOn() { return (digOut & 16) != 0; }
+        public boolean unmuted() { return (digOut & 32) != 0; }
+    }
+
+    public static DiagSnapshot decodeDiag(byte[] p) {
+        if (p == null || p.length < 19 || (p[0] & 0xFF) != 0xF2 || (p[1] & 0xFF) != 1) return null;
+        return new DiagSnapshot(p);
+    }
+
+    public static final class EventEntry {
+        public final int uptimeS, code, arg;
+        EventEntry(int uptimeS, int code, int arg) {
+            this.uptimeS = uptimeS;
+            this.code = code;
+            this.arg = arg;
+        }
+        public String name() {
+            return code >= 0 && code < EVENT_NAMES.length ? EVENT_NAMES[code] : ("EVT_" + code);
+        }
+    }
+
+    public static final class BlackboxLog {
+        public final long faultPc, faultLr;
+        public final int busErrors;
+        public final List<EventEntry> events;
+        BlackboxLog(long faultPc, long faultLr, int busErrors, List<EventEntry> events) {
+            this.faultPc = faultPc;
+            this.faultLr = faultLr;
+            this.busErrors = busErrors;
+            this.events = events;
+        }
+    }
+
+    public static BlackboxLog decodeBlackbox(byte[] p) {
+        if (p == null || p.length < 13 || (p[0] & 0xFF) != 0xF3 || (p[1] & 0xFF) != 1) return null;
+        long pc = u32(p, 2);
+        long lr = u32(p, 6);
+        int busErr = u16(p, 10);
+        int count = p[12] & 0xFF;
+        List<EventEntry> list = new ArrayList<>();
+        for (int i = 0; i < count && 13 + 4 * i + 3 < p.length; i++) {
+            int off = 13 + 4 * i;
+            list.add(new EventEntry(u16(p, off), p[off + 2] & 0xFF, p[off + 3] & 0xFF));
+        }
+        return new BlackboxLog(pc, lr, busErr, list);
+    }
+
+    public static final class FeatureInfo {
+        public final long mask;
+        public final String version;
+        FeatureInfo(long mask, String version) {
+            this.mask = mask;
+            this.version = version;
+        }
+    }
+
+    public static FeatureInfo decodeFeatures(byte[] p) {
+        if (p == null || p.length < 6 || (p[0] & 0xFF) != 0xF4 || (p[1] & 0xFF) != 2) return null;
+        long mask = u32(p, 2);
+        String ver = new String(Arrays.copyOfRange(p, 6, p.length), StandardCharsets.US_ASCII);
+        return new FeatureInfo(mask, ver);
+    }
+
+    private static int u16(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 8) | (b[off + 1] & 0xFF);
+    }
+
+    private static long u32(byte[] b, int off) {
+        return ((b[off] & 0xFFL) << 24)
+                | ((b[off + 1] & 0xFFL) << 16)
+                | ((b[off + 2] & 0xFFL) << 8)
+                | (b[off + 3] & 0xFFL);
+    }
+}

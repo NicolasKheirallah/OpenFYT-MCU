@@ -92,6 +92,8 @@ if(OPENFYT_EMULATE)
     VERBATIM)
   add_custom_target(n32g031-image ALL DEPENDS ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin)
   add_test(NAME n32g031-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/image_test.py ${N32_OUT}/openfyt.bin)
+  add_test(NAME n32g031-startup COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/startup_test.py ${N32_OUT}/openfyt.bin)
+  add_test(NAME n32g031-bus COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/bus_test.py ${N32_OUT}/openfyt.bin)
   add_test(NAME n32g031-control COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/control_test.py
     ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin)
   # Paths to an original HEX image and its update file, if you have them. Neither is distributed here.
