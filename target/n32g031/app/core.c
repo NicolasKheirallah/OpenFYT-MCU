@@ -541,7 +541,10 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         put(c,b,p[1] ? *b|bit : *b&(uint8_t)~bit); send2(c,0x0C,p[0],p[1]!=0); break;
     }
     case 0x0D:
-        if(n>=6) for(unsigned i=0;i<6;++i) c->rtc[i]=p[i];
+        if(n>=6 && p[3]<24 && p[4]<60 && p[5]<60) {
+            for(unsigned i=0;i<6;++i) c->rtc[i]=p[i];
+            c->rtc_set=true;
+        }
         break;
     case 0x32:
         for(;n>=2;n-=2,p+=2) if(p[0]<KEYS && p[1]<=6) { put(c,&s->mode[p[0]],p[1]); send2(c,0x33,p[0],p[1]); }
@@ -623,17 +626,24 @@ void core_bus_flush(Core *c) {
     if(c->bus_length) send(c,0xE9,c->bus_rx,c->bus_length);
     c->bus_length=0;
 }
-static bool bus_frame_complete(const Core *c) {
-    uint8_t n=c->bus_length;
-    if(n>=4 && c->bus_rx[0]==0x2Eu && n==(unsigned)c->bus_rx[2]+4u) return true;
-    if(n>=5 && c->bus_rx[0]==0x5Au && c->bus_rx[1]==0xA5u && n==(unsigned)c->bus_rx[2]+5u) return true;
-    return false;
+static unsigned bus_expected(const Core *c) {
+    if(c->bus_length>=3 && c->bus_rx[0]==0x2Eu) {
+        unsigned want=(unsigned)c->bus_rx[2]+4u;
+        if(want>=4u && want<=sizeof c->bus_rx) return want;
+    }
+    if(c->bus_length>=3 && c->bus_rx[0]==0x5Au && c->bus_rx[1]==0xA5u) {
+        unsigned want=(unsigned)c->bus_rx[2]+5u;
+        if(want>=5u && want<=sizeof c->bus_rx) return want;
+    }
+    return 0;
 }
 void core_bus(Core *c, uint8_t value) {
     if(!c->bus_length) c->bus_at=c->now;
     ++c->bus_rx_bytes;
     c->bus_rx[c->bus_length++]=value;
-    if(bus_frame_complete(c) || c->bus_length>=BUS_BATCH || c->bus_length==sizeof c->bus_rx) core_bus_flush(c);
+    unsigned want=bus_expected(c);
+    if((want && c->bus_length>=want) || (!want && c->bus_length>=BUS_BATCH) || c->bus_length==sizeof c->bus_rx)
+        core_bus_flush(c);
 }
 
 /* -- Power ------------------------------------------------------------ */
@@ -740,6 +750,15 @@ static void power(Core *c) {
         break;
     }
 }
+static bool is_night(const Core *c) {
+    if(c->in.light<128) return true;
+    if(!c->rtc_set) return false;
+    unsigned now=(unsigned)c->rtc[3]*60u+c->rtc[4];
+    unsigned start=(unsigned)c->set.window[0]*60u+c->set.window[1];
+    unsigned end=(unsigned)c->set.window[2]*60u+c->set.window[3];
+    if(start==end) return false;
+    return start<end ? (now>=start && now<end) : (now>=start || now<end);
+}
 static void outputs(Core *c) {
     const Policy *pol=&c->set.policy;
     bool on=c->power==PWR_RUN && c->acc && !c->soft && !c->low && !c->reboot && !c->soft_at;
@@ -779,7 +798,7 @@ static void outputs(Core *c) {
         c->out.gain1=c->set.gain&2 ? PIN_HIGH : PIN_LOW;
     }
     uint8_t target=c->set.backlight;
-    if(pol->night_floor && c->in.light<128 && target<pol->night_floor) target=pol->night_floor;
+    if(pol->night_floor && is_night(c) && target<pol->night_floor) target=pol->night_floor;
     if(pol->fade_ms_10) {
         if(c->bl_shown!=target && age(c,c->bl_at)>=(uint32_t)pol->fade_ms_10*10u) {
             c->bl_at=c->now;
@@ -801,7 +820,7 @@ static void color(Core *c) {
     if(!c->panel_on) { c->out.color[0]=c->out.color[1]=c->out.color[2]=0; return; }
     if(c->power!=PWR_RUN) return;
     if(c->set.policy.rgb[0]!=NONE && c->set.policy.rgb[1]!=NONE && c->set.policy.rgb[2]!=NONE) {
-        uint8_t dim=c->set.policy.rgb_night_pct && c->set.policy.rgb_night_pct<100 && c->in.light<128
+        uint8_t dim=c->set.policy.rgb_night_pct && c->set.policy.rgb_night_pct<100 && is_night(c)
             ? c->set.policy.rgb_night_pct : 100;
         for(unsigned i=0;i<3;++i) c->out.color[i]=(uint8_t)((uint32_t)c->set.policy.rgb[i]*dim/100u);
         return;
@@ -818,6 +837,10 @@ static void color(Core *c) {
     if(!c->color_phase) c->out.color[1]=0;
 }
 static void every_second(Core *c) {
+    if(c->rtc_set && ++c->rtc[5]>=60) {
+        c->rtc[5]=0;
+        if(++c->rtc[4]>=60) { c->rtc[4]=0; if(++c->rtc[3]>=24) c->rtc[3]=0; }
+    }
     uint8_t slot=c->seconds++%3;
     event(c,0,0x17,0);
     if(!c->ready) send(c,0x0A,(uint8_t[]){c->set.mask,0,0},3);
@@ -911,7 +934,7 @@ void core_tick(Core *c, const Inputs *in) {
         steering(c); panel_keys(c); knob(c);
         if(age(c,c->second_at)>=1000) { c->second_at+=1000; every_second(c); }
     } else { c->press=(Press){.key=NONE}; c->panel_down=NONE; }
-    if(c->bus_length && (c->bus_length>=BUS_BATCH || age(c,c->bus_at)>=T_BUS_FLUSH)) core_bus_flush(c);
+    if(c->bus_length && ((!bus_expected(c) && c->bus_length>=BUS_BATCH) || age(c,c->bus_at)>=T_BUS_FLUSH)) core_bus_flush(c);
     if(!c->bus_fe_logged && c->health.bus_fe>=16u) { c->bus_fe_logged=true; log_event(c,EVT_BUS_ERR,c->health.bus_fe); }
     if(c->out.beep && (int32_t)(c->now-c->beep_until)>=0) c->out.beep=false;
     /* Save once edits stop, and before power can be removed. */

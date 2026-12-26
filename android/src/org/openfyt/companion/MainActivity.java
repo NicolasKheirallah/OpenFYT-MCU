@@ -374,15 +374,19 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(payload);
         if (d != null) {
+            String canLine = d.hasCanStats
+                    ? String.format(Locale.US, "\nCAN UART2: %d bps | RX %d B | TX %d B | ORE %d FE %d NE %d OVF %d",
+                            d.baud, d.busRxBytes, d.busTxBytes, d.busOre, d.busFe, d.busNe, d.busOvf)
+                    : "";
             dashDiag.setText(String.format(Locale.US,
                     "Supply ADC: %d | Light ADC: %d | Panel: %d, %d | Knob: %d\n"
                     + "Steering: %d, %d, %d, %d, %d, %d\n"
                     + "ACC: %s | Reverse: %s | Fan: %s | Unmute: %s | Backlight: %d%%\n"
-                    + "SoC Temp: %d C | UART2 Errors: %d",
+                    + "SoC Temp: %d C | UART2 Errors: %d%s",
                     d.supply, d.light, d.panel0, d.panel1, d.knob,
                     d.steering[0], d.steering[1], d.steering[2], d.steering[3], d.steering[4], d.steering[5],
                     d.acc() ? "ON" : "OFF", d.reverse() ? "ON" : "OFF", d.fanOn() ? "ON" : "OFF",
-                    d.unmuted() ? "ON" : "MUTE", d.backlight, d.socTemp, d.busErrors));
+                    d.unmuted() ? "ON" : "MUTE", d.backlight, d.socTemp, d.busErrors, canLine));
             return;
         }
         OpenFytProtocol.Policy pol = OpenFytProtocol.Policy.decode(payload);

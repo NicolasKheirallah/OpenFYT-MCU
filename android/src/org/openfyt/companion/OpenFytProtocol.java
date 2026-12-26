@@ -27,7 +27,7 @@ public final class OpenFytProtocol {
     };
     public static final String[] EVENT_NAMES = {
         "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
-        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER"
+        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR"
     };
 
     private OpenFytProtocol() {}
@@ -168,6 +168,8 @@ public final class OpenFytProtocol {
         public final int supply, light, panel0, panel1, knob;
         public final int[] steering = new int[6];
         public final int digIn, digOut, backlight, socTemp, busErrors;
+        public final boolean hasCanStats;
+        public final int busRxBytes, busTxBytes, busOre, busFe, busNe, busOvf, baud;
 
         DiagSnapshot(byte[] p) {
             supply = p[2] & 0xFF;
@@ -181,6 +183,14 @@ public final class OpenFytProtocol {
             backlight = p[15] & 0xFF;
             socTemp = p[16] & 0xFF;
             busErrors = u16(p, 17);
+            hasCanStats = p.length >= 29;
+            busRxBytes = hasCanStats ? u16(p, 19) : 0;
+            busTxBytes = hasCanStats ? u16(p, 21) : 0;
+            busOre = hasCanStats ? (p[23] & 0xFF) : 0;
+            busFe = hasCanStats ? (p[24] & 0xFF) : 0;
+            busNe = hasCanStats ? (p[25] & 0xFF) : 0;
+            busOvf = hasCanStats ? (p[26] & 0xFF) : 0;
+            baud = hasCanStats ? (u16(p, 27) * 100) : 0;
         }
 
         public boolean acc() { return (digIn & 1) != 0; }

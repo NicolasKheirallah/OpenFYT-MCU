@@ -271,8 +271,14 @@ static void host_outputs(void) {
     SEND(0x01,0,0xDB); run(2); CHECK(!(c.set.bits[1]&0x80) && SAID(0x0C,15,0));
     SEND(0x01,0,0xA3); run(2); CHECK(c.out.acc_out==PIN_LOW);
     run(12); CHECK(c.out.acc_out==PIN_HIGH);
-    SEND(0x0D,26,12,26,19,35,0);
-    CHECK(c.rtc[0]==26 && c.rtc[3]==19 && c.rtc[4]==35);
+    SEND(0x0D,26,12,26,19,35,58);
+    CHECK(c.rtc_set && c.rtc[0]==26 && c.rtc[3]==19 && c.rtc[4]==35);
+    /* RTC ticks forward and activates night_floor inside 19:00..07:00 window even when light >= 128. */
+    SEND(0xF1,1,8,20); SEND(0x0B,3,10);
+    run(2100);
+    CHECK(c.rtc[4]==36 && c.out.backlight==20);
+    SEND(0x0D,26,12,26,12,0,0); run(2);
+    CHECK(c.out.backlight==10);
     SEND(0x01,0xAA,0x60); run(2);
     CHECK(c.out.unmute==PIN_HIGH);
     SEND(0x01,0xAA,0x71); run(2);

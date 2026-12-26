@@ -258,6 +258,7 @@ static void slow_down(void) {
     TIM6(0)=0; TIM6(0x10)=0; wave.active=false; wave.beep=false; GPIO(A,0x18)=1u<<28;
     analog(A,6); analog(B,1); analog(A,7); analog(B,0);
     scan_time=0; scan_phase=0;
+    bus_in=0; bus_out=0; bus_tx_in=0; bus_tx_out=0; bus_idle=false;
     ADC(8)=0; DMA(8)=0; DMA(0x58)=0; UART1(0xC)=0; UART2(0xC)=0;
     RCC(4)&=~7u; if(!ready_bits(&RCC(4),0xC008u,0)) reboot();
     RCC(0)&=~(1u<<24); if(!ready_bits(&RCC(0),1u<<25,0)) reboot();
@@ -323,11 +324,15 @@ static void apply(Outputs *out) {
         Pin spare=asleep ? PIN_RELEASED : PIN_LOW;
         pin(A,11,spare); pin(A,12,spare);
     }
-    /* With the host unpowered, the idle-high transmit line would feed it through its input. */
+    /* With the host unpowered, idle-high transmit lines would feed it or the CAN-box through their inputs. */
     bool dark=asleep && out->supply==PIN_LOW;
     if(quiet!=dark) {
         quiet=dark;
-        if(dark) pin(A,9,PIN_LOW); else GPIO(A,0)=(GPIO(A,0)&~(3u<<18))|(uint32_t)MODE_AF<<18;
+        if(dark) { pin(A,9,PIN_LOW); if(out->spare!=PIN_RELEASED) pin(A,14,PIN_LOW); }
+        else {
+            GPIO(A,0)=(GPIO(A,0)&~(3u<<18))|(uint32_t)MODE_AF<<18;
+            if(out->spare!=PIN_RELEASED) GPIO(A,0)=(GPIO(A,0)&~(3u<<28))|(uint32_t)MODE_AF<<28;
+        }
     }
     if(level!=out->backlight) {
         level=out->backlight;

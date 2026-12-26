@@ -179,6 +179,15 @@ adb install -r android/OpenFYT-Companion.apk
 
 If a Route B update attempt fails, reboot Android before retrying so `com.syu.ms` does not remain stuck in update mode.
 
+## CANbus diagnostics troubleshooting (`0xF2`)
+
+Query `0xF2` through `control.py PORT diag` or the Android companion app Dashboard to inspect live `USART2` CAN-box health:
+
+- **`rx` rises, `tx` stays `0` (or keys repeat 4 times with a 4–5 s pause):** Host ACK bytes (`0xFF`) are not reaching the CAN-box. Check the `USART2_TX` (`PA14`) wire and verify the unit has been running for more than 10 seconds (during the first 10 seconds after boot, `PA14` stays on SWD).
+- **`fe` (framing errors) rises quickly:** Baud-rate mismatch between the MCU (`baud` field in `0xF2`) and the CAN-box. Re-select the vehicle protocol in FYT Factory Settings so Android sends `0x67` with the expected baud rate.
+- **`ne` (noise errors) rises while driving:** Electrical interference or loose ground on the CAN-box serial harness.
+- **`ore` (overrun) or `ovf` (ring overflow) rises:** Burst traffic exceeded interrupt service headroom; report the `rx`/`tx`/`ore`/`ovf` counts together with your CAN-box model.
+
 ## Safe bring-up and recovery
 
 Before flashing any physical unit, follow [docs/single-unit-runbook.md](single-unit-runbook.md) in order:

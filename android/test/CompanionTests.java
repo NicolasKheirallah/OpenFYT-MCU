@@ -64,10 +64,14 @@ public final class CompanionTests {
         byte[] f2Payload = new byte[]{
             (byte) 0xF2, 1, (byte) 200, (byte) 180, (byte) 255, (byte) 255, (byte) 255,
             (byte) 255, (byte) 255, (byte) 255, (byte) 255, (byte) 255, (byte) 255,
-            1, 0x3F, 50, 68, 0, 3
+            1, 0x3F, 50, 68, 0, 3,
+            0x01, 0x20, 0x00, 0x40, 1, 2, 0, 0, 0x01, (byte) 0x80
         };
         OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(f2Payload);
-        assert d != null && d.supply == 200 && d.acc() && !d.reverse() && d.fanOn() && d.unmuted() && d.socTemp == 68 && d.busErrors == 3;
+        assert d != null && d.supply == 200 && d.acc() && !d.reverse() && d.fanOn() && d.unmuted()
+                && d.socTemp == 68 && d.busErrors == 3 && d.hasCanStats
+                && d.busRxBytes == 0x0120 && d.busTxBytes == 0x0040
+                && d.busOre == 1 && d.busFe == 2 && d.baud == 38400;
 
         byte[] f3Payload = new byte[]{
             (byte) 0xF3, 1, 0x08, 0x00, 0x23, 0x41, 0x08, 0x00, 0x2A, 0x01, 0, 2, 1, 0, 10, 4, 55
