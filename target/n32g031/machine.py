@@ -63,15 +63,15 @@ def frames(data):
 
 
 class Machine:
-    def __init__(self, image, instructions_per_ms=6000, slices=2, tim6_per_slice=1, lsi=30000, uart_rate=None):
+    def __init__(self, image, instructions_per_ms=6000, slices=2, tim6_per_slice=1, lsi=30000, uart_rate=None, uart2_rate=None):
         if len(image) > FLASH_SIZE:
             raise ValueError('image exceeds flash')
         self.flash = ctypes.create_string_buffer(
             bytes(image).ljust(FLASH_SIZE, b'\xff'), FLASH_SIZE)
         self.budget, self.slices = instructions_per_ms // slices, slices
         self.tim6_per_slice, self.lsi = tim6_per_slice, lsi
-        # Host UART bytes per millisecond, or None for a transmitter that is always ready.
-        self.uart_rate = uart_rate
+        # Host / adapter UART bytes per millisecond, or None for transmitters that are always ready.
+        self.uart_rate, self.uart2_rate = uart_rate, uart2_rate
         self.inputs = {name: 0xFFFF for name in 'ABCF'}
         self.analog = [4095] * 16
         self.now = 0.0
@@ -93,10 +93,13 @@ class Machine:
         self.failure = self.reset_request = None
         self.reset_flags = 8 | {'power': 0x10, 'software': 0x20, 'watchdog': 0x40}[cause]
         self.regs, self.enabled, self.pending = {}, 0, 0
+        self.systick_pending = False
         self.ports = {name: {'mode': 0xFFFFFFFF, 'out': 0} for name in 'ABCF'}
         self.rx, self.rx2 = bytearray(), bytearray()
+        self.dma_sts = 0
+        self.usart2_err, self.usart2_idle, self.usart2_sts_read = 0, False, False
         self.watchdog = None
-        self.tx_credit = 0.0
+        self.tx_credit, self.tx2_credit = 0.0, 2.0
         self.unlocked, self.key = False, 0
         self.flash_status = 0
         self.tick_due = self.tim1_ref = self.now
@@ -218,7 +221,9 @@ class Machine:
             if reg == 0 and self.uart_rate and self.tx_credit < 1:
                 value &= ~0xC0
         elif block == USART2:
-            value = self._usart_read(reg, value, self.rx2)
+            value = self._usart2_read(reg, value)
+        elif word == DMA:
+            value = self.dma_sts
         elif word == ADC:
             value = 0x22
         elif word == ADC + 0x54:
@@ -243,6 +248,20 @@ class Machine:
             return 0xC0 | (0x20 if queue else 0)
         if reg == 4:
             return queue.pop(0) if queue else 0
+        return value
+
+    def _usart2_read(self, reg, value):
+        if reg == 0:
+            self.usart2_sts_read = True
+            txde = 0x80 if (not self.uart2_rate or self.tx2_credit >= 1.0) else 0
+            txc = 0x40 if (not self.uart2_rate or self.tx2_credit >= 2.0) else 0
+            return txde | txc | (0x20 if self.rx2 else 0) | (0x10 if self.usart2_idle else 0) | (self.usart2_err & 0x0E)
+        if reg == 4:
+            if self.usart2_sts_read:
+                self.usart2_idle = False
+                self.usart2_err = 0
+                self.usart2_sts_read = False
+            return self.rx2.pop(0) if self.rx2 else 0
         return value
 
     def _tim1_count(self):
@@ -301,8 +320,20 @@ class Machine:
             self.sent.append(raw & 0xFF)
             self.log.append((self.now, 'tx', raw & 0xFF))
         elif word == USART2 + 4:
-            self.sent2.append(raw & 0xFF)
-            self.log.append((self.now, 'tx2', raw & 0xFF))
+            if self.uart2_rate:
+                if self.tx2_credit < 1.0:
+                    self._fail('USART2 written while TXDE=0')
+                self.tx2_credit = max(0.0, self.tx2_credit - 1.0)
+            ctrl1 = regs.get(USART2 + 0xC, 0)
+            pa14_af1 = (self.ports['A']['mode'] >> 28 & 3) == 2 and (regs.get(0x40010824, 0) >> 24 & 0xF) == 1
+            if (ctrl1 & 0x2008) == 0x2008 and pa14_af1:
+                self.sent2.append(raw & 0xFF)
+                self.log.append((self.now, 'tx2', raw & 0xFF))
+        elif word == USART2 + 8:
+            if not (regs.get(USART2 + 0xC, 0) & 0x2000):
+                regs[word] = value       # Real silicon ignores USART_BRCF writes while UEN=1.
+        elif word == DMA + 4:
+            self.dma_sts &= ~raw
         elif block == TIM1 and reg in (0x10, 0x24):
             if reg == 0x10:
                 regs[word] = regs.get(word, 0) & raw
@@ -325,8 +356,12 @@ class Machine:
         else:
             if word in (DMA + 0xC, DMA + 0x10, DMA + 0x14, DMA + 0x18) and regs.get(DMA + 8, 0) & 1:
                 return                       # Real silicon ignores DMA CH1 config writes while CHEN=1.
+            if word in (DMA + 0x48, DMA + 0x4C, DMA + 0x50, DMA + 0x54) and regs.get(DMA + 0x44, 0) & 1:
+                return                       # Real silicon ignores DMA CH4 config writes while CHEN=1.
             if word in (DMA + 0x5C, DMA + 0x60, DMA + 0x64, DMA + 0x68) and regs.get(DMA + 0x58, 0) & 1:
                 return                       # Real silicon ignores DMA CH5 config writes while CHEN=1.
+            if word == DMA + 0x48:
+                regs['dma4'] = value         # Reload value for circular mode.
             if word == DMA + 0x5C:
                 regs['dma5'] = value         # Reload value for circular mode.
             if word == TIM1 and value & 1 and not regs.get(word, 0) & 1:
@@ -365,8 +400,29 @@ class Machine:
     def send(self, *payload):
         self.host(frame(bytes(payload)))
 
-    def bus(self, data):
-        self.rx2 += data
+    def bus(self, data, err=0, idle=False):
+        """Deliver bytes to USART2 (DMA CH4 if enabled, else RX FIFO) and optionally assert error/IDLE."""
+        for value in data:
+            channel = DMA + 0x44
+            if (self.regs.get(channel, 0) & 1 and self.regs.get(channel + 0x10, 0) == 4
+                    and self.regs.get(USART2 + 0x14, 0) & 0x40):
+                total = self.regs.get('dma4', 0)
+                left = self.regs.get(channel + 4, 0)
+                if left:
+                    self.uc.mem_write(self.regs[channel + 12] + total - left, bytes([value]))
+                    left -= 1
+                    if not left and self.regs[channel] & 0x20:
+                        left = total
+                        self.dma_sts |= 0x2000
+                    self.regs[channel + 4] = left
+            else:
+                self.rx2.append(value)
+        if err:
+            self.usart2_err |= err & 0x0E
+            self.usart2_sts_read = False
+        if idle:
+            self.usart2_idle = True
+            self.usart2_sts_read = False
 
     # -- execution --------------------------------------------------------
     def _run(self, pc, until, count):
@@ -436,6 +492,9 @@ class Machine:
         """Return exception numbers due in this slice."""
         due, regs = [], self.regs
         control = regs.get(SYSTICK, 0)
+        if self.systick_pending:
+            self.systick_pending = False
+            due.append(15)
         if control & 1:
             clock = 48000 if regs.get(RCC + 4, 0) & 3 == 2 else 8000
             period = (regs.get(SYSTICK + 4, 0) + 1) / clock
@@ -467,7 +526,12 @@ class Machine:
             self.tim6_due = self.now
         if regs.get(EXTI + 0x14, 0) & regs.get(EXTI, 0) & 0xFFF0:
             irqs |= 1 << 8
-        if self.rx2 and regs.get(USART2 + 0xC, 0) & 0x20:
+        ctrl1 = regs.get(USART2 + 0xC, 0)
+        ctrl3 = regs.get(USART2 + 0x14, 0)
+        if ((self.rx2 and (ctrl1 & 0x20))
+                or (self.usart2_idle and (ctrl1 & 0x10))
+                or (self.usart2_err and ((ctrl1 & 0x20) or ((ctrl3 & 0x41) == 0x41)))
+                or ((ctrl1 & 0x80) and (not self.uart2_rate or self.tx2_credit >= 1.0))):
             irqs |= 1 << 17
         irqs &= self.enabled
         due += [16 + index for index in range(32) if irqs >> index & 1]
@@ -509,8 +573,12 @@ class Machine:
                 return
         if self.uart_rate:
             self.tx_credit = min(self.tx_credit + self.uart_rate * step, 2.0 + self.uart_rate * step)
+        if self.uart2_rate:
+            self.tx2_credit = min(self.tx2_credit + self.uart2_rate * step, 2.0)
         self._dma_adc()
         due = self._sources(step)
+        if due and (self.uc.reg_read(UC_ARM_REG_PRIMASK) & 1) and self.uc.mem_read(self.pc & ~1, 2) == b'\x62\xb6':
+            self.pc = self._run(self.pc, RETURN + 8, 1)
         if not self.uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
             for number in due:
                 if number == 36:
@@ -521,7 +589,9 @@ class Machine:
                     break
         elif due:
             for number in due:
-                if number >= 16:
+                if number == 15:
+                    self.systick_pending = True
+                elif number >= 16:
                     self.pending |= 1 << number - 16
         if not self.reset_request:
             self.pc = self._run(self.pc, RETURN + 8, self.budget)

@@ -71,7 +71,20 @@ public final class CompanionTests {
         assert d != null && d.supply == 200 && d.acc() && !d.reverse() && d.fanOn() && d.unmuted()
                 && d.socTemp == 68 && d.busErrors == 3 && d.hasCanStats
                 && d.busRxBytes == 0x0120 && d.busTxBytes == 0x0040
-                && d.busOre == 1 && d.busFe == 2 && d.baud == 38400;
+                && d.busOre == 1 && d.busFe == 2 && d.baud == 38400 && !d.hasCanTotals;
+        byte[] f2Long = Arrays.copyOf(f2Payload, 58);
+        f2Long[14] = (byte) 0xFF;
+        f2Long[30] = 1; f2Long[31] = 1; f2Long[32] = 44; f2Long[38] = 1; f2Long[42] = 2; f2Long[48] = 9;
+        f2Long[50] = 3; f2Long[52] = 4; f2Long[54] = 5; f2Long[55] = 1; f2Long[56] = 2; f2Long[57] = 0x05;
+        OpenFytProtocol.DiagSnapshot dl = OpenFytProtocol.decodeDiag(f2Long);
+        assert dl.hasCanTotals && dl.busOre == 1 && dl.busFe == 300 && dl.canRx == 65536 && dl.canQueued == 131072
+                && dl.canSent == 9 && dl.canRxDropped == 3 && dl.canTxDropped == 4 && dl.canDamaged == 5 && dl.canTxPin
+                && dl.ampOn() && dl.antOn() && dl.hasAudioDiag && dl.gain == 2 && dl.muteReason == 0x05;
+        assert OpenFytProtocol.EVENT_NAMES[12].equals("CRANK_MUTE");
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAmp(true)).payloads.get(0)[2] == 0x57;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdMuteToggle()).payloads.get(0)[2] == 5;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdUnmute()).payloads.get(0)[2] == 6;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdGain(3)).payloads.get(0)[2] == 3;
 
         byte[] f3Payload = new byte[]{
             (byte) 0xF3, 1, 0x08, 0x00, 0x23, 0x41, 0x08, 0x00, 0x2A, 0x01, 0, 2, 1, 0, 10, 4, 55

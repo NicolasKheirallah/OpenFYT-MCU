@@ -18,13 +18,13 @@ OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB fl
 
 ## Building firmware images
 
-Standard build (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_V:0.1_OpenFYT`):
+Standard build (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_V:0.4_OpenFYT`):
 
 ```sh
 python3 target/n32g031/build.py out
 ```
 
-360-camera variant (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.1_OpenFYT`):
+360-camera variant (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT`):
 
 ```sh
 python3 target/n32g031/build.py out-e60 --e60
@@ -46,7 +46,7 @@ python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --mat
 Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
 
 ```sh
-python3 target/n32g031/build.py out-custom --version "2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.1_OpenFYT"
+python3 target/n32g031/build.py out-custom --version "2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT"
 ```
 
 Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and enforces a hard 48 KiB (`0xC000`) application size limit.
@@ -181,12 +181,18 @@ If a Route B update attempt fails, reboot Android before retrying so `com.syu.ms
 
 ## CANbus diagnostics troubleshooting (`0xF2`)
 
-Query `0xF2` through `control.py PORT diag` or the Android companion app Dashboard to inspect live `USART2` CAN-box health:
+Query `0xF2` through `control.py PORT diag` or the Android companion app Dashboard to inspect live `USART2` CAN-box health. `control.py PORT can-clear` zeroes the counters before a test drive.
 
-- **`rx` rises, `tx` stays `0` (or keys repeat 4 times with a 4–5 s pause):** Host ACK bytes (`0xFF`) are not reaching the CAN-box. Check the `USART2_TX` (`PA14`) wire and verify the unit has been running for more than 10 seconds (during the first 10 seconds after boot, `PA14` stays on SWD).
+`tx` and `queued` count what Android asked the MCU to send. `sent` counts what the MCU handed to its transmitter. Neither proves that the CAN-box received it.
+
+- **`rx` rises, `queued` stays `0`:** Android is not answering, so the wiring is not the first suspect. Check that the right CAN-box protocol is selected in FYT Factory Settings.
+- **`queued` and `sent` rise, but keys still repeat (4 times with a 4-5 s pause):** The acknowledgements (`0xFF`) may not reach the CAN-box. Check that `tx_pin` is `on`, then the `PA14` wire. An image that trial mode has not confirmed yet leaves `PA14` to the debug probe for the first 10 seconds after a start, as the original does.
+- **`rx_dropped` rises:** The CAN-box sends more than the 115200 baud link to Android can carry.
+- **`tx_dropped` rises:** Android sends faster than the CAN-box baud rate allows.
+- **`damaged` rises:** The checksum filter (`config 16 8`, off by default) is dropping frames that arrived damaged. If nothing from the car works with it on, the CAN-box uses another format: turn it off.
 - **`fe` (framing errors) rises quickly:** Baud-rate mismatch between the MCU (`baud` field in `0xF2`) and the CAN-box. Re-select the vehicle protocol in FYT Factory Settings so Android sends `0x67` with the expected baud rate.
 - **`ne` (noise errors) rises while driving:** Electrical interference or loose ground on the CAN-box serial harness.
-- **`ore` (overrun) or `ovf` (ring overflow) rises:** Burst traffic exceeded interrupt service headroom; report the `rx`/`tx`/`ore`/`ovf` counts together with your CAN-box model.
+- **`ore` (overrun) or `ovf` (receive buffer overflow) rises:** Burst traffic exceeded interrupt service headroom; report the `rx`/`tx`/`ore`/`ovf` counts together with your CAN-box model.
 
 ## Safe bring-up and recovery
 

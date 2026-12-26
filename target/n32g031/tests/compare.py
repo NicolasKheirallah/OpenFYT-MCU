@@ -61,11 +61,17 @@ SUSPEND = [level('B', 12, 1), wait(31200), send(1, 0xAA, 0x5F), wait(100), send(
            send(1, 0xAA, 0x62)]
 SCENARIOS.update({
     'mute then unmute': [send(1, 0, 5), wait(500), send(1, 0, 6), wait(1500)],
+    'mute toggle': [send(1, 0, 5), wait(500), send(1, 0, 5), wait(1500)],
+    'temp mute': [send(1, 0xAA, 0x71), wait(3200)],
+    'amp on off': [send(1, 0, 0x57), wait(200), send(1, 0, 0x56), wait(200)],
+    'audio sources': [send(1, 0, 0x1B), wait(100), send(1, 0, 0x12), wait(100), send(1, 0, 0x1E), wait(100), send(1, 0, 0xDE), wait(100)],
     'soft off': [send(1, 0, 1), wait(2500)],
     'host power cycle': [send(1, 0xAA, 0x70), wait(14000)],
     'reverse': [wait(3000), level('B', 2, 0), wait(3000), level('B', 2, 1), wait(3000)],
     'adapter send': [wait(3000), send(0xE9, 0x2E, 1, 2, 3), wait(200)],
     'adapter receive': [wait(3000), send(0xE9, 1), wait(100), lambda m: m.bus(b'\x2e\x81\x01\x00\x7d'), wait(200)],
+    'adapter long send': [wait(3000), send(0xE9, *(i & 0xFF for i in range(270))), wait(300)],
+    'protocol repeated': [send(0x61, 1, 2), wait(100), send(1, 0x7A, 5), wait(100), send(0x61, 1, 2), wait(700)],
     'steering learn': LEARN,
     'steering press': LEARN + [analog(6, 0x40), wait(300), analog(6, 0xFF), wait(300)],
     'steering repeat': LEARN + [send(0x32, 4, 1), wait(50), analog(6, 0x40), wait(1000), analog(6, 0xFF), wait(300)],

@@ -48,7 +48,7 @@ static void sample_table(uint8_t *t) {
     /* Steering: six channels of 18 keys from offset 7. */
     for(unsigned ch=0;ch<6;++ch) t[7+18*ch+4]=(uint8_t)(0x40+ch);
     t[7+18*2+0]=0x80; t[7+18*5+17]=0x20;
-    memset(t+115,0,36); t[151]=0x12; t[152]=0x34; t[153]=0;
+    memset(t+115,0,36); t[151]=0x12; t[152]=0x34; t[153]=5;
     t[154]=7; t[155]=0x21; t[156]=0x22; t[157]=0x23;
     t[158]=77; t[159]=2;
     t[160]=0x38; t[161]=9;                       /* Panel: level and key id, row 0. */
@@ -64,7 +64,7 @@ static void sample_settings(Settings *s) {
     s->mask=0x55; s->bits[0]=0x08; s->bits[1]=0x01;
     for(unsigned ch=0;ch<6;++ch) s->steering[4][ch]=(uint8_t)(0x40+ch);
     s->steering[0][2]=0x80; s->steering[17][5]=0x20;
-    s->protocol[0]=0x12; s->protocol[1]=0x34;
+    s->protocol[0]=0x12; s->protocol[1]=0x34; s->can_opt=5;
     s->tuple[0]=7; s->tuple[1]=0x21; s->tuple[2]=0x22; s->tuple[3]=0x23;
     s->backlight=77; s->gain=2;
     s->panel[0][0][0]=0x38; s->panel[0][0][1]=9;

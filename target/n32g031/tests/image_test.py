@@ -104,6 +104,7 @@ def busy_link():
         m.run(5)
     m.run(300)
     assert m.take().count(b'\x0b\x04\x2a') == 160, 'requests lost'
+    m.run(2000)                                  # PA14 belongs to the debug probe for the first 10 s.
     m.send(0xE9, *range(100))
     m.run(300)
     assert bytes(m.sent2) == bytes(range(100))

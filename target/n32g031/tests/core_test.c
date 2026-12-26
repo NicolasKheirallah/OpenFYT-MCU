@@ -66,7 +66,9 @@ static void hostile_input(void) {
         if(i%3) send(p,n); else bytes(p,n);
         for(unsigned k=0;k<CHANNELS;++k) quiet.steering[k]=p[k%n];
         quiet.panel[i&1]=p[0]; quiet.knob=p[n-1]; quiet.acc=seed>>20&1; quiet.reverse=seed>>21&1;
-        run(3); core_bus(&c,p[0]); drain(); while(core_bus_tx(&c)>=0) {}
+        run(3); c.set.policy.flags=i&64 ? POLICY_BUS_CHECK : 0;
+        for(unsigned k=0;k<n;++k) core_bus(&c,p[k]);
+        CHECK(c.bus_frame<=c.bus_length && c.bus_length<sizeof c.bus_rx); drain(); while(core_bus_tx(&c)>=0) {}
         if(!settings_valid(&c.set)) { CHECK(false); break; }
         CHECK(c.press.key==0xFF || c.press.key<KEYS);
     }
@@ -212,7 +214,8 @@ static void extensions(void) {
     SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
     CHECK(c.heard==0);
     drain();
-    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,1,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80));
+    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,1,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
+        0,0,0,0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, 0,0, 0,0, 0, 0,0));
     CHECK(out_length>40);
     /* mute_lead_ds extends reboot mute lead time past T_SHUTDOWN (1.0 s -> 1.5 s). */
     SEND(0xF1,1,6,15);
@@ -285,7 +288,55 @@ static void host_outputs(void) {
     CHECK(c.out.unmute==PIN_LOW);
     run(2950);
     CHECK(c.out.unmute==PIN_HIGH);
-    /* CANbus RX flushes immediately on complete 0x2E / 0x5A 0xA5 frames, within 6 ms on unknown, and on IDLE. */
+    /* 01 00 05 toggles mute (stock behavior): 1st mutes, 01 AA 60 keepalive does not override user mute, 2nd unmutes. */
+    drain(); SEND(0x01,0,0x05); run(2);
+    CHECK(c.out.unmute==PIN_LOW && SAID(0x01,0,0,2));
+    SEND(0x01,0xAA,0x60); run(20);
+    CHECK(c.out.unmute==PIN_LOW);
+    drain(); SEND(0x01,0,0x05); run(2);
+    CHECK(SAID(0x01,0,0,3));
+    run(950);
+    CHECK(c.out.unmute==PIN_HIGH);
+    /* Pop-free AMP_CON (PB13) sequencing + POLICY_AMP_ALWAYS_ON + POLICY_REV_MUTE + temp_mute_ds + beep_ms_10. */
+    SEND(0x01,0,0x56); run(2); CHECK(c.out.amp==PIN_LOW);
+    SEND(0xF1,1,17,4); SEND(0xF1,1,18,3); SEND(0xF1,1,19,5); SEND(0xF1,1,20,2);
+    SEND(0xF1,1,16,POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE);
+    /* amp_on_ds=4 (400 ms): turning AMP ON holds PB6 muted for 400 ms then unmutes. */
+    SEND(0x01,0,0x57); run(200);
+    CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_LOW);
+    run(250);
+    CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+    /* amp_off_ds=3 (300 ms): turning AMP OFF mutes PB6 immediately, keeps PB13 HIGH for 300 ms, then drops PB13. */
+    SEND(0x01,0,0x56); run(150);
+    CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
+    run(200);
+    CHECK(c.out.amp==PIN_LOW && c.out.unmute==PIN_HIGH);
+    /* POLICY_REV_MUTE: reverse mutes PB6 immediately, unmutes when reverse clears. */
+    quiet.reverse=true; run(20); CHECK(c.out.unmute==PIN_LOW);
+    quiet.reverse=false; run(20); CHECK(c.out.unmute==PIN_HIGH);
+    /* temp_mute_ds=5 (500 ms): 01 AA 71 mutes for 500 ms instead of stock 2900 ms. */
+    SEND(0x01,0xAA,0x71); run(200); CHECK(c.out.unmute==PIN_LOW);
+    run(350); CHECK(c.out.unmute==PIN_HIGH);
+    /* beep_ms_10=2 (20 ms) and muted suppresses beep. */
+    SEND(0x01,0,0x52); run(10); CHECK(c.out.beep);
+    run(15); CHECK(!c.out.beep);
+    SEND(0xF4,1); run(2);
+    /* Audio source replies: 01 00 1B (ARM 0x0E), 01 00 DE (0x06), 01 00 12 (Radio + A1 02 5A), 01 00 1E (BT + 00 11). */
+    drain(); SEND(0x01,0,0x1B); run(2); CHECK(SAID(0x01,0,4,0x0E));
+    drain(); SEND(0x01,0,0xDE); run(2); CHECK(SAID(0x01,0,4,6));
+    drain(); SEND(0x01,0,0x12); run(2); CHECK(SAID(0x01,0,4,1) && SAID(0x01,0xA1,2,0x5A));
+    drain(); SEND(0x01,0,0x1E); run(2); CHECK(SAID(0x01,0,4,7) && SAID(0x01,0,0,0x11));
+    /* announce() reports live amp_on state (01 00 56 01) instead of hardcoded 0. */
+    SEND(0x01,0,0x57); run(2); CHECK(c.out.amp==PIN_HIGH);
+    drain(); SEND(0x01,0,0); run(2); CHECK(SAID(0x01,0,0x56,1));
+    /* PA13 (spare) responds to 01 00 35, 01 00 A2, op 0x30, and timed op 0x76. */
+    c.out.spare=PIN_HIGH;
+    SEND(0x01,0,0x35); run(2); CHECK(c.out.spare==PIN_LOW);
+    SEND(0x01,0,0xA2); run(2); CHECK(c.out.spare==PIN_HIGH);
+    SEND(0x30,0); run(2); CHECK(c.out.spare==PIN_LOW);
+    SEND(0x76,1); run(2); CHECK(c.out.spare==PIN_HIGH);
+    run(20); CHECK(c.out.spare==PIN_LOW);
+    /* CANbus RX flushes immediately on complete 0x2E / 0x5A 0xA5 frames, and 6 ms after the first byte of anything else. */
     drain();
     core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x02);
     core_bus(&c,0x01); core_bus(&c,0x00); core_bus(&c,0xDC);
@@ -295,16 +346,16 @@ static void host_outputs(void) {
     drain();
     CHECK(SAID(0xE9,0x5A,0xA5,0x01,0x11,0x22,0x33));
     core_bus(&c,0xAA); core_bus(&c,0xBB);
-    core_bus_flush(&c); drain();
+    run(6);
     CHECK(SAID(0xE9,0xAA,0xBB) && c.bus_rx_bytes==14);
     /* Single-byte 0xFF ACK flushes immediately so a following 0x2E frame stays aligned. */
     core_bus(&c,0xFF); core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x01); core_bus(&c,0x05); core_bus(&c,0xD9);
     drain();
     CHECK(SAID(0xE9,0xFF) && SAID(0xE9,0x2E,0x20,0x01,0x05,0xD9));
     /* core_bus_reset discards partial bytes without emitting 0xE9. */
-    core_bus(&c,0x2E); core_bus(&c,0x20); core_bus_reset(&c); core_bus_flush(&c); drain();
-    CHECK(out_length==0);
-    /* Core.bus_tx uint16_t wraparound across 65535 -> 0 with >200 bytes queued (BUS_SIZE=256). */
+    core_bus(&c,0x2E); core_bus(&c,0x20); core_bus_reset(&c); run(8);
+    CHECK(!SAID(0xE9,0x2E,0x20) && !c.bus_length);
+    /* Core.bus_tx uint16_t wraparound across 65535 -> 0 with >200 bytes queued. */
     c.bus_head=65450; c.bus_tail=65300;
     for(uint16_t i=65300;i<65450;++i) c.bus_tx[i&(BUS_SIZE-1)]=(uint8_t)(i&0xFF);
     uint8_t wrap_in[100];
@@ -332,8 +383,136 @@ static void host_outputs(void) {
     CHECK(c.set.can_opt==0 && SAID(0x01,0,0x7A,0));
     quiet=saved_quiet;
 }
+
+/* -- Vehicle adapter -------------------------------------------------- */
+static uint8_t got[70000]; static unsigned got_length, blocks, others;
+/* Takes up to n bytes, or all, from the host link and collects the E9 contents. */
+static uint8_t part[TX_SIZE]; static unsigned part_length;
+static void host_takes(unsigned n) {
+    int v;
+    while(n-- && (v=core_host_tx(&c))>=0) {
+        part[part_length++]=(uint8_t)v;
+        if(part_length<4) continue;
+        unsigned size=((unsigned)part[2]<<8|part[3])+5;
+        if(part_length<size) continue;
+        if(part[4]==0xE9) { ++blocks; memcpy(got+got_length,part+5,size-6); got_length+=size-6; } else ++others;
+        part_length=0;
+    }
+}
+static void fresh(void) { start(); got_length=blocks=others=part_length=0; c.dropped=0; }
+static void ms(unsigned n) { while(n--) { core_tick(&c,&quiet); host_takes(UINT32_MAX); } }
+static void feed(const uint8_t *p, unsigned n) { while(n--) core_bus(&c,*p++); }
+static unsigned frame_2e(uint8_t *f, uint8_t type, unsigned n, uint8_t seed) {
+    uint8_t sum=(uint8_t)(type+n);
+    f[0]=0x2E; f[1]=type; f[2]=(uint8_t)n;
+    for(unsigned i=0;i<n;++i) { f[3+i]=(uint8_t)(seed+i); sum=(uint8_t)(sum+f[3+i]); }
+    f[3+n]=(uint8_t)~sum;
+    return n+4;
+}
+static void adapter_framing(void) {
+    static const struct { uint8_t n, f[8]; } known[]={
+        {6,{0x2E,0x20,2,1,1,0xDB}}, {8,{0xAA,0x55,3,0x12,1,2,3,0x1A}}, {8,{0x5A,0xA5,3,0x12,1,2,3,0x1A}},
+        {6,{0xFD,5,1,0x31,0,0x37}}, {6,{0xFC,5,1,0x31,0,0x37}}, {1,{0xFF}} };
+    for(unsigned k=0;k<sizeof known/sizeof *known;++k) {
+        /* Complete frames leave at once, and a gap after every byte does not split them. */
+        for(unsigned gap=0;gap<=4;gap+=2) {
+            fresh();
+            for(unsigned i=0;i<known[k].n;++i) { CHECK(!blocks); core_bus(&c,known[k].f[i]); if(i+1u<known[k].n) ms(gap); }
+            host_takes(UINT32_MAX);
+            CHECK(blocks==1 && got_length==known[k].n && !memcmp(got,known[k].f,got_length));
+        }
+    }
+    /* Other data waits 6 ms from its first byte, or for 21 bytes. An unfinished frame waits 6 ms from its last. */
+    fresh(); core_bus(&c,1); ms(5); CHECK(!blocks); ms(1); CHECK(blocks==1 && got_length==1);
+    fresh(); for(unsigned i=0;i<42;++i) core_bus(&c,(uint8_t)(1+i%9));
+    host_takes(UINT32_MAX); CHECK(blocks==2 && got_length==42);
+    fresh(); feed(known[0].f,4); ms(5); CHECK(!blocks); ms(1); CHECK(blocks==1 && got_length==4);
+    /* A long frame, and one that is too long to be recognised. */
+    uint8_t f[200]; unsigned n=frame_2e(f,1,96,7);
+    fresh(); feed(f,n); host_takes(UINT32_MAX); CHECK(blocks==1 && got_length==100 && !memcmp(got,f,n));
+    n=frame_2e(f,1,97,7); fresh(); feed(f,n); ms(8); CHECK(got_length==101 && !memcmp(got,f,n));
+}
+/* A full adapter line for five seconds against a host link of 115200 baud. */
+static void adapter_load(void) {
+    static uint8_t sent[250000];
+    static const struct { unsigned baud, worst; } line[]={{9600,0},{19200,0},{38400,0},{57600,0},{115200,100},{230400,1000}};
+    for(unsigned k=0;k<sizeof line/sizeof *line;++k) {
+        fresh();
+        uint8_t f[6]; unsigned at=6, seed=0, in=0, whole=0; double room=0, due=0, most=0;
+        for(unsigned t=0;t<5000;++t) {
+            for(due+=line[k].baud/10000.0;due>=1;--due) {
+                if(at==6) { (void)frame_2e(f,0x20,2,(uint8_t)seed++); at=0; }
+                sent[in++]=f[at]; core_bus(&c,f[at++]);
+            }
+            core_tick(&c,&quiet);
+            /* A key message always finds room, however far behind the link is. */
+            if(t%100==50) { uint32_t before=c.dropped; SEND(1,0,0x1C); CHECK(c.dropped==before); }
+            unsigned held=(uint16_t)(c.tx_head-c.tx_tail); if(held>most) most=held;
+            for(room+=11.52;room>=1;--room) host_takes(1);
+        }
+        while(at<6) { sent[in++]=f[at]; core_bus(&c,f[at++]); }
+        host_takes(UINT32_MAX); ms(10);
+        CHECK(others>=50 && most<900);
+        if(!line[k].worst) CHECK(!c.bus_rx_dropped && got_length==in && !memcmp(got,sent,in));
+        else {
+            /* What is lost is lost in whole frames. */
+            CHECK(c.bus_rx_dropped && c.bus_rx_dropped<=line[k].worst && got_length%6==0);
+            for(unsigned i=0;i+6<=got_length;i+=6) whole+=got[i]==0x2E && got[i+1]==0x20;
+            CHECK(whole==got_length/6);
+            if(line[k].baud==115200) CHECK(got_length>in*85/100);
+        }
+    }
+}
+static void adapter_filter(void) {
+    uint8_t good[6], bad[6], other[]={0xAA,0x55,3,0x12,1,2,3,0x1B}, fine[]={0xAA,0x55,3,0x12,1,2,3,0x1A};
+    (void)frame_2e(good,0x20,2,0);
+    for(unsigned on=0;on<2;++on) for(unsigned at=0;at<6;++at) for(unsigned v=0;v<256;++v) {
+        /* Nothing is dropped by default. With the filter, only what is intact arrives. */
+        fresh(); if(on) SEND(0xF1,1,16,POLICY_BUS_CHECK);
+        host_takes(UINT32_MAX); got_length=blocks=0;
+        memcpy(bad,good,6); if(bad[at]==v) continue;
+        bad[at]=(uint8_t)v; feed(bad,6);
+        unsigned after=0;
+        do { feed(good,6); ++after; ms(2); } while(after<12);
+        ms(8);
+        if(!on) { CHECK(got_length==78 && !memcmp(got,bad,6)); continue; }
+        /* The start byte itself may be hit. Then the rest is another format and passes. */
+        if(at) {
+            if(got_length%6 || got_length<60 || !c.bus_bad) { printf("at %u v %02X got %u bad %u\n",at,v,got_length,c.bus_bad); ++failures; }
+            for(unsigned i=0;i+6<=got_length;i+=6) CHECK(!memcmp(got+i,good,6));
+        }
+    }
+    fresh(); SEND(0xF1,1,16,POLICY_BUS_CHECK); host_takes(UINT32_MAX); got_length=0;
+    feed(other,8); feed(fine,8); ms(8); CHECK(got_length==8 && !memcmp(got,fine,8) && c.bus_bad==1);
+    /* Cut short: dropped, and the next frame is not held back. */
+    feed(good,4); ms(8); feed(good,6); host_takes(UINT32_MAX); CHECK(got_length==14 && !memcmp(got+8,good,6));
+    c.set.policy.flags=0;
+}
+static void adapter_commands(void) {
+    /* The longest message from the host, and one more only if there is room for it. */
+    fresh(); uint8_t big[FRAME_MAX]; big[0]=0xE9; for(unsigned i=1;i<sizeof big;++i) big[i]=(uint8_t)i;
+    send(big,sizeof big); send(big,sizeof big); CHECK(c.bus_tx_dropped==1);
+    for(unsigned i=1;i<sizeof big;++i) CHECK(core_bus_tx(&c)==(uint8_t)i);
+    CHECK(core_bus_tx(&c)==-1);
+    /* Repeating the protocol changes nothing and gets no answer. */
+    SEND(0x61,1,0xBB); SEND(1,0x7A,5); c.dirty=false; drain();
+    SEND(0x61,1,0xBB); drain(); CHECK(c.set.can_opt==5 && !c.dirty && !out_length);
+    SEND(0x61,2,0xBB); drain(); CHECK(!c.set.can_opt && c.dirty && SAID(0x61,2,0xBB) && SAID(1,0,0x7A,0));
+    /* Data after a change of speed waits, also while more keeps coming. */
+    SEND(0xE9,1,2); SEND(0x67,0,0x4B,0); SEND(0xE9,3); run(5); SEND(0xE9,4);
+    CHECK(!core_baud_due(&c) && core_bus_tx(&c)==1 && core_bus_tx(&c)==2 && core_bus_tx(&c)==-1);
+    CHECK(core_baud_due(&c) && c.out.baud==19200); c.baud_hold=false;
+    CHECK(core_bus_tx(&c)==3 && core_bus_tx(&c)==4 && core_bus_tx(&c)==-1);
+    SEND(0x67,0,0x4B,0); CHECK(!c.baud_hold);
+    /* One report until the next wake-up or F4 03, and full counts. */
+    fresh(); unsigned events=c.event_count; c.health.bus_fe=300; run(2); c.health.bus_fe=400; run(2);
+    CHECK(c.event_count==events+1);
+    SEND(0xF4,3); drain(); CHECK(SAID(0xF4,3,0) && c.bus_clear && !c.health.bus_fe);
+    c.health.bus_fe=16; run(2); CHECK(c.event_count==events+2);
+}
 int main(void) {
     link_rules(); limits(); power_rules(); storage(); start(); hostile_input(); extensions(); host_outputs();
+    adapter_framing(); adapter_load(); adapter_filter(); adapter_commands();
     if(failures) printf("%d failures\n",failures); else puts("core and storage: ok");
     return failures!=0;
 }

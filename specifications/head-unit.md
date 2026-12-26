@@ -78,9 +78,9 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `EB 00 01` | Hand over to the resident bootloader | |
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
 | `F1` | OpenFYT policy (`00` get, `01 off val` set, `02 temp` SoC °C fan, `03 r g b night` RGB). **Not original** | Echo / updated state |
-| `F2` | Live ADC, GPIO, backlight, SoC temp and UART2 error snapshot. **Not original** | `F2 01` + 17 bytes |
+| `F2` | Live ADC, GPIO, backlight, SoC temp and UART2 error snapshot. **Not original** | `F2 01` + 54 bytes |
 | `F3` | Crash (`PC`, `LR`) and 8-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
-| `F4` | Safe maintenance (`01` reset OpenFYT policy, `02` feature mask & version). **Not original** | `F4 01 00` / `F4 02` mask (4) + version |
+| `F4` | Safe maintenance (`01` reset OpenFYT policy, `02` feature mask & version, `03` clear CAN-box counters). **Not original** | `F4 01 00` / `F4 02` mask (4) + version / `F4 03 00` |
 
 Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` sets a clock in the original with no visible effect and is ignored.
 

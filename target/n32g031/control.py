@@ -52,9 +52,9 @@ def describe(payload):
     elif payload[:2] == b'\xf1\x00' and len(payload) >= 26:
         p = payload[2:]
         text = ('policy low=%d/%d crank=%.1fs grace=%ds fan=%d/%dC mute=%.1f/%.1fs floor=%d%% fade=%dms '
-                'tol=%d dbl=%.1fs rgb=%d,%d,%d(%d%%) flags=0x%02X') % (
+                'tol=%d dbl=%.1fs rgb=%d,%d,%d(%d%%) flags=0x%02X amp=%.1f/%.1fs tmute=%.1fs beep=%dms') % (
             p[0], p[1], p[2] / 10, p[3], p[4], p[5], p[6] / 10, p[7] / 10, p[8], p[9] * 10, p[10], p[11] / 10,
-            p[12], p[13], p[14], p[15], p[16])
+            p[12], p[13], p[14], p[15], p[16], p[17] / 10, p[18] / 10, p[19] / 10, p[20] * 10)
     elif payload[:2] == b'\xf1\x01' and len(payload) == 4:
         text = 'policy[%d] = %d' % (payload[2], payload[3])
     elif payload[:2] == b'\xf1\x02' and len(payload) == 4:
@@ -63,10 +63,12 @@ def describe(payload):
         text = 'rgb (%d,%d,%d) night %d%%' % tuple(payload[2:6])
     elif payload[:2] == b'\xf2\x01' and len(payload) >= 19:
         bus_err = int.from_bytes(payload[17:19], 'big')
+        dig_out = payload[14]
         text = ('diag supply=%d light=%d panel=%d,%d knob=%d steer=%s in=0x%02X out=0x%02X '
-                'bl=%d%% temp=%dC bus_err=%d') % (
+                'unmute=%s amp=%s ant=%s bl=%d%% temp=%dC bus_err=%d') % (
             payload[2], payload[3], payload[4], payload[5], payload[6],
-            ','.join(str(x) for x in payload[7:13]), payload[13], payload[14],
+            ','.join(str(x) for x in payload[7:13]), payload[13], dig_out,
+            'ON' if dig_out & 32 else 'MUTE', 'ON' if dig_out & 64 else 'OFF', 'ON' if dig_out & 128 else 'OFF',
             payload[15], payload[16], bus_err)
         if len(payload) >= 29:
             rx_b = int.from_bytes(payload[19:21], 'big')
@@ -74,13 +76,21 @@ def describe(payload):
             baud = int.from_bytes(payload[27:29], 'big') * 100
             text += ' can(rx=%d tx=%d ore=%d fe=%d ne=%d ovf=%d baud=%d)' % (
                 rx_b, tx_b, payload[23], payload[24], payload[25], payload[26], baud)
+        if len(payload) >= 56:
+            number = lambda at, size: int.from_bytes(payload[at:at + size], 'big')
+            text += (' can_total(rx=%d queued=%d sent=%d ore=%d fe=%d ne=%d ovf=%d '
+                     'rx_dropped=%d tx_dropped=%d damaged=%d tx_pin=%s)') % (
+                number(37, 4), number(41, 4), number(45, 4), number(29, 2), number(31, 2), number(33, 2),
+                number(35, 2), number(49, 2), number(51, 2), number(53, 2), 'on' if payload[55] else 'off')
+        if len(payload) >= 58:
+            text += ' audio(gain=%d mute_mask=0x%02X)' % (payload[56], payload[57])
     elif payload[:2] == b'\xf3\x01' and len(payload) >= 13:
         pc = int.from_bytes(payload[2:6], 'big')
         lr = int.from_bytes(payload[6:10], 'big')
         bus_err = int.from_bytes(payload[10:12], 'big')
         count = payload[12]
         names = {1: 'boot', 2: 'acc_on', 3: 'acc_off', 4: 'low_v', 5: 'sleep',
-                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err'}
+                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err', 12: 'crank_mute'}
         evts = []
         for i in range(count):
             off = 13 + 4 * i
@@ -94,6 +104,8 @@ def describe(payload):
         mask = int.from_bytes(payload[2:6], 'big')
         ver = payload[6:].decode('ascii', 'replace')
         text = 'features=0x%08X %s' % (mask, ver)
+    elif payload == b'\xf4\x03\x00':
+        text = 'CAN-box counters cleared'
     elif payload[:1] == b'\xea' and len(payload) == 3:
         text = 'bootloader status %04X' % int.from_bytes(payload[1:], 'big')
     elif payload[:1] == b'\xe9':
@@ -231,6 +243,7 @@ def main(argv=None):
     actions.add_parser('diag', help='live ADC, GPIO and UART2 diagnostics (F2)')
     actions.add_parser('blackbox', help='fault PC/LR and event black-box log (F3)')
     actions.add_parser('features', help='query OpenFYT feature bitmask and version (F4 02)')
+    actions.add_parser('can-clear', help='zero the CAN-box counters shown by diag (F4 03)')
     cfg = actions.add_parser('config', help='read or set an OpenFYT policy byte (F1)')
     cfg.add_argument('offset', type=int, nargs='?')
     cfg.add_argument('value', type=int, nargs='?')
@@ -255,8 +268,8 @@ def main(argv=None):
     if args.action == 'set' and args.value not in SETTINGS[args.name][1]:
         parser.error('value out of range')
     if args.action == 'config' and args.offset is not None:
-        if args.value is None or not (0 <= args.offset < 17 and 0 <= args.value <= 255):
-            parser.error('config requires offset 0..16 and value 0..255')
+        if args.value is None or not (0 <= args.offset < 21 and 0 <= args.value <= 255):
+            parser.error('config requires offset 0..20 and value 0..255')
     if args.action == 'temp' and not 0 <= args.celsius <= 150:
         parser.error('celsius out of range (0..150)')
     if args.action == 'rgb' and not (all(0 <= v <= 255 for v in (args.r, args.g, args.b)) and 0 <= args.night <= 100):
@@ -310,6 +323,8 @@ def main(argv=None):
             reply = client.ask(b'\xf3', b'\xf3\x01')
         elif args.action == 'features':
             reply = client.ask(b'\xf4\x02', b'\xf4\x02')
+        elif args.action == 'can-clear':
+            reply = client.ask(b'\xf4\x03', b'\xf4\x03')
         elif args.action == 'config':
             if args.offset is None:
                 reply = client.ask(b'\xf1\x00', b'\xf1\x00')

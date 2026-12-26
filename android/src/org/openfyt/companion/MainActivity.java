@@ -51,8 +51,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     // Policy inputs
     private EditText inLowOff, inLowOn, inCrankDs, inAccGrace, inFanOn, inFanOff, inUnmuteLag;
+    private EditText inAmpOnDs, inAmpOffDs, inTempMuteDs, inBeepMs;
     private EditText inNightFloor, inFadeMs, inKeyTol, inDblClick, inRgbR, inRgbG, inRgbB, inRgbNight;
-    private CheckBox cbGamma, cbCrankMute, cbHwRecovery;
+    private CheckBox cbGamma, cbCrankMute, cbHwRecovery, cbBusCheck, cbAmpAlwaysOn, cbRevMute;
 
     private final View[] tabPanels = new View[4];
     private final Button[] tabButtons = new Button[4];
@@ -158,6 +159,20 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             headerStatus.setText("SoC thermal feed: " + (autoTempFeed ? "ON (every 5s)" : "OFF"));
         }));
         box.addView(row);
+
+        LinearLayout audioRow = hrow();
+        audioRow.addView(actionBtn("Unmute", ACCENT, v -> serial.send(OpenFytProtocol.cmdUnmute())));
+        audioRow.addView(actionBtn("Mute Toggle", CARD, v -> serial.send(OpenFytProtocol.cmdMuteToggle())));
+        audioRow.addView(actionBtn("AMP ON", ACCENT, v -> serial.send(OpenFytProtocol.cmdAmp(true))));
+        audioRow.addView(actionBtn("AMP OFF", DANGER, v -> serial.send(OpenFytProtocol.cmdAmp(false))));
+        box.addView(audioRow);
+
+        LinearLayout gainRow = hrow();
+        for (int g = 0; g < 4; g++) {
+            final int level = g;
+            gainRow.addView(actionBtn("Gain " + g, CARD, v -> serial.send(OpenFytProtocol.cmdGain(level))));
+        }
+        box.addView(gainRow);
         return box;
     }
 
@@ -173,6 +188,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         inFanOn = fieldRow(box, "Closed-loop fan ON temp (C, 0=off)", "65");
         inFanOff = fieldRow(box, "Closed-loop fan OFF temp (C)", "55");
         inUnmuteLag = fieldRow(box, "Pop-free unmute lag (0.1s, 0=9)", "9");
+        inAmpOnDs = fieldRow(box, "AMP ON -> unmute delay (0.1s, 0=off)", "0");
+        inAmpOffDs = fieldRow(box, "Mute -> AMP OFF delay (0.1s, 0=off)", "0");
+        inTempMuteDs = fieldRow(box, "01 AA 71 temp-mute (0.1s, 0=29)", "0");
+        inBeepMs = fieldRow(box, "Key-beep duration (10ms, 0=60ms)", "0");
         inNightFloor = fieldRow(box, "Headlight night backlight floor (%)", "15");
         inFadeMs = fieldRow(box, "Backlight fade step (10ms, 0=instant)", "2");
         inKeyTol = fieldRow(box, "Steering ADC tolerance (0=25)", "0");
@@ -188,12 +207,32 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         box.addView(cbGamma);
         box.addView(cbCrankMute);
         box.addView(cbHwRecovery);
+        cbBusCheck = check("Drop damaged CAN-box frames (bit 3)");
+        box.addView(cbBusCheck);
+        cbAmpAlwaysOn = check("Auto-enable external AMP_CON PB13 (bit 4)");
+        cbRevMute = check("Hardware mute PB6 in reverse (bit 5)");
+        box.addView(cbAmpAlwaysOn);
+        box.addView(cbRevMute);
 
         LinearLayout row = hrow();
         row.addView(actionBtn("Read Policy (F1 00)", CARD, v -> serial.send(OpenFytProtocol.cmdPolicyGet())));
         row.addView(actionBtn("Apply Policy (F1 01)", ACCENT, v -> applyPolicy()));
         row.addView(actionBtn("Reset Stock (F4 01)", DANGER, v -> serial.send(OpenFytProtocol.cmdPolicyReset())));
         box.addView(row);
+
+        LinearLayout audioRow = hrow();
+        audioRow.addView(actionBtn("Unmute", ACCENT, v -> serial.send(OpenFytProtocol.cmdUnmute())));
+        audioRow.addView(actionBtn("Mute Toggle", CARD, v -> serial.send(OpenFytProtocol.cmdMuteToggle())));
+        audioRow.addView(actionBtn("AMP ON", ACCENT, v -> serial.send(OpenFytProtocol.cmdAmp(true))));
+        audioRow.addView(actionBtn("AMP OFF", DANGER, v -> serial.send(OpenFytProtocol.cmdAmp(false))));
+        box.addView(audioRow);
+
+        LinearLayout gainRow = hrow();
+        for (int g = 0; g < 4; g++) {
+            final int level = g;
+            gainRow.addView(actionBtn("Gain " + g, CARD, v -> serial.send(OpenFytProtocol.cmdGain(level))));
+        }
+        box.addView(gainRow);
         return box;
     }
 
@@ -204,6 +243,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         blackboxView = mono("Black-Box (F3): awaiting response");
         box.addView(featuresView);
         box.addView(blackboxView);
+        box.addView(actionBtn("Clear CAN counters (F4 03)", CARD, v -> serial.send(OpenFytProtocol.cmdCanClear())));
         box.addView(actionBtn("Refresh Black-Box (F3)", ACCENT, v -> {
             serial.send(OpenFytProtocol.cmdFeatures());
             serial.send(OpenFytProtocol.cmdBlackbox());
@@ -325,12 +365,17 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private void applyPolicy() {
         int flags = (cbGamma.isChecked() ? OpenFytProtocol.POLICY_GAMMA : 0)
                 | (cbCrankMute.isChecked() ? OpenFytProtocol.POLICY_CRANK_MUTE : 0)
-                | (cbHwRecovery.isChecked() ? OpenFytProtocol.POLICY_HW_RECOVERY : 0);
+                | (cbHwRecovery.isChecked() ? OpenFytProtocol.POLICY_HW_RECOVERY : 0)
+                | (cbBusCheck.isChecked() ? OpenFytProtocol.POLICY_BUS_CHECK : 0)
+                | (cbAmpAlwaysOn.isChecked() ? OpenFytProtocol.POLICY_AMP_ALWAYS_ON : 0)
+                | (cbRevMute.isChecked() ? OpenFytProtocol.POLICY_REV_MUTE : 0);
         int[][] pairs = {
             {0, parseInt(inLowOff, 0)}, {1, parseInt(inLowOn, 0)}, {2, parseInt(inCrankDs, 0)},
             {3, parseInt(inAccGrace, 0)}, {4, parseInt(inFanOn, 0)}, {5, parseInt(inFanOff, 0)},
             {7, parseInt(inUnmuteLag, 0)}, {8, parseInt(inNightFloor, 0)}, {9, parseInt(inFadeMs, 0)},
-            {10, parseInt(inKeyTol, 0)}, {11, parseInt(inDblClick, 0)}, {16, flags}
+            {10, parseInt(inKeyTol, 0)}, {11, parseInt(inDblClick, 0)}, {16, flags},
+            {17, parseInt(inAmpOnDs, 0)}, {18, parseInt(inAmpOffDs, 0)},
+            {19, parseInt(inTempMuteDs, 0)}, {20, parseInt(inBeepMs, 0)}
         };
         for (int[] kv : pairs) serial.send(OpenFytProtocol.cmdPolicySet(kv[0], kv[1]));
         serial.send(OpenFytProtocol.cmdRgb(
@@ -378,15 +423,21 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     ? String.format(Locale.US, "\nCAN UART2: %d bps | RX %d B | TX %d B | ORE %d FE %d NE %d OVF %d",
                             d.baud, d.busRxBytes, d.busTxBytes, d.busOre, d.busFe, d.busNe, d.busOvf)
                     : "";
+            if (d.hasCanTotals) canLine += String.format(Locale.US,
+                    "\nCAN totals: RX %d B | queued %d B | sent %d B | dropped RX %d TX %d | damaged %d | TX pin %s",
+                    d.canRx, d.canQueued, d.canSent, d.canRxDropped, d.canTxDropped, d.canDamaged, d.canTxPin ? "ON" : "OFF");
+            if (d.hasAudioDiag) canLine += String.format(Locale.US,
+                    "\nAudio: Gain %d | Mute mask 0x%02X", d.gain, d.muteReason);
             dashDiag.setText(String.format(Locale.US,
                     "Supply ADC: %d | Light ADC: %d | Panel: %d, %d | Knob: %d\n"
                     + "Steering: %d, %d, %d, %d, %d, %d\n"
-                    + "ACC: %s | Reverse: %s | Fan: %s | Unmute: %s | Backlight: %d%%\n"
+                    + "ACC: %s | Reverse: %s | Fan: %s | Unmute: %s | AMP: %s | ANT: %s | Backlight: %d%%\n"
                     + "SoC Temp: %d C | UART2 Errors: %d%s",
                     d.supply, d.light, d.panel0, d.panel1, d.knob,
                     d.steering[0], d.steering[1], d.steering[2], d.steering[3], d.steering[4], d.steering[5],
                     d.acc() ? "ON" : "OFF", d.reverse() ? "ON" : "OFF", d.fanOn() ? "ON" : "OFF",
-                    d.unmuted() ? "ON" : "MUTE", d.backlight, d.socTemp, d.busErrors, canLine));
+                    d.unmuted() ? "ON" : "MUTE", d.ampOn() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF",
+                    d.backlight, d.socTemp, d.busErrors, canLine));
             return;
         }
         OpenFytProtocol.Policy pol = OpenFytProtocol.Policy.decode(payload);
@@ -398,6 +449,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             inFanOn.setText(String.valueOf(pol.raw[4]));
             inFanOff.setText(String.valueOf(pol.raw[5]));
             inUnmuteLag.setText(String.valueOf(pol.raw[7]));
+            inAmpOnDs.setText(String.valueOf(pol.raw[17]));
+            inAmpOffDs.setText(String.valueOf(pol.raw[18]));
+            inTempMuteDs.setText(String.valueOf(pol.raw[19]));
+            inBeepMs.setText(String.valueOf(pol.raw[20]));
             inNightFloor.setText(String.valueOf(pol.raw[8]));
             inFadeMs.setText(String.valueOf(pol.raw[9]));
             inKeyTol.setText(String.valueOf(pol.raw[10]));
@@ -409,6 +464,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             cbGamma.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_GAMMA) != 0);
             cbCrankMute.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_CRANK_MUTE) != 0);
             cbHwRecovery.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_HW_RECOVERY) != 0);
+            cbBusCheck.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_BUS_CHECK) != 0);
+            cbAmpAlwaysOn.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_AMP_ALWAYS_ON) != 0);
+            cbRevMute.setChecked((pol.raw[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0);
             return;
         }
         OpenFytProtocol.BlackboxLog bb = OpenFytProtocol.decodeBlackbox(payload);

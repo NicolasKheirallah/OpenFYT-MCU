@@ -163,7 +163,7 @@ def test_stamp_variant(tmp):
     # Explicit --variant SHTU --e60.
     out_shtu = tmp / 'openfyt_shtu.bin'
     code, out, _ = run_cli('stamp-variant', str(base), '--variant', 'SHTU', '--e60', '-o', str(out_shtu))
-    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.1_OpenFYT' in out, out
+    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT' in out, out
     code, out, _ = run_cli('inspect-update', str(out_shtu))
     assert code == 0 and 'Variant:  SHTU' in out, out
 
@@ -174,7 +174,7 @@ def test_stamp_variant(tmp):
     stock_shtu.write_bytes(bytes(s) + bytes([~sum(s) & 0xFF]))
     out_match = tmp / 'openfyt_matched.bin'
     code, out, _ = run_cli('stamp-variant', str(base), '--match-stock', str(stock_shtu), '-o', str(out_match))
-    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.1_OpenFYT' in out, out
+    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT' in out, out
 
 
 def main():

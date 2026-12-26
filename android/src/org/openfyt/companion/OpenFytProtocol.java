@@ -15,6 +15,9 @@ public final class OpenFytProtocol {
     public static final int POLICY_GAMMA = 1;
     public static final int POLICY_CRANK_MUTE = 2;
     public static final int POLICY_HW_RECOVERY = 4;
+    public static final int POLICY_BUS_CHECK = 8;
+    public static final int POLICY_AMP_ALWAYS_ON = 16;
+    public static final int POLICY_REV_MUTE = 32;
 
     public static final String[] STORAGE_NAMES = {
         "empty", "ok", "failed", "other version kept", "imported from stock"
@@ -27,7 +30,7 @@ public final class OpenFytProtocol {
     };
     public static final String[] EVENT_NAMES = {
         "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
-        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR"
+        "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR", "CRANK_MUTE"
     };
 
     private OpenFytProtocol() {}
@@ -95,6 +98,11 @@ public final class OpenFytProtocol {
     public static byte[] cmdDiag() { return frame(new byte[]{(byte) 0xF2}); }
     public static byte[] cmdBlackbox() { return frame(new byte[]{(byte) 0xF3}); }
     public static byte[] cmdPolicyReset() { return frame(new byte[]{(byte) 0xF4, 1}); }
+    public static byte[] cmdCanClear() { return frame(new byte[]{(byte) 0xF4, 3}); }
+    public static byte[] cmdMuteToggle() { return frame(new byte[]{1, 0, 5}); }
+    public static byte[] cmdUnmute() { return frame(new byte[]{1, 0, 6}); }
+    public static byte[] cmdAmp(boolean on) { return frame(new byte[]{1, 0, (byte) (on ? 0x57 : 0x56)}); }
+    public static byte[] cmdGain(int gain) { return frame(new byte[]{0x0B, 5, (byte) Math.max(0, Math.min(3, gain))}); }
     public static byte[] cmdFeatures() { return frame(new byte[]{(byte) 0xF4, 2}); }
 
     // --- Decoded structures ---
@@ -170,6 +178,9 @@ public final class OpenFytProtocol {
         public final int digIn, digOut, backlight, socTemp, busErrors;
         public final boolean hasCanStats;
         public final int busRxBytes, busTxBytes, busOre, busFe, busNe, busOvf, baud;
+        public final boolean hasCanTotals, canTxPin, hasAudioDiag;
+        public final long canRx, canQueued, canSent;
+        public final int canRxDropped, canTxDropped, canDamaged, gain, muteReason;
 
         DiagSnapshot(byte[] p) {
             supply = p[2] & 0xFF;
@@ -186,17 +197,30 @@ public final class OpenFytProtocol {
             hasCanStats = p.length >= 29;
             busRxBytes = hasCanStats ? u16(p, 19) : 0;
             busTxBytes = hasCanStats ? u16(p, 21) : 0;
-            busOre = hasCanStats ? (p[23] & 0xFF) : 0;
-            busFe = hasCanStats ? (p[24] & 0xFF) : 0;
-            busNe = hasCanStats ? (p[25] & 0xFF) : 0;
-            busOvf = hasCanStats ? (p[26] & 0xFF) : 0;
+            busOre = p.length >= 56 ? u16(p, 29) : hasCanStats ? (p[23] & 0xFF) : 0;
+            busFe = p.length >= 56 ? u16(p, 31) : hasCanStats ? (p[24] & 0xFF) : 0;
+            busNe = p.length >= 56 ? u16(p, 33) : hasCanStats ? (p[25] & 0xFF) : 0;
+            busOvf = p.length >= 56 ? u16(p, 35) : hasCanStats ? (p[26] & 0xFF) : 0;
             baud = hasCanStats ? (u16(p, 27) * 100) : 0;
+            hasCanTotals = p.length >= 56;
+            canRx = hasCanTotals ? u32(p, 37) : 0;
+            canQueued = hasCanTotals ? u32(p, 41) : 0;
+            canSent = hasCanTotals ? u32(p, 45) : 0;
+            canRxDropped = hasCanTotals ? u16(p, 49) : 0;
+            canTxDropped = hasCanTotals ? u16(p, 51) : 0;
+            canDamaged = hasCanTotals ? u16(p, 53) : 0;
+            canTxPin = hasCanTotals && p[55] != 0;
+            hasAudioDiag = p.length >= 58;
+            gain = hasAudioDiag ? (p[56] & 0xFF) : 0;
+            muteReason = hasAudioDiag ? (p[57] & 0xFF) : 0;
         }
 
         public boolean acc() { return (digIn & 1) != 0; }
         public boolean reverse() { return (digIn & 2) != 0; }
         public boolean fanOn() { return (digOut & 16) != 0; }
         public boolean unmuted() { return (digOut & 32) != 0; }
+        public boolean ampOn() { return (digOut & 64) != 0; }
+        public boolean antOn() { return (digOut & 128) != 0; }
     }
 
     public static DiagSnapshot decodeDiag(byte[] p) {

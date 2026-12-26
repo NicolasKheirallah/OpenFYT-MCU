@@ -39,7 +39,11 @@ assert code == 0 and 'diag supply=' in text and 'bus_err=0' in text, text
 code, text = run(sim, 'blackbox')
 assert code == 0 and 'blackbox fault_pc=0x00000000' in text and 'events=' in text, text
 code, text = run(sim, 'features')
-assert code == 0 and 'features=0x000001FF' in text, text
+assert code == 0 and 'features=0x000003FF' in text, text
+code, text = run(sim, 'diag')
+assert code == 0 and 'can_total(rx=0 queued=0 sent=0 ' in text and 'damaged=0 tx_pin=' in text, text
+code, text = run(sim, 'can-clear')
+assert code == 0 and 'CAN-box counters cleared' in text, text
 code, text = run(sim, 'config')
 assert code == 0 and 'policy low=' in text, text
 code, text = run(sim, 'temp', '68')

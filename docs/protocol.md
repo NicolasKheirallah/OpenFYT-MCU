@@ -108,8 +108,14 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `11` | `dblclick_ds` | `0.1 s` | `0` (off) | Double-click window for steering keys; second press emits `34 k 3` |
 | `12..14` | `rgb[0..2]` | `0..254` or `0xFF` | `0xFF, 0xFF, 0xFF` | Fixed RGB button levels (`rgb[0] == 0xFF` runs stock cross-fade) |
 | `15` | `rgb_night_pct` | Percent (`0..100`) | `0` (no dim) | Scales custom RGB when `in.light < 128` |
-| `16` | `flags` | Bitmask | `0x00` | Bit `0`: gamma backlight (`0x01`); Bit `1`: instant crank mute (`0x02`); Bit `2`: hardware recovery chord (`0x04`) |
-| `17..23` | `reserved` | `0` | `0` | Reserved for future policy fields |
+| `16` | `flags` | Bitmask | `0x00` | Bit `0`: gamma backlight (`0x01`); Bit `1`: instant crank mute (`0x02`); Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: auto-enable external `PB13` AMP_CON (`0x10`); Bit `5`: hardware mute `PB6` in reverse (`0x20`) |
+| `17` | `amp_on_ds` | `0.1 s` (`0..50`) | `0` (off) | Pop-free unmute delay after `PB13` AMP_CON turns ON |
+| `18` | `amp_off_ds` | `0.1 s` (`0..50`) | `0` (off) | Pop-free mute-first delay before `PB13` AMP_CON turns OFF |
+| `19` | `temp_mute_ds` | `0.1 s` (`0..100`) | `0` (stock `2.9 s`) | `01 AA 71` pop-suppression mute duration |
+| `20` | `beep_ms_10` | `10 ms` (`0..50`) | `0` (stock `60 ms`) | Key-beep buzzer (`PA12`) pulse duration |
+| `21..23` | `reserved` | `0` | `0` | Reserved for future policy fields |
+
+With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only passed on if their checksum is right. After a damaged one, bytes are dropped until the next intact frame or a 6 ms pause. This stops one damaged length byte from holding back later frames in Android's parser. `2E` frames with more than 96 data bytes count as damaged. Every other format passes unchecked. Leave the bit off for a CAN-box that uses another format, and clear it before going back to a build older than this feature, which would otherwise reject the stored settings.
 
 ---
 
@@ -117,7 +123,7 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 
 **Request:** `F2`
 
-**Response (29 bytes):**
+**Response (58 bytes; older builds send the first 29 or 56):**
 
 | Offset | Size | Field | Description |
 |---|---|---|---|
@@ -128,17 +134,29 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `6` | 1 | `knob` | Raw `PA4` rotary knob reading |
 | `7..12` | 6 | `steering[0..5]` | Raw 6-channel steering-wheel ladder readings |
 | `13` | 1 | `dig_in` | Bit `0`: `acc`; Bit `1`: `reverse` |
-| `14` | 1 | `dig_out` | Bit `0`: `supply`; `1`: `host_power`; `2`: `panel`; `3`: `acc_out`; `4`: `fan`; `5`: `unmute` |
+| `14` | 1 | `dig_out` | Bit `0`: `supply`; `1`: `host_power`; `2`: `panel`; `3`: `acc_out`; `4`: `fan`; `5`: `unmute`; `6`: `amp`; `7`: `ant` |
 | `15` | 1 | `backlight` | Active backlight output percent (after fade and gamma) |
 | `16` | 1 | `soc_temp` | Last SoC temperature received via `F1 02` (°C) |
 | `17..18` | 2 | `bus_errors` | Big-endian total `USART2` `ORE`/`FE`/`NE` error counter |
-| `19..20` | 2 | `bus_rx_bytes` | Big-endian total CAN-box bytes received on `USART2` (wraps at 65535) |
+| `19..20` | 2 | `bus_rx_bytes` | Big-endian total CAN-box bytes received on `USART2` (wraps after 65535) |
 | `21..22` | 2 | `bus_tx_bytes` | Big-endian total CAN-box bytes queued for `USART2` (wraps at 65535) |
 | `23` | 1 | `bus_ore` | Saturated `USART2` overrun error count (`0..255`) |
 | `24` | 1 | `bus_fe` | Saturated `USART2` framing error count (`0..255`) |
 | `25` | 1 | `bus_ne` | Saturated `USART2` noise error count (`0..255`) |
 | `26` | 1 | `bus_ovf` | Saturated `USART2` RX ring overflow count (`0..255`) |
 | `27..28` | 2 | `baud100` | Big-endian active `USART2` baud rate divided by `100` (for example `384` = `38400`) |
+| `29..36` | 4 x 2 | `ore`, `fe`, `ne`, `ovf` | The four error counts above, big-endian, up to 65535 |
+| `37..40` | 4 | `can_rx` | Bytes received from the CAN-box |
+| `41..44` | 4 | `can_queued` | Bytes that Android queued for the CAN-box |
+| `45..48` | 4 | `can_sent` | Bytes handed to the `USART2` transmitter |
+| `49..50` | 2 | `can_rx_dropped` | `E9` blocks not sent to Android because its link was too far behind |
+| `51..52` | 2 | `can_tx_dropped` | `E9` commands from Android that did not fit the transmit queue |
+| `53..54` | 2 | `can_damaged` | Frames dropped by the checksum filter |
+| `55` | 1 | `can_tx_pin` | `1` once `PA14` carries `USART2_TX` |
+| `56` | 1 | `gain` | Active audio gain setting (`0..3`, mirrored on `PF0`/`PF1`) |
+| `57` | 1 | `mute_reason` | Bitmask of active `PB6` mute causes (`0` = unmuted; bit `0`: `muted`, `1`: `temp_mute`, `2`: `crank_mute`, `3`: `rev_mute`, `4`: `amp_warming`, `5`: `amp_stopping`/`lead_mute`, `6`: `!on`/`!alive`, `7`: `unmute_lag`) |
+
+`F4 03` clears all CAN-box counts. The two byte counts at `19..22` are the low halves of the totals.
 
 ---
 
@@ -171,11 +189,13 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `8` | `EVT_FAN_ON` | SoC temperature (°C) |
 | `9` | `EVT_FAN_OFF` | SoC temperature (°C) |
 | `10` | `EVT_BOOTLOADER` | `0` host `EB 00 01`, `1` hardware recovery chord |
-| `11` | `EVT_BUS_ERR` | `USART2` framing-error count (logged once when `bus_fe >= 16`) |
+| `11` | `EVT_BUS_ERR` | New `ovf`, `ore` or `fe` count. Logged at most once per wake-up, at the first overflow or 16 overrun or framing errors |
+| `12` | `EVT_CRANK_MUTE` | Raw `supply` ADC reading when instant crank mute trips |
 
 ---
 
 ## `0xF4`: Safe maintenance
 
 - `F4 01`: resets the 24-byte OpenFYT `Policy` struct to stock-identical defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
-- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x000001FF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`).
+- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x000003FF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter.
+- `F4 03`: clears the CAN-box counters in `F2` and lets the next bus error be logged again. Replies `F4 03 00`.

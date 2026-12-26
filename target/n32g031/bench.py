@@ -140,7 +140,7 @@ def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=Fa
         family_str = 'N32G031.Page0_5K.Flash64K.FYT.%s.*' % fam_tag
         product_str = cstr(image, 0x240, 64) or 'FYT-3000'
         use_e60 = e60
-    version_str = '2026.12.26 00:00:00 %s_53_L7870_N32P48F64_3G%s_V:0.1_OpenFYT' % (branch, '_E60' if use_e60 else '')
+    version_str = '2026.12.26 00:00:00 %s_53_L7870_N32P48F64_3G%s_V:0.4_OpenFYT' % (branch, '_E60' if use_e60 else '')
     fam_b = family_str.encode('ascii')
     prod_b = product_str.encode('ascii')
     ver_b = version_str.encode('ascii')

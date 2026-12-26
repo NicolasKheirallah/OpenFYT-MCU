@@ -27,7 +27,7 @@ OpenFYT is designed to drop in behind existing FYT Android 13 services without b
 | | Button illumination (`PB5`/`PA15`/`TIM8 CH2`) | Fixed cross-fade cycle | Stock cross-fade by default, or custom RGB color with headlight night dimming |
 | **Inputs and vehicle bus** | Steering keys | Short and long press, fixed tolerance | Short, long, optional double-click (`34 k 3`), and tunable ADC tolerance |
 | | Infrared transmitter (`PA11`) | First code after boot lacks leading edge | Drives clean leading edge on the very first code |
-| | CAN-box UART (`USART2`) | Basic RX pass-through with 6 ms batch flush | Priority-0 IRQ with 512 B RX ring, interrupt-driven `TXDEIE` TX ring, hardware `IDLEF` and frame-aware `0x2E`/`0x5A 0xA5` flushing, `TXC`-safe baud switching, and split `ORE`/`FE`/`NE`/`OVF` telemetry in `0xF2` |
+| | CAN-box UART (`USART2`) | Basic RX pass-through with 6 ms batch flush | 512 B DMA RX ring that keeps running during flash writes, interrupt-driven `TXDEIE` TX ring, frame-aware blocks (`0x2E`, `0xAA 0x55`, `0x5A 0xA5`, `0xFC`-`0xFE`) that are combined when the Android link is behind, link space kept free for keys and power messages, ordered baud switching, an optional checksum filter, and full error, drop and byte counts in `0xF2` |
 | **Diagnostics and tooling** | Live telemetry | None | `0xF0` health report, `0xF2` live 10-channel ADC/GPIO snapshot, `0xF4` feature query |
 | | Pre-flash USB and ADB verification | Manual | Automated read-only `bench.py` checks for checksums, USB roots, ADB properties, and live `com.syu.ms` APKs |
 

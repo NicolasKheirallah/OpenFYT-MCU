@@ -3,7 +3,7 @@
 
 /* Offsets into the original's table. See import.h for the pages that hold it. */
 enum { VALUES=124, TABLE=2*VALUES, SLOTS=STOCK_PAGE/4-2, ERASED=-1,
-       AT_MASK=3, AT_BITS=4, AT_STEERING=7, AT_PROTOCOL=151, AT_TUPLE=154, AT_BACKLIGHT=158, AT_GAIN=159,
+       AT_MASK=3, AT_BITS=4, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_BACKLIGHT=158, AT_GAIN=159,
        AT_PANEL=160, AT_THRESHOLD=218, AT_WINDOW=220, AT_MODE=224, AT_MARKER=244,
        MARKER=0x56, UPDATING=0xA9, NEAR=4 };
 typedef struct { uint8_t at[TABLE]; bool stored[VALUES]; } Table;
@@ -86,6 +86,7 @@ static void convert(const Table *t, Settings *s) {
     }
     for(unsigned row=0;row<PANEL_ROWS;++row) panel(t,row,s->panel[row]);
     take(t,AT_PROTOCOL,s->protocol,2,0xFF);
+    take(t,AT_CAN_OPT,&s->can_opt,1,0xFF);
     take(t,AT_TUPLE,s->tuple,4,0xFF);
     take(t,AT_BACKLIGHT,&s->backlight,1,100);
     take(t,AT_GAIN,&s->gain,1,3);
