@@ -79,7 +79,7 @@ static void send_text(Core *c, uint8_t op, const char *text) {
     send(c,op,(const uint8_t *)text,length);
 }
 int core_host_tx(Core *c) { return c->tx_head==c->tx_tail ? -1 : c->tx[c->tx_tail++%TX_SIZE]; }
-int core_bus_tx(Core *c) { return c->bus_head==c->bus_tail ? -1 : c->bus_tx[c->bus_tail++%BUS_SIZE]; }
+int core_bus_tx(Core *c) { return c->bus_head==c->bus_tail ? -1 : c->bus_tx[c->bus_tail++&(BUS_SIZE-1)]; }
 
 static void changed(Core *c) { c->dirty=true; c->dirty_at=c->now; }
 static void put(Core *c, uint8_t *field, uint8_t value) {
@@ -394,7 +394,7 @@ static void panel_command(Core *c, uint8_t code) {
 static bool bus_send(Core *c, const uint8_t *data, unsigned n) {
     if(BUS_SIZE-(uint16_t)(c->bus_head-c->bus_tail)<n) { ++c->dropped; return false; }
     c->bus_tx_bytes=(uint16_t)(c->bus_tx_bytes+n);
-    while(n--) c->bus_tx[c->bus_head++%BUS_SIZE]=*data++;
+    while(n--) c->bus_tx[c->bus_head++&(BUS_SIZE-1)]=*data++;
     return true;
 }
 static uint16_t sat16(uint32_t v) { return v>UINT16_MAX ? UINT16_MAX : (uint16_t)v; }
@@ -626,7 +626,11 @@ void core_bus_flush(Core *c) {
     if(c->bus_length) send(c,0xE9,c->bus_rx,c->bus_length);
     c->bus_length=0;
 }
+void core_bus_reset(Core *c) {
+    c->bus_length=0;
+}
 static unsigned bus_expected(const Core *c) {
+    if(c->bus_length==1u && (c->bus_rx[0]==0xFFu || c->bus_rx[0]==0xF0u || c->bus_rx[0]==0xF3u)) return 1u;
     if(c->bus_length>=3 && c->bus_rx[0]==0x2Eu) {
         unsigned want=(unsigned)c->bus_rx[2]+4u;
         if(want>=4u && want<=sizeof c->bus_rx) return want;
@@ -934,8 +938,13 @@ void core_tick(Core *c, const Inputs *in) {
         steering(c); panel_keys(c); knob(c);
         if(age(c,c->second_at)>=1000) { c->second_at+=1000; every_second(c); }
     } else { c->press=(Press){.key=NONE}; c->panel_down=NONE; }
-    if(c->bus_length && ((!bus_expected(c) && c->bus_length>=BUS_BATCH) || age(c,c->bus_at)>=T_BUS_FLUSH)) core_bus_flush(c);
-    if(!c->bus_fe_logged && c->health.bus_fe>=16u) { c->bus_fe_logged=true; log_event(c,EVT_BUS_ERR,c->health.bus_fe); }
+    unsigned bus_want=bus_expected(c);
+    if(c->bus_length && ((!bus_want && c->bus_length>=BUS_BATCH) || age(c,c->bus_at)>=(bus_want ? 20u : T_BUS_FLUSH))) core_bus_flush(c);
+    if(!c->bus_fe_logged && (c->health.bus_fe>=16u || c->health.bus_ore>=16u || c->health.bus_ovf>=1u)) {
+        c->bus_fe_logged=true;
+        uint8_t arg=c->health.bus_ovf ? c->health.bus_ovf : (c->health.bus_ore>=16u ? c->health.bus_ore : c->health.bus_fe);
+        log_event(c,EVT_BUS_ERR,arg);
+    }
     if(c->out.beep && (int32_t)(c->now-c->beep_until)>=0) c->out.beep=false;
     /* Save once edits stop, and before power can be removed. */
     c->out.save=false;

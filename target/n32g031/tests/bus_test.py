@@ -85,14 +85,15 @@ def test_tx_pa14_and_long_frame(app):
     m.run(20)
     tx2 = bytes(rest[0] for _, k, *rest in m.log if k == 'tx2')
     assert tx2 == bytes([0xFF, 0x2E, 0x81, 0x01, 0x01, 0x7C]), tx2
-    # A 28-byte 0x2E frame is delivered intact in one 0xE9 packet (not split at 21 bytes).
+    # A 28-byte 0x2E frame at 38400 baud (7.3 ms) is delivered intact in one 0xE9 packet.
     long_frame = adapter(0x41, *range(24))
     assert len(long_frame) == 28
     m.log.clear()
     t0 = m.now
-    for b in long_frame:
+    for i, b in enumerate(long_frame):
+        while m.now < t0 + i * BYTE_MS:
+            m.step()
         m.bus(bytes([b]))
-        m.step()
     m.run(20)
     e9 = [bytes.fromhex(text[2:]) for _, text in heard(m, t0) if text.startswith('e9')]
     assert e9 == [long_frame], e9
