@@ -94,13 +94,13 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 
 | Offset | Field | Unit / Range | Default | Behavior when non-zero |
 |---|---|---|---|---|
-| `0` | `low_off` | ADC count (`0..255`) | `0` (stock `64`) | Supply threshold below which low-voltage timer starts |
+| `0` | `low_off` | ADC count (`0..255`) | `0` (stock `64`) | Supply threshold at or below which low-voltage timer starts |
 | `1` | `low_on` | ADC count (`0..255`, `>= low_off`) | `0` (stock `70`) | Supply threshold required to recover from low voltage |
 | `2` | `crank_ds` | `0.1 s` (`1..255` -> `0.1..25.5 s`) | `0` (stock `0.5 s`) | Low-supply debounce window for starter crank-dip ride-through |
 | `3` | `acc_grace_s` | Seconds (`1..255`) | `0` (stock `30 s`) | Persistent ACC-off suspend delay (still overridable by `0x7F`) |
 | `4` | `fan_on_c` | °C (`1..255`) | `0` (manual `0x7C`) | Enables closed-loop fan ON threshold |
 | `5` | `fan_off_c` | °C (`<= fan_on_c`) | `0` | Closed-loop fan OFF hysteresis threshold |
-| `6` | `mute_lead_ds` | `0.1 s` | `0` | Reserved for mute-lead sequencing |
+| `6` | `mute_lead_ds` | `0.1 s` | `0` | Mutes `PB6` early before ACC-off suspend transition |
 | `7` | `unmute_lag_ds` | `0.1 s` | `0` (stock `0.9 s`) | Delay before unmuting `PB6` after host ready |
 | `8` | `night_floor` | Percent (`0..100`) | `0` (off) | Minimum backlight % when headlights are on (`in.light < 128`) |
 | `9` | `fade_ms_10` | `10 ms` per 1% step | `0` (instant) | Smooth backlight fade interval |
@@ -170,4 +170,4 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 ## `0xF4`: Safe maintenance
 
 - `F4 01`: resets the 24-byte OpenFYT `Policy` struct to stock-identical defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
-- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x000001FF`) + ASCII version string.
+- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x000001FF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`).

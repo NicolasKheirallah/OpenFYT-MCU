@@ -23,7 +23,7 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 | PA11, PA12 | Infrared output, buzzer | NEC without carrier. 2 kHz for 60 ms |
 | PA9, PA10 | Host serial, 115200 8N1 | |
 | PA13 | Unknown. Shared with the debug port | Stays a debug pin for the first 10 s |
-| USART2 | Vehicle adapter | 9600 to 115200, set by the host |
+| USART2 | Vehicle adapter | 1200 to 230400 (default 38400), set by the host |
 
 ## Power
 

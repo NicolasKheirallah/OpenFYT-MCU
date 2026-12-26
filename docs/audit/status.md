@@ -37,7 +37,7 @@ The [N32G031 application](../../target/n32g031/README.md) covers more of these i
 
 No spare board will be used, so every physical step concerns the only unit and follows the [single-unit runbook](../single-unit-runbook.md). The next steps are its read-only stages: collect the matching original files, identify the board and record the serial link.
 
-**Baseline.** The available unit reports an older original build than the one used for comparison. The owner decided on 2026-12-26 to use the newest original build as the baseline, as an update of the older one. That the newer build suits this unit is assumed, not verified: its version text carries a tag that the unit's does not. The plan is therefore to bring the unit to that original build through the normal update route first, check every function, and only then consider the replacement. There is no image of the older build to go back to.
+**Baseline.** On 2026-12-26 the unit was updated through the official USB route to the `2026.07.21` MCU baseline (`NOR_53_L7870_N32P48F64_3G_E60`), and all hardware functions were verified working. The `2026.07.21` USB stick is retained as the stock restore stick.
 
 **Older original builds, compared in the model on 2026-12-26.** Each older build was run against the baseline build in the 86 scenarios. No build as old as the unit's was available.
 
@@ -53,4 +53,4 @@ No spare board will be used, so every physical step concerns the only unit and f
 
 So the baseline is not behaviorally identical to older builds. Check sleep, wake and supply behavior after an official update.
 
-**Android.** The unit's Android system and app package are from October 2024, for a 1280x720 display. The Android service studied for this project comes from a 2026 package for 2000x1200. What the unit's own service sends, including the frames that would confirm a trial, is unverified.
+**Android.** The unit has been updated to the 2026 baseline. Use `bench.py adb-check` (or `bench.py inspect-apk`) to confirm the running `com.syu.ms` service's handshake markers without needing a UART adapter.

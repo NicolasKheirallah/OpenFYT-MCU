@@ -174,11 +174,19 @@ static void extensions(void) {
     CHECK(!c.low && c.out.unmute==PIN_LOW);
     quiet.supply=200; run(50);
     CHECK(!c.low && c.out.unmute==PIN_HIGH);
-    /* Closed-loop thermal fan: 50 C -> off, 70 C -> on, 50 C -> off, 62 C + 60 s silence -> fail-safe on. */
+    /* Closed-loop thermal fan: fail-safe ON before first temp, 50 C -> off, 70 C -> on, 50 C -> off, 60 s silence -> fail-safe on. */
+    run(1); CHECK(c.out.fan==PIN_HIGH);
     SEND(0xF1,2,50); run(1); CHECK(c.out.fan==PIN_LOW);
     SEND(0xF1,2,70); run(1); CHECK(c.out.fan==PIN_HIGH);
     SEND(0xF1,2,50); run(1); CHECK(c.out.fan==PIN_LOW);
-    SEND(0xF1,2,62); run(60005); CHECK(c.out.fan==PIN_HIGH);
+    SEND(0xF1,2,40); run(60005); CHECK(c.out.fan==PIN_HIGH);
+    /* Invalid partial low_off (> default low_on=70), reserved offset, and unknown flags are rejected. */
+    SEND(0xF1,1,0,100); CHECK(c.set.policy.low_off==0);
+    SEND(0xF1,1,17,1); CHECK(c.set.policy.reserved[0]==0);
+    SEND(0xF1,1,16,0x80); CHECK(c.set.policy.flags==(POLICY_GAMMA|POLICY_CRANK_MUTE));
+    /* Persistent ACC grace survives 0x7F 0x00 0x00 reset. */
+    SEND(0xF1,1,3,45); CHECK(c.off_limit==45000u);
+    SEND(0x7F,0,0); CHECK(c.off_limit==45000u);
     /* Custom RGB + night dimming (light < 128). */
     SEND(0xF1,3,200,100,50,50);
     quiet.light=200; run(1);
@@ -188,14 +196,32 @@ static void extensions(void) {
     /* Gamma backlight + night floor (set backlight 10, night_floor 15 -> bl_shown fades toward 15, gamma=2). */
     SEND(0x0B,3,10); run(2000);
     CHECK(c.bl_shown==15 && c.out.backlight==2);
+    /* Steering double-click (34 k 3) when pressed twice within dblclick_ds (500 ms). */
+    SEND(0x01,0x10,1); run(50);
+    quiet.steering[0]=0x40; run(50); SEND(0x35,4); run(50);
+    quiet.steering[0]=0xFF; SEND(0x01,0x10,0); run(250);
+    drain();
+    quiet.steering[0]=0x40; for(int i=0;i<40;++i) core_tick(&c,&quiet);
+    quiet.steering[0]=0xFF; for(int i=0;i<40;++i) core_tick(&c,&quiet);
+    quiet.steering[0]=0x40; for(int i=0;i<40;++i) core_tick(&c,&quiet);
+    quiet.steering[0]=0xFF; for(int i=0;i<40;++i) core_tick(&c,&quiet);
+    drain();
+    CHECK(SAID(0x34,4,1) && SAID(0x34,4,3));
     /* F2 live diag, F3 black-box, F4 features & policy reset (and none spoof trial heard). */
     c.heard=0; drain();
     SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
     CHECK(c.heard==0);
     drain();
+    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,1,0x3F,2,40,0,0));
     CHECK(out_length>40);
+    /* mute_lead_ds extends reboot mute lead time past T_SHUTDOWN (1.0 s -> 1.5 s). */
+    SEND(0xF1,1,6,15);
+    SEND(0x01,0xAA,0x5D);
+    run(1200); CHECK(c.power==PWR_RUN && c.out.unmute==PIN_LOW);
+    run(400); CHECK(c.power==PWR_OFF);
+    /* Re-init and verify F4 01 policy reset. */
     SEND(0xF4,1);
-    CHECK(c.set.policy.crank_ds==0 && c.set.policy.fan_on_c==0 && c.set.policy.rgb[0]==0xFF);
+    CHECK(c.set.policy.crank_ds==0 && c.set.policy.fan_on_c==0 && c.set.policy.mute_lead_ds==0 && c.set.policy.rgb[0]==0xFF);
     /* Hardware emergency bootloader chord during first 3 s of boot. */
     Settings s; settings_default(&s); s.policy.flags=POLICY_HW_RECOVERY;
     core_init(&c,&s,"OpenFYT-chord");

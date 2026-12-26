@@ -90,7 +90,7 @@ if(OPENFYT_EMULATE)
     COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/build.py ${N32_OUT}
     DEPENDS ${N32_SOURCES} ${N32_DIR}/build.py prototype/runtime/crc.c prototype/runtime/crc.h
     VERBATIM)
-  add_custom_target(n32g031-image ALL DEPENDS ${N32_OUT}/openfyt.bin)
+  add_custom_target(n32g031-image ALL DEPENDS ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin)
   add_test(NAME n32g031-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/image_test.py ${N32_OUT}/openfyt.bin)
   add_test(NAME n32g031-control COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/control_test.py
     ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin)

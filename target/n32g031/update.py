@@ -5,12 +5,34 @@ module cannot reach hardware by itself. The unit's own updater speaks the same p
 and takes the same Stm32ud.bin file.
 """
 from build import CHECK_AT, CHECK_END, MAGIC, crc_of
-from machine import frame, frames
 
 BLOCK = 256
 HEADER_BLOCK = 2                 # The one the bootloader inspects before it erases anything.
 FAMILY = b'N32G031.Page0_5K.Flash64K.FYT.'
 ERRORS = {0xF001: 'image family rejected', 0xF002: 'image too large', 0xF004: 'flash write failed'}
+
+
+def frame(payload):
+    body = len(payload).to_bytes(2, 'big') + bytes(payload)
+    check = 0
+    for value in body:
+        check ^= value
+    return b'\x88\x55' + body + bytes([check])
+
+
+def frames(data):
+    """Split a byte stream into (payloads, leftover bytes)."""
+    out, junk, at = [], bytearray(), 0
+    while at < len(data):
+        if data[at:at + 2] == b'\x88\x55' and at + 5 <= len(data):
+            end = at + 5 + int.from_bytes(data[at + 2:at + 4], 'big')
+            if end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
+                out.append(bytes(data[at + 4:end - 1]))
+                at = end
+                continue
+        junk.append(data[at])
+        at += 1
+    return out, bytes(junk)
 
 
 class UpdateError(Exception):
@@ -22,13 +44,15 @@ def check_openfyt(image):
     magic = image[CHECK_AT:CHECK_AT + 4] == MAGIC
     if not magic and not image[0x280:0x300].startswith(b'OpenFYT'):
         return                                   # Either mark alone calls for the check.
+    if len(image) > 0xC000:
+        raise UpdateError('OpenFYT image exceeds 48 KiB limit (would overlap settings)')
     length = int.from_bytes(image[CHECK_AT + 4:CHECK_AT + 8], 'little')
     stored = int.from_bytes(image[CHECK_END - 4:CHECK_END], 'little')
     if not magic or length != len(image) or stored != crc_of(image):
         raise UpdateError('damaged OpenFYT image: its length or CRC-32 does not match. Build or copy it again')
 
 
-def blocks_of(update_file, limit=0xE000):
+def blocks_of(update_file, limit=0xD000):
     """Check an update file and return its application blocks."""
     if sum(update_file) & 0xFF != 0xFF:
         raise UpdateError('checksum mismatch')

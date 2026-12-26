@@ -34,13 +34,29 @@ def run(*args, answer=''):
 sim = 'sim:' + image
 code, text = run(sim, 'report')
 assert code == 0 and 'OpenFYT up' in text and '0 faults, storage empty' in text, text
+code, text = run(sim, 'diag')
+assert code == 0 and 'diag supply=' in text and 'bus_err=0' in text, text
+code, text = run(sim, 'blackbox')
+assert code == 0 and 'blackbox fault_pc=0x00000000' in text and 'events=' in text, text
+code, text = run(sim, 'features')
+assert code == 0 and 'features=0x000001FF' in text, text
+code, text = run(sim, 'config')
+assert code == 0 and 'policy low=' in text, text
+code, text = run(sim, 'temp', '68')
+assert code == 0 and 'soc temp 68 C' in text, text
+code, text = run(sim, 'rgb', '200', '100', '50', '--night', '40')
+assert code == 0 and 'rgb (200,100,50) night 40%' in text, text
 code, text = run(sim, 'set', 'brightness', '40')
 assert code == 0 and 'brightness 40' in text, text
+code, text = run(sim, 'watch', '--seconds', '0')
+assert code == 0, text
 code, text = run(sim, 'watch', '--seconds', '3')
 assert code == 0, text
 assert control.describe(b'\x01\0\0\x32').endswith('ignition off')
 assert control.describe(b'\x34\x05\x02').endswith('key 5 long')
-for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', '')):
+assert control.describe(b'\x34\x05\x03').endswith('key 5 double-click')
+for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', ''),
+            ('config', '20', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
     assert run(sim, *bad)[0] == 2, bad
 # Installation needs both files to be valid and the typed confirmation, before anything is opened.
 assert run('/nonexistent', 'install', update)[0] == 2

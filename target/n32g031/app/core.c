@@ -43,7 +43,10 @@ bool settings_valid(const Settings *s) {
     for(unsigned i=0;i<KEYS;++i) if(s->mode[i]>6) return false;
     if(s->policy.night_floor>100 || s->policy.rgb_night_pct>100) return false;
     if(s->policy.fan_on_c && s->policy.fan_off_c>s->policy.fan_on_c) return false;
-    if(s->policy.low_on && s->policy.low_off>s->policy.low_on) return false;
+    uint8_t lo=s->policy.low_off ? s->policy.low_off : SUPPLY_LOW;
+    uint8_t hi=s->policy.low_on ? s->policy.low_on : SUPPLY_OK;
+    if(lo>hi) return false;
+    if(s->policy.flags & ~(POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY)) return false;
     return true;
 }
 static void log_event(Core *c, uint8_t code, uint8_t arg) {
@@ -108,7 +111,7 @@ static uint8_t steering_match(const Core *c, const uint8_t *sample) {
         if(d<near) { second=near; near=d; best=k; } else if(d<second) second=d;
     }
     uint8_t tol=c->set.policy.key_tol ? c->set.policy.key_tol : 25;
-    return near<=tol && near<second-(second>2 ? 2 : 0) ? best : NONE;
+    return near<=tol && near<(second>2 ? second-2 : 0) ? best : NONE;
 }
 static uint8_t level_of(const uint8_t *sample) {
     uint8_t low=NONE;
@@ -353,12 +356,14 @@ static bool bus_send(Core *c, const uint8_t *data, unsigned n) {
     while(n--) c->bus_tx[c->bus_head++%BUS_SIZE]=*data++;
     return true;
 }
+static uint16_t sat16(uint32_t v) { return v>UINT16_MAX ? UINT16_MAX : (uint16_t)v; }
 static void send_health(Core *c) {
     const Health *h=&c->health;
     uint32_t up=c->now/1000;
+    uint16_t dropped=sat16(c->dropped), bad=sat16(c->bad_frames);
 #define TWO(v) (uint8_t)((v)>>8), (uint8_t)(v)
     const uint8_t report[]={1, h->reset_cause, h->storage, (uint8_t)c->power, TWO(h->boots), TWO(h->faults),
-        TWO(h->stack_free), TWO(up>>16), TWO(up), TWO(c->dropped), TWO(c->bad_frames),
+        TWO(h->stack_free), TWO(up>>16), TWO(up), TWO(dropped), TWO(bad),
         c->trial[0], c->trial[1], c->trial[2], c->trial[3]};
 #undef TWO
     send(c,0xF0,report,sizeof report);
@@ -367,11 +372,9 @@ static void update_thermal_fan(Core *c) {
     const Policy *pol=&c->set.policy;
     if(!pol->fan_on_c || c->power!=PWR_RUN) return;
     bool want=c->fan_auto;
-    if(c->temp_seen) {
-        if(age(c,c->temp_at)>=60000u && c->soc_temp+5u>=pol->fan_on_c) want=true;
-        else if(c->soc_temp>=pol->fan_on_c) want=true;
-        else if(c->soc_temp<=pol->fan_off_c) want=false;
-    }
+    if(!c->temp_seen || age(c,c->temp_at)>=60000u) want=true;
+    else if(c->soc_temp>=pol->fan_on_c) want=true;
+    else if(c->soc_temp<=pol->fan_off_c) want=false;
     if(want!=c->fan_auto) {
         c->fan_auto=want;
         log_event(c,want ? EVT_FAN_ON : EVT_FAN_OFF,c->soc_temp);
@@ -387,12 +390,14 @@ static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         const uint8_t *src=(const uint8_t *)pol;
         for(unsigned i=0;i<sizeof(Policy);++i) out[1+i]=src[i];
         send(c,0xF1,out,sizeof out);
-    } else if(p[0]==1 && n>=3 && p[1]<sizeof(Policy)) {
+    } else if(p[0]==1 && n>=3 && p[1]<17u) {
         Settings trial=c->set;
         ((uint8_t *)&trial.policy)[p[1]]=p[2];
         if(!settings_valid(&trial)) return;
+        uint8_t prev_fan=pol->fan_on_c;
         put(c,&((uint8_t *)pol)[p[1]],p[2]);
         if(p[1]==3 && c->acc) c->off_limit=default_off_limit(c);
+        if(p[1]==4 && prev_fan && !pol->fan_on_c && c->power==PWR_RUN) c->out.fan=PIN_HIGH;
         send(c,0xF1,(uint8_t[]){1,p[1],p[2]},3);
     } else if(p[0]==2 && n>=2) {
         c->soc_temp=p[1]; c->temp_at=c->now; c->temp_seen=true;
@@ -436,8 +441,10 @@ static void send_blackbox(Core *c) {
 static void maint_command(Core *c, const uint8_t *p, unsigned n) {
     if(n<1) return;
     if(p[0]==1) {
+        uint8_t prev_fan=c->set.policy.fan_on_c;
         policy_default(&c->set.policy);
         if(c->acc) c->off_limit=default_off_limit(c);
+        if(prev_fan && c->power==PWR_RUN) c->out.fan=PIN_HIGH;
         changed(c);
         send(c,0xF4,(uint8_t[]){1,0},2);
     } else if(p[0]==2) {
@@ -508,7 +515,7 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         if(n<2) break;
         unsigned minutes=(unsigned)p[0]<<8|p[1];
         /* With the ignition on: the delay for the next ignition-off only. Already off: suspend soon. */
-        if(c->acc) c->off_limit=minutes ? (minutes>1440 ? 1440 : minutes)*60000u-2000u : T_ACC_OFF;
+        if(c->acc) c->off_limit=minutes ? (minutes>1440 ? 1440 : minutes)*60000u-2000u : default_off_limit(c);
         else if(!p[0]) c->off_limit=age(c,c->off_since)+T_OFF_SOON;
         break;
     }
@@ -604,6 +611,7 @@ static void deep(Core *c) {
 }
 static void awake(Core *c) {
     c->cycles=0; c->out.sleep=false; c->out.camera=PIN_HIGH; c->out.fan=PIN_HIGH; c->out.panel=c->out.acc_out=PIN_LOW;
+    c->temp_seen=false; c->fan_auto=true;
     log_event(c,EVT_WAKE,0);
     if(c->out.spare!=PIN_RELEASED) c->out.spare=PIN_HIGH;
 }
@@ -626,7 +634,8 @@ static void power(Core *c) {
             c->started=true; c->out.power_key=PIN_HIGH; event(c,0,0,0x61);
         }
         if(c->heartbeat!=NONE && age(c,c->heartbeat_at)>=c->heartbeat*1000u+T_BEAT) { c->heartbeat=NONE; ask_reboot(c); }
-        if(c->reboot && age(c,c->reboot_at)>=T_SHUTDOWN) {
+        uint32_t t_lead=(uint32_t)c->set.policy.mute_lead_ds*100u;
+        if(c->reboot && age(c,c->reboot_at)>=(t_lead>T_SHUTDOWN ? t_lead : T_SHUTDOWN)) {
             event(c,0,0x12,0); event(c,0,0,0); cut(c,T_SUPPLY_CUT); break;
         }
         if(c->acc) {
@@ -675,12 +684,14 @@ static void outputs(Core *c) {
     const Policy *pol=&c->set.policy;
     bool on=c->power==PWR_RUN && c->acc && !c->soft && !c->low && !c->reboot && !c->soft_at;
     uint32_t t_unmute=pol->unmute_lag_ds ? (uint32_t)pol->unmute_lag_ds*100u : T_UNMUTE;
+    uint32_t t_lead=(uint32_t)pol->mute_lead_ds*100u;
+    bool lead_mute=t_lead && !c->acc && c->power==PWR_RUN && age(c,c->off_since)+t_lead>=c->off_limit;
     uint8_t s_low=pol->low_off ? pol->low_off : SUPPLY_LOW;
     bool crank_mute=(pol->flags&POLICY_CRANK_MUTE) && c->in.supply<=s_low;
     if(c->power==PWR_RUN) {
         if(c->acc && age(c,c->since)>=T_FIRST) c->out.acc_out=PIN_HIGH;
         c->out.camera=c->reverse ? PIN_LOW : PIN_HIGH;
-        c->out.unmute=on && !crank_mute && c->alive && !c->muted && age(c,c->mute_at)>=t_unmute ? PIN_HIGH : PIN_LOW;
+        c->out.unmute=on && !crank_mute && !lead_mute && c->alive && !c->muted && age(c,c->mute_at)>=t_unmute ? PIN_HIGH : PIN_LOW;
         update_thermal_fan(c);
         bool show=on && !c->ready && !c->reverse;
         /* The panel goes off a little after the ignition, even if the ignition returns meanwhile. */
@@ -722,7 +733,7 @@ static void color(Core *c) {
         {UP,LOW,UP}, {DOWN,DOWN,HIGH}, {UP,LOW,DOWN}, {DOWN,UP,LOW}, {UP,HIGH,UP}};
     if(!c->panel_on) { c->out.color[0]=c->out.color[1]=c->out.color[2]=0; return; }
     if(c->power!=PWR_RUN) return;
-    if(c->set.policy.rgb[0]!=NONE) {
+    if(c->set.policy.rgb[0]!=NONE && c->set.policy.rgb[1]!=NONE && c->set.policy.rgb[2]!=NONE) {
         uint8_t dim=c->set.policy.rgb_night_pct && c->set.policy.rgb_night_pct<100 && c->in.light<128
             ? c->set.policy.rgb_night_pct : 100;
         for(unsigned i=0;i<3;++i) c->out.color[i]=(uint8_t)((uint32_t)c->set.policy.rgb[i]*dim/100u);
@@ -810,7 +821,7 @@ void core_init(Core *c, const Settings *settings, const char *version) {
     c->bl_shown=c->set.backlight;
     c->steer_filter=(Debounce){NONE,NONE,0};
     for(unsigned r=0;r<PANEL_ROWS;++r) c->panel_filter[r]=(Debounce){IDLE,IDLE,0};
-    c->out.fan=PIN_HIGH; c->out.spare=PIN_RELEASED;
+    c->out.fan=PIN_HIGH; c->out.spare=PIN_RELEASED; c->fan_auto=true;
     c->out.panel=c->out.acc_out=PIN_LOW;
     log_event(c,EVT_BOOT,0);
     cut(c,T_SUPPLY_COLD);

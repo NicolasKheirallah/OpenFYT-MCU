@@ -54,6 +54,8 @@ def crc_of(image):
 
 def seal(image):
     """Store magic, length and CRC for the check at start-up."""
+    if len(image) < CHECK_END:
+        raise ValueError('image shorter than check header')
     image = bytearray(image.ljust(len(image) + 3 & ~3, b'\xff'))
     image[CHECK_AT:CHECK_AT + 8] = MAGIC + len(image).to_bytes(4, 'little')
     image[CHECK_END - 4:CHECK_END] = crc_of(image).to_bytes(4, 'little')
@@ -89,15 +91,36 @@ def build(out, define=()):
     return image
 
 
+def variant_defines(variant='NOR', e60=False, custom_version=None):
+    """Build C preprocessor defines for a given FYT MCU branch (NOR, SHTU, YIN, AYI, ...)."""
+    branch = variant.upper()
+    if not branch or len(branch) > 16 or not all(c.isalnum() or c == '_' for c in branch):
+        raise ValueError('variant must be 1 to 16 alphanumeric/underscore characters')
+    fam_tag = '*' if branch == 'NOR' else branch
+    family = 'N32G031.Page0_5K.Flash64K.FYT.%s.*' % fam_tag
+    if custom_version is not None:
+        version = custom_version
+    else:
+        suffix = '_E60' if e60 else ''
+        version = 'OpenFYT 0.1 %s_53_L7870_N32%s' % (branch, suffix)
+    return ('IMAGE_FAMILY="%s"' % family, 'VERSION_TEXT="%s"' % version)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--e60', action='store_true', help='include E60 (360-camera) tag in VERSION_TEXT')
-    parser.add_argument('--version', help='custom VERSION_TEXT string')
+    parser.add_argument('--variant', default='NOR', help='FYT MCU branch: NOR (default), SHTU, YIN, AYI, or custom')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--e60', action='store_true', help='include E60 (360-camera) tag in VERSION_TEXT')
+    group.add_argument('--version', help='custom VERSION_TEXT string (printable ASCII, < 128 bytes)')
     args = parser.parse_args()
-    defines = ()
-    if args.version:
-        defines = ('VERSION_TEXT="%s"' % args.version,)
-    elif args.e60:
-        defines = ('VERSION_TEXT="OpenFYT 0.1 NOR_53_L7870_N32_E60"',)
+    if args.version is not None:
+        if not args.version or len(args.version.encode('ascii', 'replace')) >= 128:
+            parser.error('--version must be 1 to 127 ASCII characters')
+        if any(ord(ch) < 32 or ord(ch) > 126 or ch in '"\\' for ch in args.version):
+            parser.error('--version must contain printable ASCII without quotes or backslashes')
+    try:
+        defines = variant_defines(args.variant, e60=args.e60, custom_version=args.version)
+    except ValueError as err:
+        parser.error(str(err))
     print('%d bytes of application' % len(build(args.out, define=defines)))

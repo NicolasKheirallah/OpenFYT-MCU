@@ -1,8 +1,11 @@
 """Read-only verification helpers for the single-unit bench runbook (Stages 0-6).
 
     python3 bench.py inspect-update Stm32ud.bin [--usb-dir /Volumes/USB]
+    python3 bench.py stamp-variant openfyt_Stm32ud.bin (--variant SHTU | --match-stock stock_Stm32ud.bin) -o Stm32ud.bin
     python3 bench.py inspect-capture [--host host_tx.bin] [--mcu mcu_tx.bin] [--hex]
     python3 bench.py inspect-dump dump1.bin [dump2.bin]
+    python3 bench.py inspect-apk com.syu.ms.apk
+    python3 bench.py adb-check [--serial ID] [--pull-apk com.syu.ms.apk]
 
 Pure Python standard library (no emulator packages needed). Never opens serial
 ports or writes to hardware. See docs/single-unit-runbook.md.
@@ -10,7 +13,11 @@ ports or writes to hardware. See docs/single-unit-runbook.md.
 import argparse
 import hashlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -74,10 +81,11 @@ def frames(data):
 
 
 def cstr(data, offset, size):
-    return data[offset:offset + size].split(b'\x00', 1)[0].decode('ascii', 'replace')
+    chunk = data[offset:offset + size].split(b'\x00', 1)[0].split(b'\xff', 1)[0]
+    return chunk.decode('ascii', 'replace')
 
 
-def validate_update_bytes(data, limit=0xE000):
+def validate_update_bytes(data, limit=0xD000):
     """Validate an N32G031 Stm32ud.bin update image and return its block count."""
     if not data or (sum(data) & 0xFF) != 0xFF:
         raise BenchError('checksum mismatch (byte sum does not end in 0xFF)')
@@ -91,12 +99,64 @@ def validate_update_bytes(data, limit=0xE000):
         raise BenchError('bad stack or entry address')
     has_magic = image[CHECK_AT:CHECK_AT + 4] == MAGIC
     if has_magic or image[0x280:0x300].startswith(b'OpenFYT'):
+        if len(image) > 0xC000:
+            raise BenchError('OpenFYT image exceeds 48 KiB limit (%d bytes)' % len(image))
         length = int.from_bytes(image[CHECK_AT + 4:CHECK_AT + 8], 'little')
         stored = int.from_bytes(image[CHECK_END - 4:CHECK_END], 'little')
         calc = zlib.crc32(image[:CHECK_END - 4] + image[CHECK_END:])
         if not has_magic or length != len(image) or stored != calc:
             raise BenchError('damaged OpenFYT image: length or CRC-32 mismatch')
     return (len(image) + BLOCK - 1) // BLOCK
+
+
+def family_variant(family):
+    """Extract branch name from 'N32G031.Page0_5K.Flash64K.FYT.<BRANCH>.*'."""
+    parts = family.split('.')
+    if len(parts) >= 5:
+        return 'NOR' if parts[4] == '*' else parts[4]
+    return 'unknown'
+
+
+def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=False):
+    """Retarget a built OpenFYT Stm32ud.bin to any N32G031 FYT variant without recompiling."""
+    data = Path(openfyt_path).read_bytes()
+    validate_update_bytes(data)
+    image = bytearray(data[:-1])
+    if image[CHECK_AT:CHECK_AT + 4] != MAGIC:
+        raise BenchError('input is not an OpenFYT image (missing OFCK metadata)')
+    if match_stock is not None:
+        stock_data = Path(match_stock).read_bytes()
+        validate_update_bytes(stock_data)
+        family_str = cstr(stock_data, 0x200, 64)
+        product_str = cstr(stock_data, 0x240, 64)
+        stock_ver = cstr(stock_data, 0x280, 128)
+        branch = family_variant(family_str)
+        use_e60 = e60 or ('E60' in stock_ver)
+    else:
+        branch = (variant or 'NOR').upper()
+        if not branch or len(branch) > 16 or not all(c.isalnum() or c == '_' for c in branch):
+            raise BenchError('variant must be 1 to 16 alphanumeric/underscore characters')
+        fam_tag = '*' if branch == 'NOR' else branch
+        family_str = 'N32G031.Page0_5K.Flash64K.FYT.%s.*' % fam_tag
+        product_str = cstr(image, 0x240, 64) or 'FYT-3000'
+        use_e60 = e60
+    version_str = 'OpenFYT 0.1 %s_53_L7870_N32%s' % (branch, '_E60' if use_e60 else '')
+    fam_b = family_str.encode('ascii')
+    prod_b = product_str.encode('ascii')
+    ver_b = version_str.encode('ascii')
+    if len(fam_b) >= 64 or len(prod_b) >= 64 or len(ver_b) >= 128:
+        raise BenchError('header string exceeds field capacity')
+    image[0x200:0x240] = fam_b.ljust(64, b'\x00')
+    image[0x240:0x280] = prod_b.ljust(64, b'\x00')
+    image[0x280:0x300] = ver_b.ljust(128, b'\x00')
+    image[CHECK_AT:CHECK_AT + 8] = MAGIC + len(image).to_bytes(4, 'little')
+    crc = zlib.crc32(image[:CHECK_END - 4] + image[CHECK_END:])
+    image[CHECK_END - 4:CHECK_END] = crc.to_bytes(4, 'little')
+    stamped = bytes(image) + bytes([~sum(image) & 0xFF])
+    validate_update_bytes(stamped)
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(out_path).write_bytes(stamped)
+    return inspect_update(out_path)
 
 
 def inspect_update(path, usb_dir=None):
@@ -124,6 +184,8 @@ def inspect_update(path, usb_dir=None):
                 usb_issues.append('missing lsec6318update in USB root')
             if 'stm32ud.bin' not in entries:
                 usb_issues.append('missing Stm32ud.bin in USB root')
+            elif entries['stm32ud.bin'].read_bytes() != data:
+                usb_issues.append('Stm32ud.bin in USB root does not match inspected file')
             for bad, reason in FORBIDDEN_USB_FILES.items():
                 if bad in entries:
                     usb_issues.append('FORBIDDEN file present (%s): %s' % (entries[bad].name, reason))
@@ -138,6 +200,7 @@ def inspect_update(path, usb_dir=None):
         'sha256': hashlib.sha256(data).hexdigest(),
         'checksum_byte_sum': sum(data) & 0xFF,
         'family': family,
+        'variant': family_variant(family),
         'product': product,
         'version': version,
         'has_l7870': '_L7870_' in version,
@@ -150,8 +213,11 @@ def _read_stream(path, is_hex=False):
     raw = Path(path).read_bytes()
     if not is_hex:
         return raw
-    tokens = re.findall(r'\b[0-9a-fA-F]{2}\b', raw.decode('ascii', 'ignore'))
-    return bytes(int(t, 16) for t in tokens)
+    out = bytearray()
+    for token in raw.decode('ascii', 'ignore').replace(',', ' ').split():
+        if re.fullmatch(r'(?:0[xX])?[0-9a-fA-F]{2}', token):
+            out.append(int(token, 16))
+    return bytes(out)
 
 
 def describe_host(payload):
@@ -278,6 +344,101 @@ def inspect_dump(dump1_path, dump2_path=None):
     }
 
 
+def inspect_apk(apk_path):
+    """Static read-only check of a pulled FYT com.syu.ms APK (no UART adapter needed)."""
+    path = Path(apk_path)
+    raw = path.read_bytes()
+    with zipfile.ZipFile(path) as zf:
+        dex_names = sorted(n for n in zf.namelist() if n.endswith('.dex'))
+        if not dex_names:
+            raise BenchError('no classes*.dex found in %s' % path)
+        blob = b''.join(zf.read(n) for n in dex_names)
+    markers = {
+        'ttyS2': blob.count(b'/dev/ttyS2'),
+        'ro_fyt_platform': blob.count(b'ro.fyt.platform'),
+        'ro_fyt_mcu_type': blob.count(b'ro.fyt.mcu_type'),
+        'e60_tag': blob.count(b'E60'),
+        'host_up_60': blob.count(b'\x01\xaa\x60'),
+        'host_up_56': blob.count(b'\x01\xaa\x56'),
+        'handover_eb0001': blob.count(b'\xeb\x00\x01'),
+    }
+    return {
+        'path': str(path),
+        'size': len(raw),
+        'sha256': hashlib.sha256(raw).hexdigest(),
+        'dex_files': dex_names,
+        'markers': markers,
+        'has_host_up': bool(markers['host_up_60'] or markers['host_up_56']),
+        'has_handover': bool(markers['handover_eb0001']),
+    }
+
+
+def find_adb():
+    found = shutil.which('adb')
+    if found:
+        return found
+    for candidate in (
+        Path.home() / 'Library/Android/sdk/platform-tools/adb',
+        Path.home() / 'Android/Sdk/platform-tools/adb',
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    raise BenchError('adb not found in PATH or Android SDK platform-tools')
+
+
+def _adb_run(adb_bin, serial, *args, timeout=15):
+    cmd = [adb_bin]
+    if serial:
+        cmd += ['-s', serial]
+    cmd += list(args)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return res.returncode, res.stdout.strip(), res.stderr.strip()
+
+
+def adb_check(serial=None, pull_apk=None, adb_bin=None):
+    """Run Stage 1 ADB checks and inspect the unit's live com.syu.ms APK (read-only)."""
+    adb = adb_bin or find_adb()
+    code, out, err = _adb_run(adb, serial, 'get-state')
+    if code != 0 or out != 'device':
+        raise BenchError('no ADB device ready (%s). Connect USB or run: adb connect <unit-ip>:5555' % (err or out))
+    props = {}
+    for prop in ('ro.fyt.platform', 'ro.fyt.mcu_type', 'ro.build.fingerprint', 'ro.build.display.id', 'ro.product.model'):
+        _, val, _ = _adb_run(adb, serial, 'shell', 'getprop', prop)
+        props[prop] = val
+    _, tty, _ = _adb_run(adb, serial, 'shell', 'ls', '-l', '/dev/ttyS2')
+    _, pkg_out, _ = _adb_run(adb, serial, 'shell', 'pm', 'path', 'com.syu.ms')
+    apk_remote = None
+    for line in pkg_out.splitlines():
+        if line.startswith('package:'):
+            apk_remote = line.split('package:', 1)[1].strip()
+            break
+    rc_su, su_out, _ = _adb_run(adb, serial, 'shell', 'su', '-c', 'id')
+    has_root = rc_su == 0 and 'uid=0' in su_out
+    apk_info = None
+    if apk_remote:
+        if pull_apk is not None:
+            dest = Path(pull_apk)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            rc_pull, _, err_pull = _adb_run(adb, serial, 'pull', apk_remote, str(dest), timeout=60)
+            if rc_pull != 0:
+                raise BenchError('failed to pull %s: %s' % (apk_remote, err_pull))
+            apk_info = inspect_apk(dest)
+        else:
+            with tempfile.TemporaryDirectory() as td:
+                dest = Path(td) / 'com.syu.ms.apk'
+                rc_pull, _, _ = _adb_run(adb, serial, 'pull', apk_remote, str(dest), timeout=60)
+                if rc_pull == 0 and dest.is_file():
+                    apk_info = inspect_apk(dest)
+                    apk_info['path'] = apk_remote
+    return {
+        'props': props,
+        'ttyS2': tty,
+        'apk_remote': apk_remote,
+        'has_root': has_root,
+        'apk_info': apk_info,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -285,6 +446,14 @@ def main(argv=None):
     u = sub.add_parser('inspect-update', help='verify a Stm32ud.bin file (Stage 0 / Stage 5)')
     u.add_argument('file', type=Path)
     u.add_argument('--usb-dir', type=Path, help='optional FAT32 USB root directory to check')
+
+    sv = sub.add_parser('stamp-variant', help='retarget an OpenFYT Stm32ud.bin to any variant (SHTU, YIN, AYI, or --match-stock)')
+    sv.add_argument('file', type=Path, help='built OpenFYT Stm32ud.bin')
+    sv_src = sv.add_mutually_exclusive_group(required=True)
+    sv_src.add_argument('--variant', help='target branch name (e.g. NOR, SHTU, YIN, AYI)')
+    sv_src.add_argument('--match-stock', type=Path, help='copy family, product, and E60 tag from a stock Stm32ud.bin')
+    sv.add_argument('--e60', action='store_true', help='force E60 (360-camera) tag in VERSION_TEXT')
+    sv.add_argument('-o', '--output', type=Path, required=True, help='output Stm32ud.bin path')
 
     c = sub.add_parser('inspect-capture', help='analyze passive UART capture files (Stage 2 / 4 / 6)')
     c.add_argument('--host', type=Path, help='capture of SoC->MCU line (PA10)')
@@ -295,6 +464,13 @@ def main(argv=None):
     d = sub.add_parser('inspect-dump', help='verify 64 KiB SWD flash dump(s) (Stage 3)')
     d.add_argument('dump1', type=Path)
     d.add_argument('dump2', type=Path, nargs='?')
+
+    a = sub.add_parser('inspect-apk', help='inspect a pulled com.syu.ms APK for handshake markers (no UART needed)')
+    a.add_argument('apk', type=Path)
+
+    adb_p = sub.add_parser('adb-check', help='run Stage 1 ADB checks and inspect live com.syu.ms APK (read-only)')
+    adb_p.add_argument('--serial', help='optional ADB device serial or ip:port')
+    adb_p.add_argument('--pull-apk', type=Path, help='save pulled com.syu.ms APK to this path')
 
     args = parser.parse_args(argv)
     if args.cmd == 'inspect-update':
@@ -307,6 +483,7 @@ def main(argv=None):
         print('Size:     %d bytes (%d B app, %d blocks)' % (info['size'], info['app_size'], info['blocks']))
         print('SHA-256:  %s' % info['sha256'])
         print('Byte sum: 0x%02X (ok)' % info['checksum_byte_sum'])
+        print('Variant:  %s' % info['variant'])
         print('Family:   %s' % info['family'])
         print('Product:  %s' % info['product'])
         print('Version:  %s' % info['version'])
@@ -316,10 +493,28 @@ def main(argv=None):
             print('USB FAIL: %s' % issue)
         return 1 if info['usb_issues'] or not info['has_l7870'] else 0
 
+    if args.cmd == 'stamp-variant':
+        try:
+            info = stamp_variant(args.file, args.output, variant=args.variant, match_stock=args.match_stock, e60=args.e60)
+        except (OSError, BenchError) as err:
+            print('FAIL: %s' % err, file=sys.stderr)
+            return 1
+        print('Stamped:  %s' % info['path'])
+        print('Variant:  %s' % info['variant'])
+        print('Family:   %s' % info['family'])
+        print('Version:  %s' % info['version'])
+        print('SHA-256:  %s' % info['sha256'])
+        print('Byte sum: 0x%02X (ok)' % info['checksum_byte_sum'])
+        return 0
+
     if args.cmd == 'inspect-capture':
         if not args.host and not args.mcu:
             parser.error('provide at least one of --host or --mcu')
-        res = inspect_capture(args.host, args.mcu, args.hex)
+        try:
+            res = inspect_capture(args.host, args.mcu, args.hex)
+        except OSError as err:
+            print('FAIL: %s' % err, file=sys.stderr)
+            return 1
         if args.frames:
             for p in res['host_frames']:
                 print('HOST->MCU  %s' % describe_host(p))
@@ -338,9 +533,48 @@ def main(argv=None):
             print('Update succeeded:  %s' % ('yes (EA F0 05)' if res['update_succeeded'] else 'no'))
         if res['trial_confirmed']:
             print('Trial report:      CONFIRMED')
+        return 0 if (res['host_frames'] or res['mcu_frames']) else 1
+
+    if args.cmd == 'inspect-apk':
+        try:
+            info = inspect_apk(args.apk)
+        except (OSError, zipfile.BadZipFile, BenchError) as err:
+            print('FAIL: %s' % err, file=sys.stderr)
+            return 1
+        m = info['markers']
+        print('APK:          %s (%d bytes)' % (info['path'], info['size']))
+        print('SHA-256:      %s' % info['sha256'])
+        print('DEX files:    %s' % ', '.join(info['dex_files']))
+        print('/dev/ttyS2:   %d refs' % m['ttyS2'])
+        print('FYT props:    ro.fyt.platform=%d, ro.fyt.mcu_type=%d, E60=%d' % (
+            m['ro_fyt_platform'], m['ro_fyt_mcu_type'], m['e60_tag']))
+        print('Host up:      01 AA 60=%d, 01 AA 56=%d' % (m['host_up_60'], m['host_up_56']))
+        print('Handover:     EB 00 01=%d' % m['handover_eb0001'])
+        return 0 if info['has_host_up'] else 1
+
+    if args.cmd == 'adb-check':
+        try:
+            res = adb_check(serial=args.serial, pull_apk=args.pull_apk)
+        except (OSError, zipfile.BadZipFile, subprocess.SubprocessError, BenchError) as err:
+            print('FAIL: %s' % err, file=sys.stderr)
+            return 1
+        for k, v in res['props'].items():
+            print('%-22s %s' % (k + ':', v or '(empty)'))
+        print('%-22s %s' % ('/dev/ttyS2:', res['ttyS2'] or '(missing)'))
+        print('%-22s %s' % ('com.syu.ms:', res['apk_remote'] or '(not found)'))
+        print('%-22s %s' % ('Root (su):', 'yes' if res['has_root'] else 'no'))
+        if res['apk_info']:
+            m = res['apk_info']['markers']
+            print('APK SHA-256:           %s' % res['apk_info']['sha256'])
+            print('APK handshake:         01 AA 60=%d, 01 AA 56=%d, EB 00 01=%d, E60=%d' % (
+                m['host_up_60'], m['host_up_56'], m['handover_eb0001'], m['e60_tag']))
         return 0
 
-    res = inspect_dump(args.dump1, args.dump2)
+    try:
+        res = inspect_dump(args.dump1, args.dump2)
+    except OSError as err:
+        print('FAIL: %s' % err, file=sys.stderr)
+        return 1
     print('Size:       %d bytes (%s)' % (res['size'], 'ok' if res['size_ok'] else 'EXPECTED 65536'))
     print('SHA-256:    %s' % res['sha256'])
     if res['identical'] is not None:

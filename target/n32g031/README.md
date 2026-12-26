@@ -12,8 +12,16 @@ Needs Clang, ld.lld, Python 3.9+ and `prototype/virtual/requirements.txt`.
 
 ```sh
 python3 build.py out
+python3 build.py out-shtu --variant SHTU --e60
 python3 tests/image_test.py out/openfyt.bin
 python3 tests/control_test.py out/openfyt.bin out/Stm32ud.bin
+python3 bench.py inspect-update out/Stm32ud.bin
+```
+
+You can also retarget a prebuilt `Stm32ud.bin` to another FYT branch (`SHTU`, `YIN`, `AYI`, or any stock image) without recompiling:
+
+```sh
+python3 bench.py stamp-variant out/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o out-matched/Stm32ud.bin
 ```
 
 `out/Stm32ud.bin` is the update file. With `-DOPENFYT_EMULATE=ON`, CTest runs everything. If you have an original image, pass it to compare both firmwares in about 90 scenarios and to test installing and going back:
@@ -40,7 +48,7 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 
 | File | Content |
 |---|---|
-| app/core.c | All behavior, without hardware access. Also runs inside MCU Desk |
+| app/core.c | All behavior, without hardware access. Also runs inside MCU Desk (companion Android simulator app) |
 | app/board.c | Registers, interrupts, watchdog, recovery |
 | app/store.c | Settings log in four flash pages (`0x0800E000`–`0x0800E7FF`) |
 | app/import.c | One-time, read-only import of original settings from `0x0800F000` |
@@ -50,7 +58,8 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 | scenario.c, scenarios/ | Timestamped [scenarios](scenarios/README.md) with expectations, shared with MCU Desk |
 | machine.py | Chip model used by the tests |
 | update.py, control.py | Update protocol, and the computer tool |
-| bench.py | Read-only verifier for update files, UART captures and 64 KiB SWD dumps |
+| bench.py | Read-only verifier for update files, UART captures, SWD dumps, ADB/APK checks, and variant stamping |
+| bench/ | Read-only OpenOCD SWD backup scripts (`n32g031-swd.cfg`, `g1-backup.tcl`) |
 
 ## Before a first installation
 

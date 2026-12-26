@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         cc: [gcc, clang]
@@ -17,18 +17,21 @@ jobs:
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j 4
   sanitize:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        type: [Debug, Release]
     env:
       CC: clang
       CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j 4
   # Runs the virtual Cortex-M0 image and the N32G031 application in emulators. Nothing is published.
   virtual:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CC: clang
     steps:
@@ -42,4 +45,3 @@ jobs:
       - run: cmake -S . -B build-m0 -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python)"
       - run: cmake --build build-m0
       - run: ctest --test-dir build-m0 --output-on-failure -j 4
-      - run: ctest --test-dir build-m0 -R cortex-m0 -V

@@ -204,7 +204,7 @@ class Machine:
             value = {0: self.ports[name]['mode'], 0x10: self._levels(name),
                      0x14: self.ports[name]['out']}.get(reg, value)
         elif word == RCC:
-            value |= (value & 1 or 1) << 1 | (value >> 24 & 1) << 25 | (value >> 16 & 1) << 17
+            value = value & ~0x02020002 | (value & 1 or 1) << 1 | (value >> 24 & 1) << 25 | (value >> 16 & 1) << 17
         elif word == RCC + 4:
             value = value & ~0xC008 | (value & 1) << 3 | (value >> 1 & 3) << 14
         elif word == RCC + 0x20:

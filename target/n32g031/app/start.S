@@ -53,5 +53,21 @@ reset_handler:
 .type fault_handler, %function
 .thumb_func
 fault_handler:
-    mov r0, sp
+    mov r3, sp
+    movs r0, #0
+    movs r1, #0
+    ldr r2, =0x20000000
+    cmp r3, r2
+    blo 1f
+    ldr r2, =_stack
+    subs r2, r2, #32
+    cmp r3, r2
+    bhi 1f
+    movs r2, #3
+    tst r3, r2
+    bne 1f
+    ldr r0, [r3, #20]
+    ldr r1, [r3, #24]
+1:  ldr r2, =_stack
+    mov sp, r2
     bl fault_capture

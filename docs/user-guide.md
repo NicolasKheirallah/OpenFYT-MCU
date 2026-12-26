@@ -10,7 +10,7 @@ OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB fl
 |---|---|
 | Platform / SoC | FYT `(63)6318` / `UIS7870SC` |
 | MCU | Nations `N32G031`, 48-pin, 64 KiB flash, 8 KiB SRAM (`N32P48F64`) |
-| Firmware branch | `NOR_53_L7870` (generic/public FYT branch) |
+| Firmware branch | `NOR` (generic `*`), `SHTU`, `YIN`, `AYI`, or any custom `L7870` branch via `--variant` / `stamp-variant` |
 | Host UART | `USART1` (`PA9`/`PA10`), `115200 8N1` |
 | CAN-box UART | `USART2`, configurable `1200`–`230400` bps (default `38400`) |
 
@@ -30,13 +30,26 @@ python3 target/n32g031/build.py out
 python3 target/n32g031/build.py out-e60 --e60
 ```
 
+`SHTU` (or `YIN` / `AYI` / custom) variant:
+
+```sh
+python3 target/n32g031/build.py out-shtu --variant SHTU --e60
+```
+
+Retarget an existing built OpenFYT `Stm32ud.bin` to any variant without recompiling (or auto-match your unit's stock `Stm32ud.bin` header, product, and `E60` tag):
+
+```sh
+python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --variant SHTU --e60 -o out-shtu/Stm32ud.bin
+python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o out-matched/Stm32ud.bin
+```
+
 Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
 
 ```sh
 python3 target/n32g031/build.py out-custom --version "OpenFYT 0.1 NOR_53_L7870_N32_E60"
 ```
 
-Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with trailing `0xFF` checksum byte), and enforces a hard 48 KiB (`0xC000`) application size limit.
+Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and enforces a hard 48 KiB (`0xC000`) application size limit.
 
 ## Verifying update files and USB sticks
 
@@ -55,6 +68,20 @@ This verifies:
 - Full-image CRC-32 (`OFCK` metadata) for OpenFYT builds.
 - Presence of the `_L7870_` tag in the version string at `0x280`.
 - Clean USB root containing `lsec6318update` and `Stm32ud.bin`, with no `AllAppUpdateA13.bin`, `config.txt`, `rebootaftermcuupdate.txt`, or unexpected subfolders.
+
+## Checking your unit over ADB (no UART adapter needed)
+
+If your head unit is reachable over USB or Wi-Fi ADB (`adb connect <unit-ip>:5555`), run the read-only ADB check to collect Stage 1 properties, check `/dev/ttyS2`, and inspect your live `com.syu.ms` service for the `01 AA 60`/`56`, `EB 00 01`, and `E60` markers:
+
+```sh
+python3 target/n32g031/bench.py adb-check --pull-apk ./com.syu.ms.apk
+```
+
+You can also inspect any previously pulled `com.syu.ms` APK offline:
+
+```sh
+python3 target/n32g031/bench.py inspect-apk ./com.syu.ms.apk
+```
 
 ## Analyzing passive UART captures and SWD dumps
 
@@ -110,7 +137,7 @@ python3 target/n32g031/control.py PORT config 16 3
 # Persistent 60-second ACC-off suspend grace (offset 3 = 60 s)
 python3 target/n32g031/control.py PORT config 3 60
 
-# Closed-loop SoC cooling fan: ON at 65 C (offset 4), OFF at 55 C (offset 5)
+# Closed-loop SoC cooling fan: ON at 65 C (offset 4), OFF at 55 C (offset 5); control.py temp accepts 0-150 C
 python3 target/n32g031/control.py PORT config 4 65
 python3 target/n32g031/control.py PORT config 5 55
 python3 target/n32g031/control.py PORT temp 68

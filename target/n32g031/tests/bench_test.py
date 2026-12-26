@@ -3,13 +3,15 @@ import io
 import struct
 import sys
 import tempfile
+import zipfile
+import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import bench  # noqa: E402
-from bench import FAMILY, frame  # noqa: E402
+from bench import CHECK_AT, CHECK_END, FAMILY, MAGIC, frame  # noqa: E402
 
 
 def make_stock_update(version=b'2025.06.04 12:00:00 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT'):
@@ -64,6 +66,12 @@ def test_inspect_update_and_usb(tmp):
     (usb / 'lsec6318update').write_bytes(b'updater')
     code, out, _ = run_cli('inspect-update', str(usb / 'Stm32ud.bin'), '--usb-dir', str(usb))
     assert code == 0 and 'USB FAIL' not in out, out
+
+    # USB mismatch detection: different Stm32ud.bin on USB must fail.
+    (usb / 'Stm32ud.bin').write_bytes(tag3g.read_bytes())
+    code, out, _ = run_cli('inspect-update', str(good), '--usb-dir', str(usb))
+    assert code == 1 and 'does not match' in out, out
+    (usb / 'Stm32ud.bin').write_bytes(good.read_bytes())
 
     (usb / 'AllAppUpdateA13.bin').write_bytes(b'x')
     (usb / 'config.txt').write_bytes(b'x')
@@ -123,12 +131,60 @@ def test_inspect_dump(tmp):
     assert code == 1 and 'MISMATCH' in out and 'Stage 3:    NO-GO' in out, out
 
 
+def test_inspect_apk(tmp):
+    apk = tmp / 'com.syu.ms.apk'
+    dex = b'dex\n035\x00/dev/ttyS2\x00ro.fyt.platform\x00ro.fyt.mcu_type\x00E60\x00\x01\xaa\x60\x01\xaa\x56\xeb\x00\x01'
+    with zipfile.ZipFile(apk, 'w') as zf:
+        zf.writestr('classes.dex', dex)
+    code, out, _ = run_cli('inspect-apk', str(apk))
+    assert code == 0 and '01 AA 60=1' in out and 'EB 00 01=1' in out and 'E60=1' in out, out
+
+    empty_apk = tmp / 'empty.apk'
+    with zipfile.ZipFile(empty_apk, 'w') as zf:
+        zf.writestr('AndroidManifest.xml', b'x')
+    code, _, err = run_cli('inspect-apk', str(empty_apk))
+    assert code == 1 and 'no classes*.dex' in err, err
+
+
+def test_stamp_variant(tmp):
+    # Synthetic OpenFYT image with valid OFCK CRC-32.
+    img = bytearray(b'\xff' * 0x1000)
+    struct.pack_into('<II', img, 0, 0x20002000, 0x08002101)
+    img[0x200:0x200 + len(FAMILY) + 3] = FAMILY + b'*.*'
+    img[0x240:0x248] = b'FYT-3000'
+    ver = b'OpenFYT 0.1 NOR_53_L7870_N32'
+    img[0x280:0x280 + len(ver) + 1] = ver + b'\x00'
+    img[CHECK_AT:CHECK_AT + 8] = MAGIC + len(img).to_bytes(4, 'little')
+    crc = zlib.crc32(img[:CHECK_END - 4] + img[CHECK_END:])
+    img[CHECK_END - 4:CHECK_END] = crc.to_bytes(4, 'little')
+    base = tmp / 'openfyt_nor.bin'
+    base.write_bytes(bytes(img) + bytes([~sum(img) & 0xFF]))
+
+    # Explicit --variant SHTU --e60.
+    out_shtu = tmp / 'openfyt_shtu.bin'
+    code, out, _ = run_cli('stamp-variant', str(base), '--variant', 'SHTU', '--e60', '-o', str(out_shtu))
+    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32_E60' in out, out
+    code, out, _ = run_cli('inspect-update', str(out_shtu))
+    assert code == 0 and 'Variant:  SHTU' in out, out
+
+    # Dynamic --match-stock against a stock SHTU image.
+    stock_shtu = tmp / 'stock_shtu.bin'
+    s = bytearray(make_stock_update(b'2025.06.16 11:54:57 SHTU_53_L7870_N32P48F64_3G_E60_V:1.0')[:-1])
+    s[0x200:0x240] = b'N32G031.Page0_5K.Flash64K.FYT.SHTU.*'.ljust(64, b'\x00')
+    stock_shtu.write_bytes(bytes(s) + bytes([~sum(s) & 0xFF]))
+    out_match = tmp / 'openfyt_matched.bin'
+    code, out, _ = run_cli('stamp-variant', str(base), '--match-stock', str(stock_shtu), '-o', str(out_match))
+    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32_E60' in out, out
+
+
 def main():
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         test_inspect_update_and_usb(tmp)
         test_inspect_capture(tmp)
         test_inspect_dump(tmp)
+        test_inspect_apk(tmp)
+        test_stamp_variant(tmp)
     print('bench_test: ok')
 
 

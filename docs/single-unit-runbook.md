@@ -4,33 +4,22 @@
 
 Labels: **[static]** read from vendor files or source, **[emulator]** run in the machine model, **[inferred]**, **[unknown]**.
 
-## Which stock file this runbook uses
+## Current unit baseline (Stage 4 complete)
 
-The unit's version screen shows the `2023.10.19` build with the text `N32P48F64_E60`. No copy of that build has been found. The owner has chosen the official **2026.07.21** package (`N32P48F64_3G_E60`) as the file to install in stage 4 and to restore in stage 7.
+The unit has been updated from its original `2023.10.19` build to the official **2026.07.21** MCU (`2026.07.21 17:25:34 NOR_53_L7870_N32P48F64_3G_E60_V:1.0_FYT`), and all core functions (power, sleep/wake, reverse, keys, brightness, sound/mute, amp, radio/DSP, handbrake, and fan) were verified working. That verified `FYTMCU` USB stick is kept untouched as the Stage 7 restore stick.
 
-- **That this build suits the unit is the owner's assumption.** Its text has a `3G` tag that the unit's own version does not. What the tag means for the board is not known. [unknown]
-- **There is no way back to the 2023 build** unless stage 3 gives a full dump, and restoring a dump has no tested procedure.
-- The replacement has been compared with the 2026.07.21 build only, never with the 2023 build.
-- This is a choice of file, not approval to write it.
+- The replacement firmware in `target/n32g031` was modeled and compared against this exact `2026.07.21` build.
+- **Take only the MCU files from any `2000x1200` package** (`Stm32ud.bin` and `lsec6318update`). Never copy `AllAppUpdateA13.bin` or `config.txt` from a `2000x1200` package onto a `1280x720` LVDS unit (`L10P8-LVDS_1280x720`). [inferred]
+- `E60` is present in the `2026.07.21` MCU string. The Android service looks for it when a 360-degree camera is set up. [static]
+- `(63)6318` on the Platform line is the FYT 7870 platform designation, not the reseller `fytmanufacturer` ID.
 
-What the unit's version screen reports, as given by the owner:
-
-| Part | Version |
+| Part | Unit hardware / baseline |
 |---|---|
-| MCU | `2023.10.19 16:26:35 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT` |
-| System (Android 13) | `2024-10-25 12:29:21` (`TP1A.220624.014 release-keys`) |
-| App package | `1280x720 2024-10-14 13:54:22` |
-| Kernel | `#18 SMP PREEMPT Fri Oct 25 10:59:39 CST 2024` |
-| Bluetooth | `BLINK_2161_V5.0_RELEASE/2024:08:29:21:00:48` |
+| MCU (current, Stage 4 verified) | `2026.07.21 17:25:34 NOR_53_L7870_N32P48F64_3G_E60_V:1.0_FYT` |
 | Platform / SoC | `(63)6318 F Full Band carplay3` / `UIS7870SC` (8 GB RAM / 256 GB storage) |
 | Display / Touch | `1280x720` LVDS (`blen L10P8-LVDS_1280x720_JE_460_d_noint`) / Goodix `911_1060` |
 | Radio / Audio | `tda7708_7708L(0)` / `dsp41` |
-
-- **`NOR` branch and newer public `NOR` builds:** `NOR` is the generic/public FYT branch (not locked to `YIN`, `AYI`, or `SHTU`). Newer public `NOR_53_L7870` MCU builds exist online (for example `2024.06.14`, `MCU_NOR_20250604.zip`, and a `2025_07_29` public FYT 7870 package) and avoid the unknown `3G` tag present in `2026.07.21` (`N32P48F64_3G_E60`). However, the replacement in `target/n32g031` has only been modeled and compared against the `2026.07.21` build, never against `2023.10.19` or those intermediate `NOR` builds.
-- **Platform string note:** `(63)6318` on the Platform line is the FYT 7870 platform designation, not the reseller `fytmanufacturer` ID (different resellers, including Mekede `fytmanufacturer=116`, also show `(63)6318`).
-- **Take only the MCU files from any package.** Most public FYT 7870 packages (including the 2026 full package kept for research) are built for `2000x1200` MIPI screens. Copy only `Stm32ud.bin` and `lsec6318update` to the FAT32 USB root — installing `AllAppUpdateA13.bin` or `config.txt` from a `2000x1200` package on this `1280x720` LVDS unit (`L10P8-LVDS_1280x720`) can break display scaling or panel initialization. [inferred]
-- The Android findings marked [static] come from that 2026 package. This unit runs apps from October 2024, which may behave differently. [unknown]
-- `E60` is present in both MCU texts. The Android service looks for it when a 360-degree camera is set up. [static]
+| Bluetooth | `BLINK_2161_V5.0_RELEASE` |
 
 ## What can and cannot be recovered
 
@@ -69,13 +58,10 @@ The stock update file holds the application only. It does not hold the resident 
 ## Stage 1. Identify the unit (read-only)
 
 1. In Android's information screen, write down the full MCU version text.
-2. With ADB, if it is already enabled (untested on this unit):
+2. With ADB, if it is already enabled (USB or Wi-Fi `adb connect <ip>:5555`), run the read-only helper to collect all Stage 1 properties and inspect your unit's live `com.syu.ms` APK for the `01 AA 60`/`56` and `EB 00 01` handshake markers without needing a UART adapter:
 
    ```sh
-   adb shell getprop ro.fyt.platform
-   adb shell getprop ro.fyt.mcu_type
-   adb shell getprop ro.build.fingerprint
-   adb shell ls -l /dev/ttyS2
+   python3 target/n32g031/bench.py adb-check --pull-apk ./com.syu.ms.apk
    ```
 
 3. Open the unit with power removed. Photograph both sides of the board and the controller marking.
@@ -90,7 +76,7 @@ Record a cold start, a normal restart of Android, ACC off and ACC on. Frames are
 
 Check in the capture:
 
-- Android sends `01 AA 60` (or `01 AA 56`) **and** `01 00 00` after each cold start. The replacement's trial mode (under development) needs both to confirm itself. Whether the factory service sends both every time is [unknown].
+- Android sends `01 AA 60` (or `01 AA 56`) **and** `01 00 00` after each cold start. The replacement's trial mode needs both to confirm itself. Whether the factory service sends both every time is [unknown].
 - The MCU version reply (`E0` plus text) matches stage 1.
 
 You can check a recorded capture offline with:
@@ -109,14 +95,14 @@ Both the stock application and the replacement reuse PA13 shortly after start (t
 
 Halting or resetting the MCU can cut Android's power or trip the watchdog. Shut Android down first and expect a restart.
 
-Read-only OpenOCD scripts live in `target/n32g031/bench/` (`n32g031-swd.cfg` and `g1-backup.tcl`). They are untested on a physical board — read them before use. They read CPUID (`0xE000ED00`), option bytes (`0x1FFFF600`, unverified on hardware), and dump 64 KiB twice:
+Read-only OpenOCD scripts live in `target/n32g031/bench/` (`n32g031-swd.cfg` and `g1-backup.tcl`). They are untested on a physical board. Read them before use. They read CPUID (`0xE000ED00`), option bytes (`0x1FFFF600`, unverified on hardware), and dump 64 KiB twice:
 
 ```sh
 openocd -f target/n32g031/bench/n32g031-swd.cfg -f target/n32g031/bench/g1-backup.tcl
 python3 target/n32g031/bench.py inspect-dump dump1.bin dump2.bin
 ```
 
-**Go:** read protection is off, two 64 KiB dumps are identical, the bootloader starts with a plausible stack and reset address, and the application carries the unit's 2023.10.19 version text. It will not equal the 2026.07.21 file. Compare the two and look for differences in pins and settings before stage 4. Store the dumps in two places, privately.
+**Go:** read protection is off, two 64 KiB dumps are identical, the bootloader starts with a plausible stack and reset address, and the application carries the unit's `2026.07.21` version text. Store the dumps in two places, privately.
 
 **No-go and stop:** the probe cannot attach, reads fail, the dumps differ, or protection is on. **Do not try to remove protection.** With protection on you have no independent fallback, no backup, and no way back to the 2023 build. Recommended decision then: keep the stock firmware.
 
@@ -167,7 +153,7 @@ The `control.py install` command is **not** a route for an assembled unit. It ne
 
 1. Restart Android fully once. A warning about the MCU not being a 360-camera version is expected if your unit is set up for 360. [static]
 2. In the capture, see `01 AA 60` or `56`, `01 00 00`, and the MCU's version text for the replacement.
-3. If the build has trial mode, check that it reports confirmed. Do this before the trial time runs out.
+3. Check that trial mode reports confirmed before the trial window expires.
 4. Check: power up, ACC off and sleep, wake, reverse, panel and steering keys, brightness, sound mute and unmute, fan, several cold starts.
 5. Watch supply current and temperature. Stop and remove power on anything unexpected.
 

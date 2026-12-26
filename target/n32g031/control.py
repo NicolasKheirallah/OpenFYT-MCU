@@ -51,9 +51,9 @@ def describe(payload):
         text = 'key %d %s' % (payload[1], kind)
     elif payload[:2] == b'\xf1\x00' and len(payload) >= 26:
         p = payload[2:]
-        text = ('policy low=%d/%d crank=%.1fs grace=%ds fan=%d/%dC floor=%d%% fade=%dms tol=%d dbl=%.1fs '
-                'rgb=%d,%d,%d(%d%%) flags=0x%02X') % (
-            p[0], p[1], p[2] / 10, p[3], p[4], p[5], p[8], p[9] * 10, p[10], p[11] / 10,
+        text = ('policy low=%d/%d crank=%.1fs grace=%ds fan=%d/%dC mute=%.1f/%.1fs floor=%d%% fade=%dms '
+                'tol=%d dbl=%.1fs rgb=%d,%d,%d(%d%%) flags=0x%02X') % (
+            p[0], p[1], p[2] / 10, p[3], p[4], p[5], p[6] / 10, p[7] / 10, p[8], p[9] * 10, p[10], p[11] / 10,
             p[12], p[13], p[14], p[15], p[16])
     elif payload[:2] == b'\xf1\x01' and len(payload) == 4:
         text = 'policy[%d] = %d' % (payload[2], payload[3])
@@ -72,7 +72,15 @@ def describe(payload):
         pc = int.from_bytes(payload[2:6], 'big')
         lr = int.from_bytes(payload[6:10], 'big')
         bus_err = int.from_bytes(payload[10:12], 'big')
-        text = 'blackbox fault_pc=0x%08X fault_lr=0x%08X bus_err=%d events=%d' % (pc, lr, bus_err, payload[12])
+        count = payload[12]
+        evts = []
+        for i in range(count):
+            off = 13 + 4 * i
+            if off + 4 <= len(payload):
+                up_s = int.from_bytes(payload[off:off + 2], 'big')
+                evts.append('%ds:e%d(%d)' % (up_s, payload[off + 2], payload[off + 3]))
+        text = 'blackbox fault_pc=0x%08X fault_lr=0x%08X bus_err=%d events=%d [%s]' % (
+            pc, lr, bus_err, count, ', '.join(evts))
     elif payload[:2] == b'\xf4\x02' and len(payload) >= 6:
         mask = int.from_bytes(payload[2:6], 'big')
         ver = payload[6:].decode('ascii', 'replace')
@@ -233,8 +241,17 @@ def main(argv=None):
     put.add_argument('file', type=Path)
     put.add_argument('--original', type=Path, required=True, help='original update file, needed to go back')
     args = parser.parse_args(argv)
+    if args.action == 'watch' and args.seconds is not None and args.seconds < 0:
+        parser.error('--seconds must be >= 0')
     if args.action == 'set' and args.value not in SETTINGS[args.name][1]:
         parser.error('value out of range')
+    if args.action == 'config' and args.offset is not None:
+        if args.value is None or not (0 <= args.offset < 17 and 0 <= args.value <= 255):
+            parser.error('config requires offset 0..16 and value 0..255')
+    if args.action == 'temp' and not 0 <= args.celsius <= 150:
+        parser.error('celsius out of range (0..150)')
+    if args.action == 'rgb' and not (all(0 <= v <= 255 for v in (args.r, args.g, args.b)) and 0 <= args.night <= 100):
+        parser.error('rgb values 0..255 and --night 0..100')
     if args.action == 'send':
         if not 0 < len(args.payload) <= 300:
             parser.error('payload must have 1 to 300 bytes')
@@ -249,7 +266,11 @@ def main(argv=None):
             parser.error(str(error))
         print('This replaces the application in the controller. Continue only with a bench unit whose\n'
               'complete flash you have read out and already restored once with a debug probe.')
-        if input('Type %s to continue: ' % CONFIRM) != CONFIRM:
+        try:
+            typed = input('Type %s to continue: ' % CONFIRM)
+        except EOFError:
+            typed = ''
+        if typed != CONFIRM:
             print('Nothing sent.')
             return 1
     try:
@@ -259,7 +280,7 @@ def main(argv=None):
     try:
         client = Client(link)
         if args.action == 'watch':
-            end = link.now() + args.seconds if args.seconds else None
+            end = link.now() + args.seconds if args.seconds is not None else None
             while end is None or link.now() < end:
                 for payload in client.poll():
                     print('%10.3f  %s' % (link.now(), describe(payload)), flush=True)
@@ -284,16 +305,10 @@ def main(argv=None):
             if args.offset is None:
                 reply = client.ask(b'\xf1\x00', b'\xf1\x00')
             else:
-                if args.value is None or not (0 <= args.offset < 24 and 0 <= args.value <= 255):
-                    parser.error('config requires offset 0..23 and value 0..255')
                 reply = client.ask(bytes([0xF1, 1, args.offset, args.value]), bytes([0xF1, 1, args.offset]))
         elif args.action == 'temp':
-            if not 0 <= args.celsius <= 150:
-                parser.error('celsius out of range (0..150)')
             reply = client.ask(bytes([0xF1, 2, args.celsius]), b'\xf1\x02')
         elif args.action == 'rgb':
-            if not (all(0 <= v <= 255 for v in (args.r, args.g, args.b)) and 0 <= args.night <= 100):
-                parser.error('rgb values 0..255 and --night 0..100')
             reply = client.ask(bytes([0xF1, 3, args.r, args.g, args.b, args.night]), b'\xf1\x03')
         else:
             command, _, prefix = SETTINGS[args.name]

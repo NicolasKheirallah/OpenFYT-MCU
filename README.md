@@ -32,7 +32,8 @@ Stock FYT MCU firmware is closed-source, offers no crash diagnostics, and leaves
 | Thermal fan control (`PC15`) | Manual on/off command (`0x7C`) | Manual `0x7C` plus optional closed-loop SoC temperature hysteresis with 60-second hot-silence fail-safe |
 | Backlight and button lighting | Linear PWM and fixed cross-fade | Optional gamma curve, smooth fade transitions, headlight night floor, and custom RGB with night dimming |
 | Steering and panel controls | Short and long press | Short, long, optional double-click (`34 k 3`), tunable ADC tolerance, and optional hardware bootloader chord |
-| Live diagnostics | None | `0xF0` health, `0xF2` live 10-channel ADC/GPIO/UART2 snapshot, and `0xF3` crash and event black-box log |
+| Variant support | Single locked branch per stock build (`NOR`, `SHTU`, `YIN`, `AYI`) | Build-time `--variant` plus zero-compiler `bench.py stamp-variant --match-stock` for any `L7870` N32G031 branch |
+| Live diagnostics | None | `0xF0` health, `0xF2` live 10-channel ADC/GPIO/UART2 snapshot, `0xF3` crash/event black-box, and `bench.py adb-check` |
 
 See [docs/comparison.md](docs/comparison.md) for the full technical breakdown.
 
@@ -67,11 +68,17 @@ cmake --build build-m0
 python3 target/n32g031/bench.py inspect-update build-m0/n32g031/Stm32ud.bin
 ```
 
-To build a variant carrying the `E60` tag (for head units configured with a 360-degree camera):
+To build for another FYT MCU branch (`SHTU`, `YIN`, `AYI`) or include the `E60` 360-camera tag:
 
 ```sh
-python3 target/n32g031/build.py out-e60 --e60
-python3 target/n32g031/bench.py inspect-update out-e60/Stm32ud.bin
+python3 target/n32g031/build.py out-shtu --variant SHTU --e60
+python3 target/n32g031/bench.py inspect-update out-shtu/Stm32ud.bin
+```
+
+You can also retarget a prebuilt OpenFYT `Stm32ud.bin` to match any unit's stock `Stm32ud.bin` without a compiler:
+
+```sh
+python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o Stm32ud.bin
 ```
 
 ### 3. Inspect the running firmware in the emulator
@@ -88,7 +95,7 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 | Path | Role |
 |---|---|
 | `target/n32g031/app/` | Freestanding C17 firmware for the N32G031 (`board.c`, `core.c`, `store.c`, `import.c`, `integrity.c`, `trial.c`, `image.c`, `start.S`) |
-| `target/n32g031/bench.py` | Read-only verifier for `Stm32ud.bin` images, FAT32 USB roots, passive UART captures, and 64 KiB SWD dumps |
+| `target/n32g031/bench.py` | Read-only verifier for `Stm32ud.bin`, USB roots, UART captures, SWD dumps, ADB/APK checks, and `stamp-variant` retargeting |
 | `target/n32g031/control.py` | Host CLI for watching, querying, configuring, and updating the controller over serial or the emulator |
 | `target/n32g031/bench/` | Read-only OpenOCD SWD backup scripts (`n32g031-swd.cfg`, `g1-backup.tcl`) |
 | `target/n32g031/tests/` | Host C unit tests, scenario tests, and Cortex-M0 emulator tests |
@@ -98,7 +105,7 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 
 ## Verification and CI
 
-GitHub Actions ([.github/workflows/test.yml](.github/workflows/test.yml)) runs four build configurations:
+GitHub Actions ([.github/workflows/test.yml](.github/workflows/test.yml)) runs three CI jobs across six build configurations:
 
 - Debug and Release host builds with both GCC and Clang (`-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror`).
 - AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-sanitize-recover=all`) across all host C tests, including settings storage, stock import, and trial mode power-cut suites.
