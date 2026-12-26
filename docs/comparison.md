@@ -13,7 +13,7 @@ OpenFYT is designed to drop in behind existing FYT Android 13 services without b
 | | Crash-loop protection | None | Counts consecutive faults across resets; returns to bootloader after 8 crashes |
 | | Hardware recovery chord | None | Optional (`POLICY_HW_RECOVERY`): hold both panel rows during first 3 s of boot to enter bootloader |
 | | Fault forensics | None | Captures stacked Cortex-M0 `PC` and `LR` on fault plus an 8-entry event black-box (`0xF3`) |
-| | Flash footprint | ~43.3 KiB (`173` update blocks) | ~19.8 KiB (`80` update blocks), leaving >28 KiB free below the 48 KiB limit |
+| | Flash footprint | ~43.3 KiB (`173` update blocks) | ~22.0 KiB (`89` update blocks), leaving >25 KiB free below the 48 KiB limit |
 | | Multi-variant support | Separate closed binary per branch (`NOR`, `SHTU`, `YIN`, `AYI`) | Build-time `--variant` and zero-compiler `bench.py stamp-variant --match-stock` for any `L7870` branch |
 | **Settings and recovery** | Settings flash isolation | Writes `0x0800F000`–`0x0800FFFF` | Writes only `0x0800E000`–`0x0800E7FF`; stock region is never modified |
 | | First-boot key migration | N/A | Imports learned steering and panel keys once from `0x0800F000` read-only |
@@ -27,7 +27,7 @@ OpenFYT is designed to drop in behind existing FYT Android 13 services without b
 | | Button illumination (`PB5`/`PA15`/`TIM8 CH2`) | Fixed cross-fade cycle | Stock cross-fade by default, or custom RGB color with headlight night dimming |
 | **Inputs and vehicle bus** | Steering keys | Short and long press, fixed tolerance | Short, long, optional double-click (`34 k 3`), and tunable ADC tolerance |
 | | Infrared transmitter (`PA11`) | First code after boot lacks leading edge | Drives clean leading edge on the very first code |
-| | CAN-box UART (`USART2`) | Basic RX pass-through | Clears `ORE`/`FE`/`NE` error flags and reports UART2 error count in `0xF2` and `0xF3` |
+| | CAN-box UART (`USART2`) | Basic RX pass-through with 6 ms batch flush | Priority-0 IRQ with 512 B RX ring, interrupt-driven `TXDEIE` TX ring, hardware `IDLEF` and frame-aware `0x2E`/`0x5A 0xA5` flushing, `TXC`-safe baud switching, and split `ORE`/`FE`/`NE`/`OVF` telemetry in `0xF2` |
 | **Diagnostics and tooling** | Live telemetry | None | `0xF0` health report, `0xF2` live 10-channel ADC/GPIO snapshot, `0xF4` feature query |
 | | Pre-flash USB and ADB verification | Manual | Automated read-only `bench.py` checks for checksums, USB roots, ADB properties, and live `com.syu.ms` APKs |
 

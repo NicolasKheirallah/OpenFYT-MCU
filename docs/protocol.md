@@ -117,7 +117,7 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 
 **Request:** `F2`
 
-**Response (19 bytes):**
+**Response (29 bytes):**
 
 | Offset | Size | Field | Description |
 |---|---|---|---|
@@ -131,7 +131,14 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `14` | 1 | `dig_out` | Bit `0`: `supply`; `1`: `host_power`; `2`: `panel`; `3`: `acc_out`; `4`: `fan`; `5`: `unmute` |
 | `15` | 1 | `backlight` | Active backlight output percent (after fade and gamma) |
 | `16` | 1 | `soc_temp` | Last SoC temperature received via `F1 02` (°C) |
-| `17..18` | 2 | `bus_errors` | Big-endian `USART2` `ORE`/`FE`/`NE` error counter |
+| `17..18` | 2 | `bus_errors` | Big-endian total `USART2` `ORE`/`FE`/`NE` error counter |
+| `19..20` | 2 | `bus_rx_bytes` | Big-endian total CAN-box bytes received on `USART2` (wraps at 65535) |
+| `21..22` | 2 | `bus_tx_bytes` | Big-endian total CAN-box bytes queued for `USART2` (wraps at 65535) |
+| `23` | 1 | `bus_ore` | Saturated `USART2` overrun error count (`0..255`) |
+| `24` | 1 | `bus_fe` | Saturated `USART2` framing error count (`0..255`) |
+| `25` | 1 | `bus_ne` | Saturated `USART2` noise error count (`0..255`) |
+| `26` | 1 | `bus_ovf` | Saturated `USART2` RX ring overflow count (`0..255`) |
+| `27..28` | 2 | `baud100` | Big-endian active `USART2` baud rate divided by `100` (for example `384` = `38400`) |
 
 ---
 
@@ -164,6 +171,7 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `8` | `EVT_FAN_ON` | SoC temperature (°C) |
 | `9` | `EVT_FAN_OFF` | SoC temperature (°C) |
 | `10` | `EVT_BOOTLOADER` | `0` host `EB 00 01`, `1` hardware recovery chord |
+| `11` | `EVT_BUS_ERR` | `USART2` framing-error count (logged once when `bus_fe >= 16`) |
 
 ---
 

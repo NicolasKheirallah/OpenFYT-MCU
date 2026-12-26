@@ -68,17 +68,26 @@ def describe(payload):
             payload[2], payload[3], payload[4], payload[5], payload[6],
             ','.join(str(x) for x in payload[7:13]), payload[13], payload[14],
             payload[15], payload[16], bus_err)
+        if len(payload) >= 29:
+            rx_b = int.from_bytes(payload[19:21], 'big')
+            tx_b = int.from_bytes(payload[21:23], 'big')
+            baud = int.from_bytes(payload[27:29], 'big') * 100
+            text += ' can(rx=%d tx=%d ore=%d fe=%d ne=%d ovf=%d baud=%d)' % (
+                rx_b, tx_b, payload[23], payload[24], payload[25], payload[26], baud)
     elif payload[:2] == b'\xf3\x01' and len(payload) >= 13:
         pc = int.from_bytes(payload[2:6], 'big')
         lr = int.from_bytes(payload[6:10], 'big')
         bus_err = int.from_bytes(payload[10:12], 'big')
         count = payload[12]
+        names = {1: 'boot', 2: 'acc_on', 3: 'acc_off', 4: 'low_v', 5: 'sleep',
+                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err'}
         evts = []
         for i in range(count):
             off = 13 + 4 * i
             if off + 4 <= len(payload):
                 up_s = int.from_bytes(payload[off:off + 2], 'big')
-                evts.append('%ds:e%d(%d)' % (up_s, payload[off + 2], payload[off + 3]))
+                code = payload[off + 2]
+                evts.append('%ds:%s(%d)' % (up_s, names.get(code, 'e%d' % code), payload[off + 3]))
         text = 'blackbox fault_pc=0x%08X fault_lr=0x%08X bus_err=%d events=%d [%s]' % (
             pc, lr, bus_err, count, ', '.join(evts))
     elif payload[:2] == b'\xf4\x02' and len(payload) >= 6:
