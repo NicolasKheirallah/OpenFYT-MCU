@@ -509,7 +509,7 @@ static void panel_command(Core *c, uint8_t code) {
 }
 static void count(uint16_t *counter) { if(*counter<UINT16_MAX) ++*counter; }
 static void bus_send(Core *c, const uint8_t *data, unsigned n) {
-    if(BUS_SIZE-(uint16_t)(c->bus_head-c->bus_tail)<n) { ++c->dropped; count(&c->bus_tx_dropped); return; }
+    if((unsigned)(BUS_SIZE-(uint16_t)(c->bus_head-c->bus_tail))<n) { ++c->dropped; count(&c->bus_tx_dropped); return; }
     c->bus_tx_bytes+=n;
     while(n--) c->bus_tx[c->bus_head++&(BUS_SIZE-1)]=*data++;
 }
