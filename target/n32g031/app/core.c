@@ -623,11 +623,17 @@ void core_bus_flush(Core *c) {
     if(c->bus_length) send(c,0xE9,c->bus_rx,c->bus_length);
     c->bus_length=0;
 }
+static bool bus_frame_complete(const Core *c) {
+    uint8_t n=c->bus_length;
+    if(n>=4 && c->bus_rx[0]==0x2Eu && n==(unsigned)c->bus_rx[2]+4u) return true;
+    if(n>=5 && c->bus_rx[0]==0x5Au && c->bus_rx[1]==0xA5u && n==(unsigned)c->bus_rx[2]+5u) return true;
+    return false;
+}
 void core_bus(Core *c, uint8_t value) {
     if(!c->bus_length) c->bus_at=c->now;
     ++c->bus_rx_bytes;
     c->bus_rx[c->bus_length++]=value;
-    if(c->bus_length>=BUS_BATCH || c->bus_length==sizeof c->bus_rx) core_bus_flush(c);
+    if(bus_frame_complete(c) || c->bus_length>=BUS_BATCH || c->bus_length==sizeof c->bus_rx) core_bus_flush(c);
 }
 
 /* -- Power ------------------------------------------------------------ */

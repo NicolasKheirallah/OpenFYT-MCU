@@ -42,7 +42,7 @@ class UpdateError(Exception):
 def check_openfyt(image):
     """Refuse a damaged OpenFYT image. Other images, such as the original's, carry no check fields."""
     magic = image[CHECK_AT:CHECK_AT + 4] == MAGIC
-    if not magic and not image[0x280:0x300].startswith(b'OpenFYT'):
+    if not magic and b'OpenFYT' not in image[0x280:0x300]:
         return                                   # Either mark alone calls for the check.
     if len(image) > 0xC000:
         raise UpdateError('OpenFYT image exceeds 48 KiB limit (would overlap settings)')

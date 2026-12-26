@@ -277,17 +277,18 @@ static void host_outputs(void) {
     CHECK(c.out.unmute==PIN_HIGH);
     SEND(0x01,0xAA,0x71); run(2);
     CHECK(c.out.unmute==PIN_LOW);
-    /* CANbus RX flushes within 6 ms even under continuous traffic, and immediately on IDLE flush. */
+    /* CANbus RX flushes immediately on complete 0x2E / 0x5A 0xA5 frames, within 6 ms on unknown, and on IDLE. */
     drain();
     core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x02);
-    run(3);
     core_bus(&c,0x01); core_bus(&c,0x00); core_bus(&c,0xDC);
-    run(4);
-    CHECK(SAID(0xE9,0x2E,0x20,0x02,0x01,0x00,0xDC));
     drain();
-    core_bus(&c,0x5A); core_bus(&c,0xA5);
+    CHECK(SAID(0xE9,0x2E,0x20,0x02,0x01,0x00,0xDC));
+    core_bus(&c,0x5A); core_bus(&c,0xA5); core_bus(&c,0x01); core_bus(&c,0x11); core_bus(&c,0x22); core_bus(&c,0x33);
+    drain();
+    CHECK(SAID(0xE9,0x5A,0xA5,0x01,0x11,0x22,0x33));
+    core_bus(&c,0xAA); core_bus(&c,0xBB);
     core_bus_flush(&c); drain();
-    CHECK(SAID(0xE9,0x5A,0xA5) && c.bus_rx_bytes==8);
+    CHECK(SAID(0xE9,0xAA,0xBB) && c.bus_rx_bytes==14);
     /* 01 7A persists in Settings and resets on 0x61 protocol change. */
     SEND(0x01,0x7A,5); run(2);
     CHECK(c.set.can_opt==5 && SAID(0x01,0,0x7A,5));

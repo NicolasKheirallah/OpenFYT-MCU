@@ -8,7 +8,7 @@
 #include "store.h"
 #include "trial.h"
 
-enum { RX_SIZE=512, BUS_RING=512, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
+enum { RX_SIZE=512, BUS_RING=512, BUS_TX_RING=256, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
 /* By now a low supply has been noticed, so imported settings can be saved safely. */
 enum { IMPORT_SAVE_MS=1000 };
 static const uint32_t boot_flag=0x08001E00u, bootloader=0x08000000u, application=0x08002000u;
@@ -28,6 +28,8 @@ static volatile uint32_t adc[CHANNEL_COUNT];
 static volatile uint8_t rx[RX_SIZE];
 static volatile uint8_t bus[BUS_RING];
 static volatile uint16_t bus_in, bus_out;
+static volatile uint8_t bus_tx[BUS_TX_RING];
+static volatile uint16_t bus_tx_in, bus_tx_out;
 static volatile uint16_t bus_errors;
 static volatile uint8_t bus_ore, bus_fe, bus_ne, bus_ovf;
 static volatile bool bus_idle;
@@ -55,13 +57,18 @@ void bus_handler(void) {
         uint16_t next=(uint16_t)((bus_in+1)&(BUS_RING-1));
         if(next!=bus_out) { bus[bus_in]=value; bus_in=next; }
         else if(bus_ovf<255) ++bus_ovf;
-        return;
-    }
-    if(sr&0x10u) {
+    } else if(sr&0x10u) {
         (void)UART2(4);
         bus_idle=true;
     } else if(sr&0x0Eu) {
         (void)UART2(4);
+    }
+    if((sr&0x80u) && (UART2(0xC)&0x80u)) {
+        if(bus_tx_out!=bus_tx_in) {
+            UART2(4)=bus_tx[bus_tx_out];
+            bus_tx_out=(uint16_t)((bus_tx_out+1)&(BUS_TX_RING-1));
+        }
+        if(bus_tx_out==bus_tx_in) UART2(0xC)&=~0x80u;
     }
 }
 /* Infrared marks are driven low without a carrier. The buzzer toggles at 2 kHz. */
@@ -396,9 +403,9 @@ _Noreturn void board_main(void) {
     NVIC_ENABLE=1u<<17|1u<<20;
     Inputs in={.supply=0xFF, .panel={0xFF,0xFF}};
     uint32_t done=ticks;
-    core.now=done; unsigned rx_at=0; int host=-1, tx2=-1;
+    core.now=done; unsigned rx_at=0; int host=-1;
     for(;;) {
-        bool idle=host<0 && tx2<0 && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail;
+        bool idle=host<0 && bus_tx_in==bus_tx_out && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail;
         if(core.out.sleep!=slow && (slow || (idle && UART1(0)&0x40 && UART2(0)&0x40))) {
             slow=!slow;
             if(slow) slow_down(); else { speed_up(); baud=0; rx_at=0; }
@@ -442,9 +449,28 @@ _Noreturn void board_main(void) {
         }
         if(host<0) host=core_host_tx(&core);
         if(host>=0 && UART1(0)&0x80) { UART1(4)=(uint32_t)host; host=-1; }
-        if(tx2<0) tx2=core_bus_tx(&core);
-        if(tx2>=0 && UART2(0)&0x80) { UART2(4)=(uint32_t)tx2; tx2=-1; }
-        if(host<0 && tx2<0 && done==ticks && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail)
+        for(;;) {
+            uint16_t next=(uint16_t)((bus_tx_in+1)&(BUS_TX_RING-1));
+            if(next==bus_tx_out) break;
+            int b=core_bus_tx(&core);
+            if(b<0) break;
+            bus_tx[bus_tx_in]=(uint8_t)b;
+            bus_tx_in=next;
+        }
+        if(bus_tx_out!=bus_tx_in && !slow) {
+            if(UART2(0)&0x80u) {
+                __asm volatile("cpsid i");
+                if(bus_tx_out!=bus_tx_in && (UART2(0)&0x80u)) {
+                    UART2(4)=bus_tx[bus_tx_out];
+                    bus_tx_out=(uint16_t)((bus_tx_out+1)&(BUS_TX_RING-1));
+                }
+                if(bus_tx_out!=bus_tx_in) UART2(0xC)|=0x80u;
+                __asm volatile("cpsie i");
+            } else {
+                UART2(0xC)|=0x80u;
+            }
+        }
+        if(host<0 && bus_tx_in==bus_tx_out && done==ticks && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail)
             __asm volatile("wfi");
     }
 }
