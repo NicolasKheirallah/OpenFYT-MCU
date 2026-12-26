@@ -87,7 +87,8 @@ typedef struct {
     uint16_t wait, panel_wait;
     uint8_t cycles, seconds, reverse_left;
     bool panel_ending, resuming, acc, reverse, reverse_shown, low, started, alive, ready, soft, muted, dirty, reboot, panel_on;
-    bool panel_host, amp_on, ant_on, cam_host;
+    bool panel_host, amp_on, ant_on, cam_host, beep_off;
+    uint8_t acc_pulse, rtc[6];
     bool learning, panel_learning;
     uint8_t panel_pending, panel_down;
     Debounce acc_filter, reverse_filter, steer_filter, panel_filter[PANEL_ROWS];

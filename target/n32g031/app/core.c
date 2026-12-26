@@ -85,7 +85,7 @@ static void changed(Core *c) { c->dirty=true; c->dirty_at=c->now; }
 static void put(Core *c, uint8_t *field, uint8_t value) {
     if(*field!=value) { *field=value; changed(c); }
 }
-static void beep(Core *c) { event(c,0,0x31,0); c->beep_until=c->now+T_BEEP; c->out.beep=true; }
+static void beep(Core *c) { event(c,0,0x31,0); if(!c->beep_off) { c->beep_until=c->now+T_BEEP; c->out.beep=true; } }
 
 /* -- Keys ------------------------------------------------------------- */
 static bool learned(const uint8_t *key) {
@@ -317,11 +317,37 @@ static void power_command(Core *c, uint8_t code) {
 static void state_command(Core *c, uint8_t code) {
     switch(code) {
     case 0x00: announce(c); break;
-    case 0x01: if(!c->soft && !c->soft_at) c->soft_at=c->now|1; break;
+    case 0x01: c->muted=true; c->resuming=false; if(!c->soft && !c->soft_at) c->soft_at=c->now|1; break;
+    case 0x02: event(c,0,0x21,7); break;
+    case 0x03: event(c,0,0x21,8); break;
+    case 0x04: event(c,0,0x21,9); break;
     case 0x05: c->muted=true; c->resuming=false; event(c,0,0,2); break;
     case 0x06: if(c->muted) { c->muted=false; c->mute_at=c->now; } event(c,0,0,3); break;
+    case 0x10: event(c,1,0x10,0); event(c,0,4,0); break;
+    case 0x11: event(c,0,4,2); break;
+    case 0x12: event(c,0,4,1); break;
+    case 0x14: event(c,0,4,4); break;
+    case 0x15: event(c,0,4,5); break;
+    case 0x17: case 0x1E: event(c,0,4,7); break;
+    case 0x18: event(c,0,4,8); break;
+    case 0x19: case 0x1F: event(c,0,4,9); break;
+    case 0x1A: event(c,0,0xFD,0x82); event(c,0,4,0x15); break;
     case 0x1C: event(c,0,0,0x10); break;
+    case 0x23: event(c,0,4,0x20); break;
+    case 0x24: event(c,0,4,0x21); break;
+    case 0x25: event(c,0,4,0x22); break;
+    case 0x26: event(c,0,4,0x23); break;
+    case 0x28: event(c,0,4,0x41); break;
+    case 0x29: event(c,0,4,0x42); break;
+    case 0x2A: event(c,0,4,0x43); break;
+    case 0x2B: event(c,0,4,0x44); break;
+    case 0x2C: event(c,0,4,0x45); break;
+    case 0x32: event(c,0,0x22,1); break;
+    case 0x42: event(c,0,0x24,0); break;
+    case 0x43: event(c,0,0x24,1); break;
     case 0x52: beep(c); break;
+    case 0x53: c->beep_off=true; event(c,0,0x30,0); break;
+    case 0x54: c->beep_off=false; event(c,0,0x30,1); break;
     case 0x56: c->amp_on=false; event(c,0,0x56,0); break;
     case 0x57: c->amp_on=true; event(c,0,0x56,1); break;
     case 0x62: c->ant_on=false; event(c,0,0x62,0); break;
@@ -330,10 +356,13 @@ static void state_command(Core *c, uint8_t code) {
     case 0x97: c->panel_host=true; event(c,0,0x96,1); event(c,0,0x13,0); break;
     case 0xA0: event(c,0,0,5); break;
     case 0xA1: case 0xA2: event(c,0,0,4); break;
+    case 0xA3: c->acc_pulse=10; break;
     case 0xC4: c->cam_host=false; event(c,0,0x23,2); break;
-    case 0xC5: c->cam_host=true; event(c,0,0x23,3); break;
+    case 0xC5: c->cam_host=true; event(c,0,0x23,3); event(c,0,0x12,0); break;
     case 0xC6: c->panel_host=false; event(c,0,0x12,0); break;
     case 0xC7: c->panel_host=true; event(c,0,0x13,0); break;
+    case 0xDB: put(c,&c->set.bits[1],(uint8_t)(c->set.bits[1]&~0x80u)); send2(c,0x0C,15,0); break;
+    case 0xDC: put(c,&c->set.bits[1],(uint8_t)(c->set.bits[1]|0x80u)); send2(c,0x0C,15,1); break;
     case 0xF5: event(c,0,0xF5,0); break;
     case 0xF6: event(c,0,0xF5,1); break;
     default: break;
@@ -505,6 +534,9 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         uint8_t bit=(uint8_t)(1u<<p[0]%8), *b=&s->bits[p[0]/8];
         put(c,b,p[1] ? *b|bit : *b&(uint8_t)~bit); send2(c,0x0C,p[0],p[1]!=0); break;
     }
+    case 0x0D:
+        if(n>=6) for(unsigned i=0;i<6;++i) c->rtc[i]=p[i];
+        break;
     case 0x32:
         for(;n>=2;n-=2,p+=2) if(p[0]<KEYS && p[1]<=6) { put(c,&s->mode[p[0]],p[1]); send2(c,0x33,p[0],p[1]); }
         break;
@@ -702,7 +734,8 @@ static void outputs(Core *c) {
     uint8_t s_low=pol->low_off ? pol->low_off : SUPPLY_LOW;
     bool crank_mute=(pol->flags&POLICY_CRANK_MUTE) && c->in.supply<=s_low;
     if(c->power==PWR_RUN) {
-        if(c->acc && age(c,c->since)>=T_FIRST) c->out.acc_out=PIN_HIGH;
+        if(c->acc_pulse) { --c->acc_pulse; c->out.acc_out=PIN_LOW; }
+        else if(c->acc && age(c,c->since)>=T_FIRST) c->out.acc_out=PIN_HIGH;
         c->out.camera=(c->reverse || c->cam_host) ? PIN_LOW : PIN_HIGH;
         c->out.unmute=on && !crank_mute && !lead_mute && c->alive && !c->muted && age(c,c->mute_at)>=t_unmute ? PIN_HIGH : PIN_LOW;
         c->out.amp=on && c->amp_on ? PIN_HIGH : PIN_LOW;
