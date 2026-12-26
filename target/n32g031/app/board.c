@@ -310,7 +310,14 @@ static void apply(Outputs *out) {
     pin(A,8,out->camera); pin(B,6,out->unmute); pin(C,13,out->panel); pin(C,14,out->acc_out);
     pin(C,15,out->fan); pin(F,0,out->gain0); pin(F,1,out->gain1);
     pin(B,13,out->amp); pin(B,7,out->ant);
-    if(out->spare!=PIN_RELEASED) pin(A,13,out->spare);
+    if(out->spare!=PIN_RELEASED) {
+        pin(A,13,out->spare);
+        if(!(GPIO(A,0x24)&0x01000000u)) {
+            GPIO(A,0x24)=0x11000440u;            /* Switch PA14 from SWCLK (AF0) to USART2_TX (AF1). */
+            GPIO(A,0xC)=(GPIO(A,0xC)&~(3u<<28))|(1u<<28);
+            GPIO(A,8)|=1u<<14;
+        }
+    }
     if(asleep!=out->sleep) {
         asleep=out->sleep;
         Pin spare=asleep ? PIN_RELEASED : PIN_LOW;
