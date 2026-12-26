@@ -222,7 +222,9 @@ class Machine:
         elif word == ADC:
             value = 0x22
         elif word == ADC + 0x54:
-            value = value & ~0x60 | (0x20 if regs.get(ADC + 8, 0) & 1 else 0x40)
+            # On real N32G031 silicon, ADC_CTRL3 resets to 0x00000000: RDY (bit 5) is 1
+            # only while ADC_CTRL2.ON=1, and PDRDY (bit 6) is 0 at cold reset.
+            value = value & ~0x60 | (0x20 if regs.get(ADC + 8, 0) & 1 else 0)
         elif word == RCC + 0x24:
             value = self.reset_flags
         elif block == TIM1 and reg == 0x24:

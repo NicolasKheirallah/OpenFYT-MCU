@@ -113,9 +113,11 @@ static void flash_unlock(void) {
     FLASHC(4)=0x45670123u; FLASHC(4)=0xCDEF89ABu;
 }
 bool flash_erase(uint32_t address) {
+    IWDG(0)=0xAAAA;
     flash_unlock();
     FLASHC(0x10)=2; FLASHC(0x14)=address; FLASHC(0x10)=0x42;
     bool ok=flash_wait();
+    FLASHC(0x10)=0;
     FLASHC(0x10)=0x80;
     return ok;
 }
@@ -123,11 +125,19 @@ bool flash_program(uint32_t address, uint32_t value) {
     flash_unlock();
     FLASHC(0x10)=1; REG(address)=value;
     bool ok=flash_wait();
+    FLASHC(0x10)=0;
     FLASHC(0x10)=0x80;
     return ok && REG(address)==value;
 }
 
 uint32_t flash_read(uint32_t address) { return REG(address); }
+
+/* Allow a bounded amount of progress even when SysTick itself is unavailable.
+ * Budget is in polls, not wall-clock milliseconds. A normal ready bit exits immediately. */
+static bool ready_bits(volatile uint32_t *reg, uint32_t mask, uint32_t expected) {
+    for(unsigned n=0;n<48000u;++n) if((*reg&mask)==expected) return true;
+    return false;
+}
 
 /* -- Handing over to the resident bootloader -------------------------- */
 static _Noreturn void enter_bootloader(void) {
@@ -138,8 +148,8 @@ static _Noreturn void enter_bootloader(void) {
     __asm volatile("cpsid i");
     SYSTICK(0)=0; NVIC_DISABLE=~0u; TIM3(0)=0; TIM6(0)=0; TIM8(0)=0;
     DMA(8)=0; DMA(0x58)=0; ADC(8)=0; UART1(0xC)=0; UART2(0xC)=0;
-    RCC(4)&=~3u; while(RCC(4)&0xC008u) {}
-    RCC(0)&=~(3u<<24); while(RCC(0)&1u<<25) {}
+    RCC(4)&=~7u; if(!ready_bits(&RCC(4),0xC008u,0)) reboot();
+    RCC(0)&=~(1u<<24); if(!ready_bits(&RCC(0),1u<<25,0)) reboot();
     FLASHC(0)=0x10;
     NVIC_CLEAR=~0u; REG(0xE000ED04u)=1u<<27|1u<<25;
     /* No reset here: pins keep their levels, so the host stays powered to send the update. */
@@ -152,13 +162,14 @@ static _Noreturn void enter_bootloader(void) {
 
 /* -- Setup ------------------------------------------------------------ */
 static void clock_setup(void) {
-    RCC(0)|=1; while(!(RCC(0)&2)) {}
-    RCC(4)&=~3u; while(RCC(4)&0xC008u) {}
-    RCC(0)&=~(3u<<24); while(RCC(0)&1u<<25) {}
+    RCC(0)|=1; if(!ready_bits(&RCC(0),2,2)) reboot();
+    RCC(4)&=~7u; if(!ready_bits(&RCC(4),0xC008u,0)) reboot();
+    RCC(0)&=~(1u<<24); if(!ready_bits(&RCC(0),1u<<25,0)) reboot();
+    RCC(8)=0x00BF0000u;
     FLASHC(0)=0x12;                              /* Two wait states, prefetch. */
     RCC(4)=3u<<16;                               /* 8 MHz x 6. */
-    RCC(0)|=1u<<24; while(!(RCC(0)&1u<<25)) {}
-    RCC(4)|=2; while((RCC(4)&0xC008u)!=0x4000u) {}
+    RCC(0)|=1u<<24; if(!ready_bits(&RCC(0),1u<<25,1u<<25)) reboot();
+    RCC(4)|=2; if(!ready_bits(&RCC(4),0xC008u,0x4000u)) reboot();
     RCC(0x2C)=0x3805;                            /* Converter clocks: 6 MHz and 1 MHz. */
     RCC(0x14)|=0x1001; RCC(0x18)|=0x609D; RCC(0x1C)|=0x00020012;
 }
@@ -166,6 +177,9 @@ static void tick_setup(uint32_t cycles) { SYSTICK(0)=0; SYSTICK(4)=cycles-1; SYS
 static void pins_setup(void) {
     GPIO(A,0x14)=0;
     GPIO(B,0x14)=1u<<15; GPIO(C,0x14)=1u<<15; GPIO(F,0x14)=0;
+    GPIO(A,4)=0; GPIO(B,4)=0; GPIO(C,4)=0; GPIO(F,4)=0;
+    GPIO(A,0x2C)=0; GPIO(B,0x2C)=0; GPIO(C,0x2C)=0; GPIO(F,0x2C)=0;
+    GPIO(A,8)=0x9FFF; GPIO(B,8)=0xFFFF; GPIO(C,8)=0xE000; GPIO(F,8)=0x00C3;
     /* PA13 stays on the debug port for the first 10 s, so a bad image can be replaced. */
     GPIO(A,0x24)=0x10000440; GPIO(B,0x20)=0x00220000; GPIO(B,0x24)=0x55;
     GPIO(A,0xC)=0x64140000; GPIO(B,0xC)=0x01550510; GPIO(C,0xC)=0; GPIO(F,0xC)=0x5000;
@@ -178,29 +192,42 @@ static void pwm_setup(uint32_t base, bool advanced) {
     if(advanced) REG(base+0x44)=0x8000;
     REG(base+0x14)=1; REG(base)=0x81;
 }
-static void adc_setup(void) {
-    DMA(8)=0; DMA(4)=0x0000000Fu;
+static bool adc_start(void) {
+    DMA(8)=0; DMA(0xC)=0; DMA(0x10)=0; DMA(0x14)=0; DMA(4)=0x000F000Fu;
     ADC(8)=0;
-    ADC(4)=0x100;
-    ADC(8)=0x000E0002u;
-    ADC(0x10)=0xEE; ADC(0x14)=0xEEEEEEEE;
-    ADC(0x30)=(CHANNEL_COUNT-1u)<<20; ADC(0x34)=0x4A0E6; ADC(0x38)=0xA418820;  /* Inputs 0 to 9 in order. */
+    /* Discard stale samples on resume. Require a complete DMA scan before use. */
+    adc[CHANNEL_COUNT-1]=UINT32_MAX;
+    DMA(8)=0x2AA0;
     DMA(0xC)=CHANNEL_COUNT; DMA(0x10)=0x40020850; DMA(0x14)=(uint32_t)adc; DMA(0x18)=0;
     DMA(8)=0x2AA1;
+    ADC(4)=0x100;
+    ADC(8)=0x000E0002u;
+    ADC(0x30)=(CHANNEL_COUNT-1u)<<20;
+    ADC(0x10)=0xEE; ADC(0x14)=0xEEEEEEEE;
+    ADC(0x34)=0x4A0E6; ADC(0x38)=0xA418820;  /* Inputs 0 to 9 in order. */
     ADC(8)=0x000E0102u;
     ADC(8)=0x000E0103u;
-    while(!(ADC(0x54)&0x20)) {}
+    if(!ready_bits(&ADC(0x54),0x20,0x20)) return false;
     ADC(8)=0x005E0103u;
+    for(unsigned n=0;n<48000u;++n) if(adc[CHANNEL_COUNT-1]!=UINT32_MAX) return true;
+    return false;
+}
+static void adc_setup(void) {
+    if(!adc_start() && !adc_start()) reboot();
 }
 static void uart_setup(void) {
-    /* The resident bootloader leaves DMA CH5 and UART1 enabled; DMA_MADDR/TXNUM are read-only while CHEN=1. */
-    DMA(0x58)=0; DMA(4)=0x000F0000u;
-    UART1(0xC)=0; UART2(0xC)=0;
-    UART1(8)=0x1A1;                              /* 115200. */
+    /* Reset both UARTs and disable DMA CH5 before reconfiguring; DMA_MADDR/TXNUM are read-only while CHEN=1. */
+    DMA(0x58)=0; DMA(0x5C)=0; DMA(0x60)=0; DMA(0x64)=0; DMA(4)=0x000F0000u;
+    RCC(0xC)=0x4000u; RCC(0xC)=0;
+    RCC(0x10)=0x20000u; RCC(0x10)=0;
+    DMA(0x58)=0x30A0;
     DMA(0x5C)=RX_SIZE; DMA(0x60)=0x40013804; DMA(0x64)=(uint32_t)rx; DMA(0x68)=2;
+    UART1(0x10)=0; UART1(0xC)=0x0C; UART1(0x14)=0;
+    UART1(8)=0x1A1;                              /* 115200. */
+    UART1(0x14)=0x40;
     DMA(0x58)=0x30A1;
-    UART1(0x14)=0x40; UART1(0xC)=0x200C;
-    UART2(8)=0x4E2; UART2(0xC)=0x202C;
+    UART1(0xC)=0x200C;
+    UART2(0x10)=0; UART2(0x14)=0; UART2(8)=0x4E2; UART2(0xC)=0x202C;
 }
 
 static uint8_t scan_time, scan_phase;
@@ -211,8 +238,8 @@ static void slow_down(void) {
     analog(A,6); analog(B,1); analog(A,7); analog(B,0);
     scan_time=0; scan_phase=0;
     ADC(8)=0; DMA(8)=0; DMA(0x58)=0; UART1(0xC)=0; UART2(0xC)=0;
-    RCC(4)&=~3u; while(RCC(4)&0xC008u) {}
-    RCC(0)&=~(3u<<24); while(RCC(0)&1u<<25) {}
+    RCC(4)&=~7u; if(!ready_bits(&RCC(4),0xC008u,0)) reboot();
+    RCC(0)&=~(1u<<24); if(!ready_bits(&RCC(0),1u<<25,0)) reboot();
     FLASHC(0)=0x10;                              /* No wait states. */
     RCC(0x14)&=~0x1000u; RCC(0x18)&=~0x4000u; RCC(0x1C)&=~0x00020010u;
     tick_setup(8000);
@@ -308,18 +335,20 @@ static uint8_t reset_evidence(void) {
     return cause;
 }
 _Noreturn void board_main(void) {
-    REMAP=0x80000000u|application;
-    RCC(0x20)|=1u;                               /* Ensure LSI is enabled for IWDG. */
-    IWDG(0)=0xCCCC; IWDG(0)=0x5555;
-    for(volatile uint32_t w=0;w<48000u && (IWDG(0xC)&1u);++w) {}
-    IWDG(4)=4;
-    for(volatile uint32_t w=0;w<48000u && (IWDG(0xC)&2u);++w) {}
-    IWDG(8)=2500;
-    for(volatile uint32_t w=0;w<48000u && (IWDG(0xC)&3u);++w) {}
-    IWDG(0)=0xAAAA;                              /* About 5 s. */
+    REMAP=0; REMAP=application; REMAP=0x80000000u|application;
+    __asm volatile("dsb\n isb");
     uint8_t cause=reset_evidence();
-    /* An image that keeps failing hands the unit to the bootloader for replacement. */
     if(retained.streak>=CRASH_LIMIT) { retained.streak=0; RCC(0x18)|=0x9D; enter_bootloader(); }
+    RCC(0x20)|=1u;                               /* Ensure LSI is enabled for IWDG. */
+    (void)ready_bits(&RCC(0x20),2u,2u);
+    IWDG(0)=0x5555;
+    (void)ready_bits(&IWDG(0xC),1u,0);
+    IWDG(4)=4;
+    (void)ready_bits(&IWDG(0xC),2u,0);
+    IWDG(8)=2500;
+    (void)ready_bits(&IWDG(0xC),3u,0);
+    IWDG(0)=0xAAAA;                              /* About 5 s. */
+    IWDG(0)=0xCCCC;
     clock_setup();
     /* core.c counts its deadlines from here, so what follows does not delay them. The bootloader
      * may have left interrupts enabled or pending. */
@@ -334,6 +363,8 @@ _Noreturn void board_main(void) {
         for(volatile uint32_t spin=0;spin<CHECK_PAUSE;++spin) {}
     }
     pins_setup();
+    RCC(0x10)=0x12u; RCC(0x10)=0;                /* Reset TIM3 and TIM6. */
+    RCC(0xC)=0x2000u; RCC(0xC)=0;                /* Reset TIM8. */
     pwm_setup(0x40000400u,false); pwm_setup(0x40013400u,true);
     adc_setup(); uart_setup();
     static Settings loaded;
