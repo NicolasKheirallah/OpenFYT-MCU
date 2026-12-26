@@ -83,7 +83,7 @@ def test_tx_pa14_and_long_frame(app):
     m.log.clear()
     m.send(0xE9, 0xFF, 0x2E, 0x81, 0x01, 0x01, 0x7C)
     m.run(20)
-    tx2 = bytes(v for _, k, v in m.log if k == 'tx2')
+    tx2 = bytes(rest[0] for _, k, *rest in m.log if k == 'tx2')
     assert tx2 == bytes([0xFF, 0x2E, 0x81, 0x01, 0x01, 0x7C]), tx2
     # A 28-byte 0x2E frame is delivered intact in one 0xE9 packet (not split at 21 bytes).
     long_frame = adapter(0x41, *range(24))
