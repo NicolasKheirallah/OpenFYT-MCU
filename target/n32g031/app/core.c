@@ -12,7 +12,7 @@ enum {
     T_CONFIRM_LIMIT = 125000, T_SUSPEND = 5100, T_SUSPEND_OFF = 100,            /* observed */
     T_DEEP_OFF = 11850, T_FIRST = 85, T_OFF_NOTICE = 3090,                                          /* observed */
     T_DEEP = 120000, T_KEY_COLD = 250, T_KEY_WARM = 2250, T_KEY_LOW = 300,      /* observed */
-    T_UNMUTE = 900, T_PANEL = 880, T_PANEL_AGAIN = 1230, T_PANEL_OFF = 1100, T_SHUTDOWN = 1000, T_BEEP = 60,              /* observed */
+    T_UNMUTE = 900, T_TEMP_MUTE = 2900, T_PANEL = 880, T_PANEL_AGAIN = 1230, T_PANEL_OFF = 1100, T_SHUTDOWN = 1000, T_BEEP = 60,              /* observed */
     T_BEAT = 500, T_COLOR = 100,                                                /* observed */
     T_STEER = 30, T_PANEL_KEY = 25, T_LOW = 500, T_OK = 1200,
     T_SAVE = 2000, T_BUS_FLUSH = 6, BUS_BATCH = 21, T_FRAME = 100,
@@ -309,7 +309,7 @@ static void power_command(Core *c, uint8_t code) {
         break;
     case 0x61: if(c->power==PWR_CONFIRM) c->power=PWR_SETTLE; break;
     case 0x62: if(c->power==PWR_SETTLE) { c->power=PWR_SUSPEND; c->since=c->now; } break;
-    case 0x71: c->muted=true; c->resuming=false; break;
+    case 0x71: c->temp_mute_until=(c->now+T_TEMP_MUTE)|1u; break;
     case 0x80: event(c,0,0x89,0x81); break;
     default: break;
     }
@@ -655,7 +655,7 @@ static bool running(const Core *c) { return c->power>=PWR_RUN && c->power<=PWR_S
 static void rest(Core *c) {
     c->alive=c->ready=c->soft=c->reboot=c->learning=c->panel_learning=false;
     c->panel_host=c->amp_on=c->ant_on=c->cam_host=false;
-    c->soft_at=0; c->muted=true; c->resuming=false; c->heartbeat=NONE;
+    c->soft_at=0; c->temp_mute_until=0; c->muted=true; c->resuming=false; c->heartbeat=NONE;
     c->out.unmute=PIN_LOW; c->out.amp=PIN_LOW; c->out.ant=PIN_LOW;
 }
 static void cut(Core *c, uint16_t wait) {
@@ -775,7 +775,9 @@ static void outputs(Core *c) {
         if(c->acc_pulse) { --c->acc_pulse; c->out.acc_out=PIN_LOW; }
         else if(c->acc && age(c,c->since)>=T_FIRST) c->out.acc_out=PIN_HIGH;
         c->out.camera=(c->reverse || c->cam_host) ? PIN_LOW : PIN_HIGH;
-        c->out.unmute=on && !crank_mute && !lead_mute && c->alive && !c->muted && age(c,c->mute_at)>=t_unmute ? PIN_HIGH : PIN_LOW;
+        bool temp_mute=c->temp_mute_until && (int32_t)(c->now-c->temp_mute_until)<0;
+        if(!temp_mute) c->temp_mute_until=0;
+        c->out.unmute=on && !crank_mute && !lead_mute && !temp_mute && c->alive && !c->muted && age(c,c->mute_at)>=t_unmute ? PIN_HIGH : PIN_LOW;
         c->out.amp=on && c->amp_on ? PIN_HIGH : PIN_LOW;
         c->out.ant=on && c->ant_on ? PIN_HIGH : PIN_LOW;
         update_thermal_fan(c);

@@ -283,6 +283,8 @@ static void host_outputs(void) {
     CHECK(c.out.unmute==PIN_HIGH);
     SEND(0x01,0xAA,0x71); run(2);
     CHECK(c.out.unmute==PIN_LOW);
+    run(2950);
+    CHECK(c.out.unmute==PIN_HIGH);
     /* CANbus RX flushes immediately on complete 0x2E / 0x5A 0xA5 frames, within 6 ms on unknown, and on IDLE. */
     drain();
     core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x02);
@@ -295,6 +297,34 @@ static void host_outputs(void) {
     core_bus(&c,0xAA); core_bus(&c,0xBB);
     core_bus_flush(&c); drain();
     CHECK(SAID(0xE9,0xAA,0xBB) && c.bus_rx_bytes==14);
+    /* Single-byte 0xFF ACK flushes immediately so a following 0x2E frame stays aligned. */
+    core_bus(&c,0xFF); core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x01); core_bus(&c,0x05); core_bus(&c,0xD9);
+    drain();
+    CHECK(SAID(0xE9,0xFF) && SAID(0xE9,0x2E,0x20,0x01,0x05,0xD9));
+    /* core_bus_reset discards partial bytes without emitting 0xE9. */
+    core_bus(&c,0x2E); core_bus(&c,0x20); core_bus_reset(&c); core_bus_flush(&c); drain();
+    CHECK(out_length==0);
+    /* Core.bus_tx uint16_t wraparound across 65535 -> 0 with >200 bytes queued (BUS_SIZE=256). */
+    c.bus_head=65450; c.bus_tail=65300;
+    for(uint16_t i=65300;i<65450;++i) c.bus_tx[i&(BUS_SIZE-1)]=(uint8_t)(i&0xFF);
+    uint8_t wrap_in[100];
+    for(unsigned i=0;i<100;++i) wrap_in[i]=(uint8_t)((65450u+i)&0xFF);
+    {
+        uint8_t cmd[101]; cmd[0]=0xE9;
+        for(unsigned i=0;i<100;++i) cmd[1+i]=wrap_in[i];
+        send(cmd,sizeof cmd);
+    }
+    bool wrap_ok=true;
+    for(unsigned i=0;i<250;++i) {
+        int v=core_bus_tx(&c);
+        if(v!=((65300u+i)&0xFF)) wrap_ok=false;
+    }
+    CHECK(wrap_ok && core_bus_tx(&c)==-1);
+    /* EVT_BUS_ERR also triggers on bus_ovf (not only bus_fe). */
+    c.bus_fe_logged=false; c.health.bus_fe=0; c.health.bus_ovf=2;
+    run(1);
+    CHECK(c.bus_fe_logged);
+    c.health.bus_ovf=0;
     /* 01 7A persists in Settings and resets on 0x61 protocol change. */
     SEND(0x01,0x7A,5); run(2);
     CHECK(c.set.can_opt==5 && SAID(0x01,0,0x7A,5));

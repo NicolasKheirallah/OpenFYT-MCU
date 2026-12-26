@@ -6,7 +6,7 @@
 /* Head-unit controller logic without hardware access. The board calls core_byte for
  * host bytes, core_bus for vehicle-adapter bytes, and core_tick once per millisecond,
  * then applies core->out. See specifications/head-unit.md. */
-enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=320, EVENTS_MAX=8 };
+enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=256, EVENTS_MAX=8 };
 
 /* OpenFYT extended policy (24 bytes; defaults keep 100% stock-identical behavior). */
 typedef struct {
@@ -84,7 +84,7 @@ typedef struct {
     Health health;
     Power power;
     uint32_t now, since, off_since, low_since, ok_since, alive_since, second_at;
-    uint32_t reverse_at, reverse_since, dirty_at, mute_at, panel_at, beep_until, soft_at, reboot_at, learn_at, bus_at, heartbeat_at, color_at, panel_end;
+    uint32_t reverse_at, reverse_since, dirty_at, mute_at, temp_mute_until, panel_at, beep_until, soft_at, reboot_at, learn_at, bus_at, heartbeat_at, color_at, panel_end;
     uint32_t off_limit, dropped, bad_frames;
     uint16_t wait, panel_wait;
     uint8_t cycles, seconds, reverse_left;
@@ -123,6 +123,7 @@ void core_init(Core *core, const Settings *settings, const char *version);
 void core_byte(Core *core, uint8_t value);
 void core_bus(Core *core, uint8_t value);
 void core_bus_flush(Core *core);
+void core_bus_reset(Core *core);
 void core_tick(Core *core, const Inputs *in);
 /* Sends a frame of the original's that a running host answers with HEARD_UP and HEARD_INIT. */
 void core_prompt(Core *core);
