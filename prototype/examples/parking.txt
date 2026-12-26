@@ -1,0 +1,7 @@
+on
+off
+wait 1500
+on
+off
+wait 6000
+on

@@ -1,0 +1,7 @@
+{"ms":0,"phase":"active","remaining_ms":0,"starts":1,"wakes":0}
+{"ms":0,"phase":"grace","remaining_ms":1000,"starts":1,"wakes":0}
+{"ms":1500,"phase":"sleeping","remaining_ms":4500,"starts":1,"wakes":0}
+{"ms":1500,"phase":"active","remaining_ms":0,"starts":1,"wakes":1}
+{"ms":1500,"phase":"grace","remaining_ms":1000,"starts":1,"wakes":1}
+{"ms":7500,"phase":"off","remaining_ms":0,"starts":1,"wakes":1}
+{"ms":7500,"phase":"active","remaining_ms":0,"starts":2,"wakes":1}
