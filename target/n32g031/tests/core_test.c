@@ -212,7 +212,7 @@ static void extensions(void) {
     SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
     CHECK(c.heard==0);
     drain();
-    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,1,0x3F,2,40,0,0));
+    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,1,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80));
     CHECK(out_length>40);
     /* mute_lead_ds extends reboot mute lead time past T_SHUTDOWN (1.0 s -> 1.5 s). */
     SEND(0xF1,1,6,15);
@@ -277,13 +277,22 @@ static void host_outputs(void) {
     CHECK(c.out.unmute==PIN_HIGH);
     SEND(0x01,0xAA,0x71); run(2);
     CHECK(c.out.unmute==PIN_LOW);
-    /* CANbus RX flushes within 6 ms even under continuous traffic (never starves key-release). */
+    /* CANbus RX flushes within 6 ms even under continuous traffic, and immediately on IDLE flush. */
     drain();
     core_bus(&c,0x2E); core_bus(&c,0x20); core_bus(&c,0x02);
     run(3);
     core_bus(&c,0x01); core_bus(&c,0x00); core_bus(&c,0xDC);
     run(4);
     CHECK(SAID(0xE9,0x2E,0x20,0x02,0x01,0x00,0xDC));
+    drain();
+    core_bus(&c,0x5A); core_bus(&c,0xA5);
+    core_bus_flush(&c); drain();
+    CHECK(SAID(0xE9,0x5A,0xA5) && c.bus_rx_bytes==8);
+    /* 01 7A persists in Settings and resets on 0x61 protocol change. */
+    SEND(0x01,0x7A,5); run(2);
+    CHECK(c.set.can_opt==5 && SAID(0x01,0,0x7A,5));
+    SEND(0x61,0x12,0x34); run(2);
+    CHECK(c.set.can_opt==0 && SAID(0x01,0,0x7A,0));
     quiet=saved_quiet;
 }
 int main(void) {

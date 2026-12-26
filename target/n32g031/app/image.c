@@ -4,7 +4,7 @@
 #define IMAGE_FAMILY "N32G031.Page0_5K.Flash64K.FYT.*.*"
 #endif
 #ifndef VERSION_TEXT
-#define VERSION_TEXT "OpenFYT 0.1 NOR_53_L7870_N32"
+#define VERSION_TEXT "2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_V:0.1_OpenFYT"
 #endif
 __attribute__((used,section(".info"))) const char image_family[64]=IMAGE_FAMILY;
 __attribute__((used,section(".info"))) const char image_product[64]="FYT-3000";

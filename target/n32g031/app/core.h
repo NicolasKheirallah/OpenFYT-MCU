@@ -33,7 +33,7 @@ typedef struct {
     uint8_t panel[PANEL_ROWS][PANEL_KEYS][2];   /* Level, key id. Id 0xFF: free. */
     uint8_t mask, bits[2], backlight, gain;
     uint8_t window[4], tuple[4], threshold[2], protocol[2], baud[3];
-    uint8_t reserved[2];
+    uint8_t can_opt, reserved;
     Policy policy;
 } Settings;
 void settings_default(Settings *settings);
@@ -59,12 +59,14 @@ typedef struct {
     uint8_t reset_cause, storage;
     uint16_t boots, faults, stack_free, bus_errors;
     uint32_t fault_pc, fault_lr;
+    uint8_t bus_ore, bus_fe, bus_ne, bus_ovf;
 } Health;
 
 typedef struct { uint16_t up_s; uint8_t code, arg; } EventLog;
 enum {
     EVT_BOOT=1, EVT_ACC_ON=2, EVT_ACC_OFF=3, EVT_LOW_VOLT=4, EVT_SLEEP=5,
-    EVT_WAKE=6, EVT_HOST_RESTART=7, EVT_FAN_ON=8, EVT_FAN_OFF=9, EVT_BOOTLOADER=10
+    EVT_WAKE=6, EVT_HOST_RESTART=7, EVT_FAN_ON=8, EVT_FAN_OFF=9, EVT_BOOTLOADER=10,
+    EVT_BUS_ERR=11
 };
 enum { POLICY_GAMMA=1, POLICY_CRANK_MUTE=2, POLICY_HW_RECOVERY=4 };
 
@@ -109,7 +111,8 @@ typedef struct {
     bool steady;                                /* Do not power-cycle a silent host. */
     /* OpenFYT extended runtime state (zero/inert under default policy). */
     uint8_t soc_temp, bl_shown, last_key;
-    bool temp_seen, fan_auto;
+    bool temp_seen, fan_auto, bus_fe_logged;
+    uint16_t bus_rx_bytes, bus_tx_bytes;
     uint32_t temp_at, bl_at, last_key_at, chord_since;
     EventLog events[EVENTS_MAX];
     uint8_t event_head, event_count;
@@ -119,6 +122,7 @@ enum { HEARD_UP=1, HEARD_INIT=2, HEARD_STATE=4, HEARD_SETTING=8, HEARD_OTHER=16 
 void core_init(Core *core, const Settings *settings, const char *version);
 void core_byte(Core *core, uint8_t value);
 void core_bus(Core *core, uint8_t value);
+void core_bus_flush(Core *core);
 void core_tick(Core *core, const Inputs *in);
 /* Sends a frame of the original's that a running host answers with HEARD_UP and HEARD_INIT. */
 void core_prompt(Core *core);

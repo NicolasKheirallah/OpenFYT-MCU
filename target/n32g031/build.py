@@ -102,7 +102,7 @@ def variant_defines(variant='NOR', e60=False, custom_version=None):
         version = custom_version
     else:
         suffix = '_E60' if e60 else ''
-        version = 'OpenFYT 0.1 %s_53_L7870_N32%s' % (branch, suffix)
+        version = '2026.12.26 00:00:00 %s_53_L7870_N32P48F64_3G%s_V:0.1_OpenFYT' % (branch, suffix)
     return ('IMAGE_FAMILY="%s"' % family, 'VERSION_TEXT="%s"' % version)
 
 

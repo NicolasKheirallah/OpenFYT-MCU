@@ -8,7 +8,7 @@
 #include "store.h"
 #include "trial.h"
 
-enum { RX_SIZE=512, BUS_RING=256, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
+enum { RX_SIZE=512, BUS_RING=512, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT=10, CHECK_TRIES=3, CHECK_PAUSE=48000 };
 /* By now a low supply has been noticed, so imported settings can be saved safely. */
 enum { IMPORT_SAVE_MS=1000 };
 static const uint32_t boot_flag=0x08001E00u, bootloader=0x08000000u, application=0x08002000u;
@@ -29,6 +29,8 @@ static volatile uint8_t rx[RX_SIZE];
 static volatile uint8_t bus[BUS_RING];
 static volatile uint16_t bus_in, bus_out;
 static volatile uint16_t bus_errors;
+static volatile uint8_t bus_ore, bus_fe, bus_ne, bus_ovf;
+static volatile bool bus_idle;
 static volatile struct { uint32_t word; uint8_t step; bool active, beep; } wave;
 static Core core;
 
@@ -44,16 +46,22 @@ static void analog(unsigned port, unsigned number) { GPIO(port,0)|=3u<<number*2;
 void tick_handler(void) { ++ticks; }
 void bus_handler(void) {
     uint32_t sr=UART2(0);
+    if(sr&0x08u && bus_ore<255) ++bus_ore;
+    if(sr&0x02u && bus_fe<255) ++bus_fe;
+    if(sr&0x04u && bus_ne<255) ++bus_ne;
+    if((sr&0x0Eu) && bus_errors<UINT16_MAX) ++bus_errors;
     if(sr&0x20u) {
         uint8_t value=(uint8_t)UART2(4);
         uint16_t next=(uint16_t)((bus_in+1)&(BUS_RING-1));
         if(next!=bus_out) { bus[bus_in]=value; bus_in=next; }
-        if((sr&0x0Eu) && bus_errors<UINT16_MAX) ++bus_errors;
+        else if(bus_ovf<255) ++bus_ovf;
         return;
     }
-    if(sr&0x0Eu) {
+    if(sr&0x10u) {
         (void)UART2(4);
-        if(bus_errors<UINT16_MAX) ++bus_errors;
+        bus_idle=true;
+    } else if(sr&0x0Eu) {
+        (void)UART2(4);
     }
 }
 /* Infrared marks are driven low without a carrier. The buzzer toggles at 2 kHz. */
@@ -233,7 +241,7 @@ static void uart_setup(void) {
     UART1(0x14)=0x40;
     DMA(0x58)=0x30A1;
     UART1(0xC)=0x200C;
-    UART2(0x10)=0; UART2(0x14)=0; UART2(8)=0x4E2; UART2(0xC)=0x202C;
+    UART2(0x10)=0; UART2(0x14)=0; UART2(8)=0x4E2; UART2(0xC)=0x203C;
 }
 
 static uint8_t scan_time, scan_phase;
@@ -314,7 +322,8 @@ static void apply(Outputs *out) {
     TIM3(0x38)=duty_of(out->color[0]); TIM8(0x34)=duty_of(out->color[1]); TIM8(0x38)=duty_of(out->color[2]);
     if(baud!=out->baud && !slow) {
         baud=out->baud;
-        UART2(0xC)=0; UART2(8)=(48000000u+baud/2)/baud; UART2(0xC)=0x202C;
+        (void)ready_bits(&UART2(0),0x40u,0x40u);
+        UART2(0xC)=0; UART2(8)=(48000000u+baud/2)/baud; UART2(0xC)=0x203C;
     }
     /* The line rests low until its first use, so raise it to give the first mark an edge. */
     if(out->infrared && !wave.active) { GPIO(A,0x18)=1u<<11; wave.word=out->infrared; wave.step=0; wave.active=true; out->infrared=0; }
@@ -379,9 +388,11 @@ _Noreturn void board_main(void) {
     /* Once, while there is no record of its own: take over the original's settings. */
     if(storage==STORE_EMPTY && store_blank() && import_stock(&loaded)) storage=STORE_IMPORTED;
     core_init(&core,storage==STORE_OK || storage==STORE_IMPORTED ? &loaded : 0,image_version);
-    core.health=(Health){cause,storage,retained.boots,retained.faults,stack_free(),0,retained.fault_pc,retained.fault_lr};
+    core.health=(Health){cause,storage,retained.boots,retained.faults,stack_free(),0,retained.fault_pc,retained.fault_lr,0,0,0,0};
     static Trial trial;
     trial_init(&trial,image_id());
+    REG(0xE000ED20u)=0xC0000000u;                /* SysTick lowest priority; USART2 highest (0). */
+    REG(0xE000E410u)&=~0x0000FF00u;
     NVIC_ENABLE=1u<<17|1u<<20;
     Inputs in={.supply=0xFF, .panel={0xFF,0xFF}};
     uint32_t done=ticks;
@@ -395,6 +406,7 @@ _Noreturn void board_main(void) {
         unsigned end=slow ? rx_at : RX_SIZE-DMA(0x5C);
         while(rx_at!=end%RX_SIZE) { core_byte(&core,rx[rx_at]); rx_at=(rx_at+1)%RX_SIZE; }
         while(bus_out!=bus_in) { core_bus(&core,bus[bus_out]); bus_out=(uint16_t)((bus_out+1)&(BUS_RING-1)); }
+        if(bus_idle) { bus_idle=false; core_bus_flush(&core); }
         if(core.out.bootloader) { if(core.dirty && !core.low) (void)store_save(&core.set); enter_bootloader(); }
         if(done!=ticks) {
             ++done;
@@ -407,7 +419,11 @@ _Noreturn void board_main(void) {
                 /* The report keeps saying where this start's settings came from. */
                 if(saved!=STORE_OK || core.health.storage!=STORE_IMPORTED) core.health.storage=(uint8_t)saved;
             }
-            if(!(done&1023)) { core.health.stack_free=stack_free(); core.health.bus_errors=bus_errors; }
+            if(!(done&1023)) {
+                core.health.stack_free=stack_free(); core.health.bus_errors=bus_errors;
+                core.health.bus_ore=bus_ore; core.health.bus_fe=bus_fe;
+                core.health.bus_ne=bus_ne; core.health.bus_ovf=bus_ovf;
+            }
             if(done==HEALTHY_MS) { retained.streak=0; retained_seal(); }
             /* Not on the tick that wakes the core: full speed returns only on the next pass,
              * and a hand-over needs it. */

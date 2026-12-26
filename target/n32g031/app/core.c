@@ -277,7 +277,7 @@ static void announce(Core *c) {
     send(c,0x7E,(uint8_t[]){2,s->threshold[0],s->threshold[1]},3);
     event(c,0,0,0x70);
     send(c,0x61,s->protocol,2);
-    event(c,0,0x7A,0);
+    event(c,0,0x7A,s->can_opt);
     send(c,0x67,s->baud,3);
     event(c,0,0x15,0x0E); event(c,0,4,0x0E); event(c,0,0,1); event(c,0,0,5);
     event(c,0,0x22,0); event(c,0,0x24,0); event(c,0,0x62,0); event(c,0,5,0xF2);
@@ -393,6 +393,7 @@ static void panel_command(Core *c, uint8_t code) {
 }
 static bool bus_send(Core *c, const uint8_t *data, unsigned n) {
     if(BUS_SIZE-(uint16_t)(c->bus_head-c->bus_tail)<n) { ++c->dropped; return false; }
+    c->bus_tx_bytes=(uint16_t)(c->bus_tx_bytes+n);
     while(n--) c->bus_tx[c->bus_head++%BUS_SIZE]=*data++;
     return true;
 }
@@ -454,10 +455,15 @@ static void send_diag(Core *c) {
     uint8_t dig_out=(uint8_t)((c->out.supply==PIN_HIGH ? 1 : 0)|(c->out.host_power==PIN_HIGH ? 2 : 0)
         |(c->out.panel==PIN_HIGH ? 4 : 0)|(c->out.acc_out==PIN_HIGH ? 8 : 0)
         |(c->out.fan==PIN_HIGH ? 16 : 0)|(c->out.unmute==PIN_HIGH ? 32 : 0));
+    uint16_t baud100=(uint16_t)(baud_of(c->set.baud)/100u);
     const uint8_t d[]={1, c->in.supply, c->in.light, c->in.panel[0], c->in.panel[1], c->in.knob,
         c->in.steering[0], c->in.steering[1], c->in.steering[2], c->in.steering[3], c->in.steering[4], c->in.steering[5],
         dig_in, dig_out, c->out.backlight, c->soc_temp,
-        (uint8_t)(c->health.bus_errors>>8), (uint8_t)c->health.bus_errors};
+        (uint8_t)(c->health.bus_errors>>8), (uint8_t)c->health.bus_errors,
+        (uint8_t)(c->bus_rx_bytes>>8), (uint8_t)c->bus_rx_bytes,
+        (uint8_t)(c->bus_tx_bytes>>8), (uint8_t)c->bus_tx_bytes,
+        c->health.bus_ore, c->health.bus_fe, c->health.bus_ne, c->health.bus_ovf,
+        (uint8_t)(baud100>>8), (uint8_t)baud100};
     send(c,0xF2,d,sizeof d);
 }
 static void send_blackbox(Core *c) {
@@ -517,7 +523,7 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         else if(p[0]==0) state_command(c,p[1]);
         else if(p[0]==9) c->out.infrared=infrared_word(p[1]);
         else if(p[0]==0x10) steering_command(c,p[1]);
-        else if(p[0]==0x7A) event(c,0,0x7A,p[1]);
+        else if(p[0]==0x7A) { put(c,&s->can_opt,p[1]); event(c,0,0x7A,s->can_opt); }
         break;
     case 0x06:
         if(n>=2 && p[0]==0x20 && p[1]!=NONE) { c->heartbeat=p[1]; c->heartbeat_at=c->now; break; }
@@ -544,6 +550,7 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x61:
         if(n<2) break;
         put(c,&s->protocol[0],p[0]); put(c,&s->protocol[1],p[1]);
+        put(c,&s->can_opt,0);
         send(c,0x61,p,2); event(c,0,0x7A,0); break;
     case 0x67:
         if(n<3 || !baud_ok(baud_of(p))) break;
@@ -612,14 +619,15 @@ void core_byte(Core *c, uint8_t value) {
     c->rx[c->rx_length++]=value; c->rx_at=c->now;
     parse(c);
 }
-static void bus_flush(Core *c) {
+void core_bus_flush(Core *c) {
     if(c->bus_length) send(c,0xE9,c->bus_rx,c->bus_length);
     c->bus_length=0;
 }
 void core_bus(Core *c, uint8_t value) {
     if(!c->bus_length) c->bus_at=c->now;
+    ++c->bus_rx_bytes;
     c->bus_rx[c->bus_length++]=value;
-    if(c->bus_length>=BUS_BATCH || c->bus_length==sizeof c->bus_rx) bus_flush(c);
+    if(c->bus_length>=BUS_BATCH || c->bus_length==sizeof c->bus_rx) core_bus_flush(c);
 }
 
 /* -- Power ------------------------------------------------------------ */
@@ -897,7 +905,8 @@ void core_tick(Core *c, const Inputs *in) {
         steering(c); panel_keys(c); knob(c);
         if(age(c,c->second_at)>=1000) { c->second_at+=1000; every_second(c); }
     } else { c->press=(Press){.key=NONE}; c->panel_down=NONE; }
-    if(c->bus_length && (c->bus_length>=BUS_BATCH || age(c,c->bus_at)>=T_BUS_FLUSH)) bus_flush(c);
+    if(c->bus_length && (c->bus_length>=BUS_BATCH || age(c,c->bus_at)>=T_BUS_FLUSH)) core_bus_flush(c);
+    if(!c->bus_fe_logged && c->health.bus_fe>=16u) { c->bus_fe_logged=true; log_event(c,EVT_BUS_ERR,c->health.bus_fe); }
     if(c->out.beep && (int32_t)(c->now-c->beep_until)>=0) c->out.beep=false;
     /* Save once edits stop, and before power can be removed. */
     c->out.save=false;
