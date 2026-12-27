@@ -135,6 +135,9 @@ bool settings_valid(const Settings *settings);
 
 typedef struct {
     bool acc, reverse, handbrake;               /* True when active. */
+    bool illumination;
+    uint8_t indicators;                          /* PF6 and PF7 active bits. */
+    bool host_wake;                             /* Seven low-going PA10 edges during suspend. */
     bool bus_wake;                              /* True when PA15 EXTI15 detected a CAN wake burst. */
     bool supply_sampled;                        /* True on ticks when board sampled supply during sleep. */
     bool supply_failed;                         /* True when a sleep ADC conversion timed out. */
@@ -227,12 +230,13 @@ typedef struct {
     uint8_t shut_reason;                        /* Why the run in progress will end. */
     uint8_t sleep_end;                          /* Why the sleep in progress will end. */
     uint8_t adc_filt, adc_min, adc_max, crank_min_adc, trend_ref, adc_zero_streak;
-    uint8_t crank_win_cnt, wake_win_cnt, park_wakes, wake_locks;
+    uint8_t crank_win_cnt, wake_win_cnt, park_wakes, wake_locks, host_wakes;
     uint8_t sleep_bad;                          /* Low or failed samples in a row, asleep. */
     int8_t trend;
     bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
     bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */
     bool bus_run;                               /* The vehicle bus started this run, not the ignition. */
+    bool host_wake_hold;                        /* PA10 wake: table commands wait for ACC settle. */
     uint16_t adc_filt_q8, adc_fault_cnt, low_batt_events;
     uint16_t ig_transitions, door_events, crank_count, crank_last_ms, crank_max_ms;
     uint16_t suspend_ack_ms, suspend_failed_cnt, unexpected_wakes, wake_loop_trips;
@@ -296,6 +300,15 @@ typedef struct {
     bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
     bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
     bool warm;                                  /* The host kept its power since the amplifier was last on. */
+    uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
+    uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
+    uint16_t acc_back_ms;
+    uint8_t camera_ticks;
+    bool camera_power_off, acc_hold_mute, losing;
+    bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
+    bool paused;                                /* The call or idle source is suspended until the panel returns. */
+    bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
+    Debounce illumination_filter;
     Debounce acc_filter, reverse_filter, brake_filter, steer_filter, panel_filter[PANEL_ROWS], light_filter;
     Press press;
     volatile uint16_t baud_mark[BAUD_QUEUE];    /* Queued byte positions where speed changes take effect. */

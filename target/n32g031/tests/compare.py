@@ -157,7 +157,20 @@ SCENARIOS.update({
     'wake without key pulse': [send(0x0A, 0, 0, 0)] + SUSPEND + [wait(12000), level('B', 12, 0), wait(3500)],
 })
 # The lines for sound, antenna, amplifier and handbrake. These start from settled().
-LINES = {}
+LINES = {
+    'stock option illumination': [level('B', 11, 0), wait(500), level('B', 11, 1), wait(1500)],
+    'stock option signals': [level('F', 6, 0), wait(1800), level('F', 7, 0), wait(1800), level('F', 6, 1), wait(1800)],
+    'stock option shutdown delay': [send(1, 0, 0x97), wait(200), send(0x7E, 0, 0, 5), wait(300),
+                                    level('B', 12, 1), wait(3000), level('B', 12, 0), wait(500)],
+    'stock option light window': [send(1, 0, 0x97), wait(300), send(13, 26, 1, 1, 12, 0, 0), wait(1500),
+                                  send(13, 26, 1, 1, 21, 0, 0), wait(1500)],
+    'stock option ignore reverse': [send(12, 0, 1), wait(200), level('B', 2, 0), wait(1500)],
+    'stock option start stop': [send(12, 11, 1), wait(200), level('B', 12, 1), wait(2200)],
+    'stock option camera power': [send(12, 13, 0), wait(200), level('B', 2, 0), wait(500),
+                                  level('B', 2, 1), wait(3600)],
+    'stock option reverse lighting': [send(12, 15, 1), wait(200), send(1, 0, 0xC7), wait(300),
+                                      level('B', 2, 0), wait(500), level('B', 2, 1), wait(1000)],
+}
 for name, off, on in (('antenna', 0x62, 0x63), ('amplifier', 0x56, 0x57), ('handbrake', 0x42, 0x43)):
     LINES[name + ' on'] = [send(1, 0, on), wait(700)]
     LINES[name + ' on and off'] = [send(1, 0, on), wait(700), send(1, 0, off), wait(700)]

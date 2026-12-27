@@ -354,7 +354,17 @@ static void extensions(void) {
     /* Gamma backlight + night floor (set backlight 10, night_floor 15 -> bl_shown fades toward 15, gamma=2). */
     SEND(0x0B,3,10); run(2000);
     CHECK(c.bl_shown==15 && c.out.backlight==2);
+    /* F2 live diag, F3 black-box, F4 features & policy reset (and none spoof trial heard). */
+    c.heard=0; drain();
+    SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
+    CHECK(c.heard==0);
+    drain();
+    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,9,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
+        0,0,0,0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, 0,0, 0,0, 0, 0,0,
+        0x10,0,0x0E,0,0,0,0,0,4,1,0,0));
+    CHECK(out_length>40);
     /* Steering double-click (34 k 3) when pressed twice within dblclick_ds (500 ms). */
+    SEND(0x01,0,0);
     SEND(0x01,0x10,1); run(50);
     quiet.steering[0]=0x40; run(50); SEND(0x35,4); run(50);
     quiet.steering[0]=0xFF; SEND(0x01,0x10,0); run(250);
@@ -365,15 +375,6 @@ static void extensions(void) {
     quiet.steering[0]=0xFF; for(int i=0;i<40;++i) core_tick(&c,&quiet);
     drain();
     CHECK(SAID(0x34,4,1) && SAID(0x34,4,3));
-    /* F2 live diag, F3 black-box, F4 features & policy reset (and none spoof trial heard). */
-    c.heard=0; drain();
-    SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
-    CHECK(c.heard==0);
-    drain();
-    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,9,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
-        0,0,0,0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, 0,0, 0,0, 0, 0,0,
-        0x10,0,0x0E,0,0,0,0,0,4,1,0,8));
-    CHECK(out_length>40);
     /* mute_lead_ds extends reboot mute lead time past T_SHUTDOWN (1.0 s -> 1.5 s). */
     SEND(0xF1,1,6,15);
     SEND(0x01,0xAA,0x5D);
@@ -887,7 +888,7 @@ static void audio_regressions(void) {
 
 /* Stock host commands whose effect the comparison shows; the limits are checked here. */
 static void more_host_commands(void) {
-    start();
+    start(); SEND(1,0,0);
     SEND(1,0,0x76); ticks(1); CHECK(c.out.infrared==0xFB02FF00u); run(10);
     SEND(1,0,0x77); ticks(1); CHECK(c.out.infrared==0xFB03FF00u); run(10);
     SEND(0xE6,0,200,0,100); ticks(1); CHECK(c.out.infrared==0x353F55AAu); run(10);
@@ -904,7 +905,7 @@ static void more_host_commands(void) {
     run(50); ticks(1000); drain(); CHECK(SAID(1,0xA1,0x50,5));         /* And again each second. */
     SEND(1,0,0x12); run(50); ticks(2000); drain(); CHECK(!SAID(1,0xA1,0x50,5));
     SEND(1,0,0x10); run(50); quiet.acc=false; run(100); ticks(2000); drain(); CHECK(!SAID(1,0xA1,0x50,5));
-    start();
+    start(); SEND(1,0,0);
     SEND(1,0x10,0x51); ticks(100); drain(); CHECK(SAID(1,0x10,0x50,1) && (c.set.lines&LINE_STEER_OPT));
     SEND(1,0x10,2); ticks(100); drain(); CHECK(SAID(1,0x10,0x50,1));              /* Clearing keys keeps it. */
     SEND(1,0x10,0x50); ticks(100); drain(); CHECK(SAID(1,0x10,0x50,0) && !(c.set.lines&LINE_STEER_OPT));
@@ -1479,13 +1480,13 @@ static void adapter_extended(void) {
     quiet.supply=160; run(50); CHECK(!c.dirty); /* Saves once supply recovers. */
     quiet=saved_q;
     /* #9: Back-to-back IR commands queue instead of overwriting c.out.infrared. */
-    fresh(); SEND(1,0,0x76); SEND(1,0,0x77);
+    fresh(); SEND(1,0,0); SEND(1,0,0x76); SEND(1,0,0x77);
     CHECK(c.out.infrared==0xFB02FF00u);
     c.out.infrared=0; ticks(1);
     CHECK(c.out.infrared==0xFB03FF00u);
     c.out.infrared=0; ticks(1); CHECK(c.out.infrared==0);
     /* #6 & #20: Macros (backlight notifies Android with 0B 04, mute notifies with 01 00 00 02/03, remap, fan). */
-    fresh();
+    fresh(); SEND(1,0,0);
     SEND(0xF4,7,0,0,TRIGGER_SHORT,MACRO_BACKLIGHT,75);
     SEND(0xF4,7,1,1,TRIGGER_SHORT,MACRO_MUTE,0);
     SEND(0xF4,7,2,2,TRIGGER_SHORT,MACRO_REMAP,5);
@@ -1507,7 +1508,7 @@ static void adapter_extended(void) {
     quiet.steering[0]=110; ticks(80); quiet.steering[0]=0xFF; ticks(80);
     CHECK(c.out.fan==PIN_LOW);
     /* #20: Steering key repeat (mode 1: repeats after 500 ms) and long press (mode 2: fires at 2000 ms). */
-    fresh(); SEND(1,0x10,1); run(50);
+    fresh(); SEND(1,0,0); SEND(1,0x10,1); run(50);
     quiet.steering[0]=30; run(50); SEND(0x35,0); run(50);
     quiet.steering[0]=80; run(50); SEND(0x35,1); run(50);
     quiet.steering[0]=0xFF; SEND(1,0x10,0); run(250);
@@ -2375,11 +2376,133 @@ static void phase3_hardening(void) {
 }
 
 /* All of it, or one half, so that both can run at the same time. */
+static void suspend_frames(void) {
+    for(unsigned path=0;path<3;++path) {
+        start(); SEND(1,0,0); quiet.acc=false; run(4000);
+        SEND(0x7F,0,3); run(1500); CHECK(c.power==PWR_ASK);
+        if(path==0) SEND(1,0xAA,0x5F);
+        if(path==1) quiet.acc=true;
+        if(path==2) run(119850);
+        ticks(100); drain();
+        CHECK(SAID(1,0xFC,0xCF,path!=2));
+        CHECK(SAID(1,0,0x89,0x54)==(path!=2));
+        if(path==0) {
+            SEND(1,0xAA,0x61); SEND(1,0xAA,0x62); run(5200);
+            CHECK(c.power==PWR_SLEEP);
+            /* PA10 wake: two-stage resume matching stock (settle after ACC, then 01 00 00). */
+            quiet.host_wake=true; run(1); quiet.host_wake=false;
+            run(600); CHECK(c.power==PWR_RUN && c.pm.host_wake_hold && !c.ready);
+            drain();
+            SEND(1,0xAA,0x60); SEND(1,0,0xA0); SEND(0x0B,3,75);
+            SEND(1,0,0); SEND(1,0,0x1C); SEND(1,1,0x11); SEND(1,1,0x20); SEND(1,0x0A,0x40);
+            SEND(1,0,0x97); SEND(1,0,0xC7); SEND(1,0,0x57); SEND(1,0x10,1);
+            ticks(20); drain();
+            CHECK(SAID(1,0,0x89,0x60) && SAID(1,0,0,5) && SAID(0x0B,4,75));
+            CHECK(!c.ready && !SAID(1,0,0,0x10) && !SAID(1,1,0x10,0) && !SAID(1,0xA1,2,0x5B) && !SAID(1,0,0x11,0x2B));
+            CHECK(!SAID(1,0,0x96,1) && !SAID(1,0,0x13,0) && !SAID(1,0,0x56,1) && !c.learning);
+            /* Low supply when ACC returns delays the settle window until supply recovers. */
+            quiet.supply=40; run(600); CHECK(c.low);
+            quiet.acc=true; run(1500);
+            CHECK(c.acc && c.low && power_table_held(&c));
+            quiet.supply=0xFF; run(1300);
+            CHECK(!c.low && power_table_held(&c));
+            drain(); SEND(1,0,0); SEND(1,0,0x1C); SEND(1,1,0x20); SEND(1,0x0A,0x40); SEND(1,0,0x97); SEND(1,0,0xC7);
+            ticks(20); drain();
+            CHECK(!c.ready && !SAID(1,0,0,0x10) && !SAID(1,0xA1,2,0x5B) && !SAID(1,0,0x11,0x2B));
+            CHECK(!SAID(1,0,0x96,1) && !SAID(1,0,0x13,0));
+            /* Once settle finishes, table commands (1C, 00, 01 01 11/20, 01 0A 40) resume, while c->ready-gated commands wait for 01 00 00. */
+            run(1250);
+            CHECK(!power_table_held(&c) && !c.ready);
+            drain(); SEND(1,0,0x1C); SEND(1,1,0x20); SEND(1,0x0A,0x40);
+            SEND(1,0,0x97); SEND(1,0,0xC7); SEND(1,0,0x57); SEND(1,0x10,1);
+            ticks(20); drain();
+            CHECK(SAID(1,0,0,0x10) && SAID(1,0xA1,2,0x5B) && SAID(1,0,0x11,0x2B));
+            CHECK(!SAID(1,0,0x96,1) && !SAID(1,0,0x13,0) && !SAID(1,0,0x56,1) && !c.learning);
+            /* After 01 00 00, ready-gated commands resume as well. */
+            SEND(1,0,0); ticks(20); drain();
+            CHECK(c.ready);
+            SEND(1,0,0x97); SEND(1,0,0xC7); SEND(1,0,0x57); SEND(1,0x10,1);
+            ticks(20); drain();
+            CHECK(SAID(1,0,0x96,1) && SAID(1,0,0x13,0) && SAID(1,0,0x56,1) && c.learning);
+            SEND(1,0x10,0);
+            /* Return to sleep and verify the 10-wake cap still cuts supply on the 11th. */
+            quiet.acc=false; run(4000); SEND(0x7F,0,3); run(1500);
+            SEND(1,0xAA,0x5F); SEND(1,0xAA,0x61); SEND(1,0xAA,0x62); run(5200);
+            CHECK(c.power==PWR_SLEEP);
+            c.pm.host_wakes=10;
+            quiet.host_wake=true; run(1); quiet.host_wake=false;
+            CHECK(c.power==PWR_DEEP && c.out.supply==PIN_LOW);
+            CHECK(c.pm.last_shutdown_reason==SHUT_WAKE_LOOP);
+        }
+    }
+    quiet.acc=true;
+}
+
+static void stock_options(void) {
+    start(); SEND(1,0,0); run(100);
+    quiet.illumination=true; ticks(20); drain();
+    CHECK(c.out.panel==PIN_HIGH && SAID(1,0,0x13,0));
+    quiet.illumination=false; run(850); CHECK(c.panel_on);
+    ticks(100); drain(); CHECK(!c.panel_on && SAID(1,0,0x12,0));
+    for(unsigned i=0;i<4;i++) {
+        quiet.indicators=(uint8_t)i; ticks(1000); drain();
+        CHECK(SAID(1,0,0x17,(uint8_t)(i ? 2*i-1 : 0)));
+    }
+    quiet.indicators=0;
+    /* 97 before 0D uses the internal clock starting at 00:00. */
+    SEND(6,0x23,6); SEND(6,0x25,8); SEND(1,0,0x97); run(10); CHECK(!c.panel_on);
+    SEND(6,0x23,19); SEND(6,0x25,7); run(10); CHECK(c.panel_on);
+    SEND(13,26,1,1,12,0,0); ticks(10); drain();
+    CHECK(!c.panel_on && SAID(1,0,0x12,0));
+    /* PB11 is ignored while 97 is active. */
+    quiet.illumination=true; run(20); CHECK(!c.panel_on);
+    quiet.illumination=false; run(1000);
+    SEND(6,0x23,11); ticks(10); drain(); CHECK(c.panel_on && SAID(1,0,0x13,0));
+    SEND(13,26,1,1,6,59,59); run(1010); CHECK(!c.panel_on);
+    /* 0C 0F 01 disables automatic PC13 switching (PB11, 97, reverse); only C7/C6 switch it. */
+    SEND(1,0,0x96); SEND(12,15,1);
+    quiet.illumination=true; run(20); CHECK(!c.panel_on);
+    quiet.illumination=false; run(1000);
+    SEND(1,0,0x97); run(10); CHECK(!c.panel_on);
+    SEND(1,0,0x96); SEND(1,0,0xC7); run(10); CHECK(c.panel_on);
+    SEND(12,0,1); SEND(12,13,0);
+    quiet.reverse=true; run(30); CHECK(!c.reverse && !c.camera && c.panel_on);
+    SEND(12,0,0); run(30); CHECK(c.camera && c.panel_on && c.out.acc_out==PIN_HIGH);
+    quiet.reverse=false; run(1900); CHECK(c.out.acc_out==PIN_HIGH && c.panel_on);
+    run(1200); CHECK(c.out.acc_out==PIN_LOW);
+    SEND(12,13,1); run(10); CHECK(c.out.acc_out==PIN_HIGH);
+    SEND(1,0,0xC6); run(10); CHECK(!c.panel_on);
+    /* 7E hold: PA13 mutes 4 s before the hold ends (e.g. ~4 s into an 8 s hold). */
+    start(); SEND(1,0,0); SEND(1,0,0x97); run(8000);
+    SEND(1,0,0xA0); run(5); CHECK(c.out.mute==PIN_LOW);
+    SEND(0x7E,0,0,8); quiet.acc=false; run(3000);
+    CHECK(c.acc && c.out.mute==PIN_LOW);
+    run(2500); CHECK(c.acc && c.out.mute==PIN_HIGH);
+    /* 1 s ignition dip during a 5 s 7E hold still mutes PA13, then lifts ~3.9 s later. */
+    quiet.acc=true; run(5000); CHECK(c.out.mute==PIN_LOW);
+    SEND(0x7E,0,0,5); quiet.acc=false; run(1000); quiet.acc=true; run(500);
+    CHECK(c.acc && c.out.mute==PIN_HIGH);
+    run(4000); CHECK(c.out.mute==PIN_LOW);
+    /* Fresh ACC drop resets the 5 s hold. */
+    quiet.acc=false; run(3000); CHECK(c.acc && c.panel_on && c.out.unmute==PIN_HIGH && c.out.mute==PIN_HIGH);
+    quiet.acc=true; run(50); quiet.acc=false; run(4900); CHECK(c.acc);
+    ticks(1200); drain(); CHECK(!c.acc && SAID(1,0,0,0x32));
+    /* 0C 0B 01 (start-stop): delays only 01 00 00 32 until PC13 goes dark (~1.6 s); 1 s dip still drops PC13. */
+    start(); SEND(1,0,0); SEND(1,0,0x97); SEND(12,11,1); run(100);
+    quiet.acc=false; ticks(1500); drain();
+    CHECK(!c.acc && c.panel_on && !SAID(1,0,0,0x32));
+    ticks(1200); drain(); CHECK(!c.panel_on && SAID(1,0,0,0x32));
+    quiet.acc=true; run(2000); SEND(1,0,0); SEND(1,0,0x97); run(100); CHECK(c.panel_on);
+    quiet.acc=false; run(1000); quiet.acc=true; run(700); CHECK(!c.panel_on);
+    run(1500); CHECK(c.panel_on);
+    quiet.acc=true;
+}
+
 int main(int argc, char **argv) {
     bool power=argc<2 || !strcmp(argv[1],"power"), rest=argc<2 || !strcmp(argv[1],"rest");
     if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); }
     if(rest) {
-        audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
+        suspend_frames(); stock_options(); audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
         audio_regressions(); hardening(); fallback_ack();
         link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
         adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands(); regressions();

@@ -27,7 +27,7 @@ enum {
     T_DEEP = 120000, T_KEY_COLD = 250, T_KEY_WARM = 2250, T_KEY_LOW = 300,      /* observed */
     T_UNMUTE = 900, T_TEMP_MUTE = 2900, T_TEMP_SOUND = 2050, T_PANEL = 880, T_PANEL_AGAIN = 1230, T_PANEL_OFF = 1100, T_SHUTDOWN = 1000, T_BEEP = 60,              /* observed */
     T_RADIO = 112, T_RADIO_MUTE = 1910,                      /* observed */
-    T_IDLE_FIRST = 1314, T_IDLE_NEXT = 1000,                 /* observed */
+    T_IDLE_FIRST = 1314, T_IDLE_NEXT = 1000, T_IDLE_HOLD = 2000, T_LOSS_SEEN = 900,          /* observed */
     T_RADIO_NEXT = 910, T_LOW_LEAST = 1110, T_BEEP_AGAIN = 100, T_GLITCH = 5,    /* observed */
     T_CRANK_HOLD = 300,
     T_BEAT = 500, T_COLOR = 100,                                                /* observed */
@@ -61,6 +61,7 @@ void unmute(Core *c);
 bool settled(const Core *c);
 void drop_user_mute(Core *c);
 void panel_refresh(Core *c);
+uint16_t play_pause(Core *c);                    /* Returns how much longer the shutdown takes. */
 void ask_reboot(Core *c);
 void bus_rearm(Core *c);
 #endif

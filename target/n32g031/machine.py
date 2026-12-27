@@ -77,6 +77,7 @@ class Machine:
         self.analog = [4095] * 16
         self.adc_dead = False           # Single conversions never finish.
         self.adc_samples = collections.deque(maxlen=8)      # When the last ones were read.
+        self.supply_samples = collections.deque(maxlen=8)   # PA1 single-shot read times.
         self.now = 0.0
         self.log, self.sent, self.sent2 = [], bytearray(), bytearray()
         self.flash_ops, self.cut_after = 0, None
@@ -246,6 +247,8 @@ class Machine:
         elif word == ADC + 0x50:
             ch = regs.get(ADC + 0x38, 0) & 0x1F
             self.adc_samples.append(self.now)
+            if ch == 1:
+                self.supply_samples.append(self.now)
             value = self.analog[ch % 10] & 0xFFF
         elif word == ADC + 0x54:
             # On real N32G031 silicon, ADC_CTRL3 resets to 0x00000000: RDY (bit 5) is 1

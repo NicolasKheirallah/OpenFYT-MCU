@@ -21,7 +21,7 @@ Both firmwares were run in a model of the chip, given the same input, and watche
 
 - One stock build was used. Older builds [behave differently](#older-stock-builds), and your unit may run another.
 - The gap list comes from a command sweep on 2026-12-26: subcommands `0`–`255` of command `01` in groups `00`–`11`, `37`, `55`, `56`, `7A` and `AA`, every other opcode with one argument pattern, and extra argument ranges for `06`, `0B`, `74`, `E4` and `E6`. The commands it found with a visible effect were added on 2026-12-27.
-- The sweep started from one state: ignition on, host booted and initialized. A command that only acts in another state would be missed.
+- The sweep started from one state: ignition on, host booted and initialized. A command that only acts in another state would be missed. That is how the sweep overlooked `7E`, `06 23`–`26` and four bits of `0C`: they act only on a later ignition, reverse or clock event. They were found on 2026-12-27 by sending those events afterwards, together with the inputs PB11, PF6 and PF7.
 - Command meanings are not stored in the firmware. Where a purpose is given below it is inferred.
 
 ### Older stock builds
@@ -49,7 +49,8 @@ These are in the stock disassembly, but no test made them do anything visible. T
 - **Host key requests in groups `01`–`04` and `0A`.** Stock maps about 140 `(group, code)` pairs to internal action codes. The code is used on a path that depends on a stored mode value (`7` or `22`). OpenFYT has none of this mapping. The requests in these groups that had a visible effect (`01 01 11`, `01 01 20`, `01 02 A0`–`A4`, `01 0A 40`) are handled.
 - **Behavior that depends on an unconfirmed stored mode value.** The stock disassembly branches on the values `7`, `11`, `22` and `23`–`28`. Setting `61 a b` to these values changed nothing in the tests, and there is no evidence that stock runs vehicle-protocol logic inside the MCU or that `61` sets this value. OpenFYT stores and echoes `61` like stock (and offers optional user-configured CAN profiles and signal rules via `F5`, off by default).
 - **Messages to the host that OpenFYT never sends:** `01 07 20 n`, `01 07 30 n`, `01 38 50 n` and `01 38 60 40`.
-- **Opcodes `74` and `E4`.** Not implemented; OpenFYT ignores both. Disassembly of the stock binary shows neither touches `USART2`, so they are not CAN-box commands. `74` (`0x0800AFCC`) takes three argument bytes, branches on the first (8 cases) and splits a 16-bit value into hours, minutes and seconds by repeated division by 60, storing the result in RAM at `0x20000BE0`. `E4` (`0x080098F2`) handles sub-codes `CC`–`CF` and updates a RAM structure at `0x20000B9C`. Their purpose is inferred only (they look like time and display state for the host), and no test or capture has shown an effect at a pin or on the host link.
+- **Other option bits.** Exhaustive disassembly of `2026.07.21` confirms that only five option bits are ever read anywhere in the binary: `0A` bit 6 (`0x20000C50`: `0x08002570`, `0x08002680`, `0x0800288E`), `0C` bit 0 (`0x20000C54`: `0x08008E5C`), and `0C` bits 11, 13 and 15 (`0x20000C58`: `0x08003074`, `0x08002366`, `0x0800902E`, `0x080074A6`). The remaining 19 bits (`0C` bits 1–10, 12, 14 and `0A` bits 0–5, 7) are never read by any instruction outside flash load/save and command echo. OpenFYT implements all five active bits and stores and echoes the rest, matching stock.
+- **Opcodes `74` and `E4`.** OpenFYT stores their arguments in RAM and does nothing else with them. Disassembly of the stock binary shows neither touches `USART2`, so they are not CAN-box commands. `74` (`0x0800AFCC`) takes three argument bytes, branches on the first (8 cases) and splits a 16-bit value into hours, minutes and seconds by repeated division by 60, storing the result in RAM at `0x20000BE0`. `E4` (`0x080098F2`) handles sub-codes `CC`–`CF` and updates a RAM structure at `0x20000B9C`. Their purpose is inferred only (they look like time and display state for the host), and no test or capture has shown an effect at a pin or on the host link.
 
 Opcodes `40`, `42` and `43` also appear in the stock command table, but their handlers (`0x08002180`, `0x08002182`, `0x08002184`) are empty `bx lr` stubs with no CAN or other side effects.
 
@@ -71,15 +72,31 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 | Feature | Stock | OpenFYT |
 |---|---|---|
 | Ignition and reverse inputs, debounce | Yes | Same |
+| Shutdown delay `7E 00 hi lo`, in seconds | Holds PB6, PC13 and the ignition-off reports. PA13 mutes 4 s before hold end | Same |
+| Start-stop `0C 0B 01` | Delays only the ignition-off report `01 00 00 32` until PC13 goes dark | Same |
+| Ignore the reverse input `0C 00 01` | Yes | Same |
+| PF6 and PF7 (probably turn signals), reported each second as `01 00 17 n` | Yes | Same |
 | Host supply, power and power-key sequencing | Yes | Same |
 | Suspend handshake after ignition off (30 s) | Yes | Same |
 | Sleep, deep off, wake by ignition | Yes | Same |
+| PA10 wake with host supply on | Seven falling edges after PA3 stays below 114 | Same threshold, with battery and wake-loop protection |
+| `01 FC CF n` | `01` on suspend agreement or ACC return while waiting, `00` on request timeout | Same three outcomes |
 | Host heartbeat `06 20 n` | Yes | Same, restart slightly sooner |
 | One-shot suspend delay `7F` | Yes | Same |
 | Full power-off instead of suspend (`0A` bit 6 clear) | Yes | Same |
 | Soft off `01 00 01` | Yes | Same |
 | Low-supply protection (threshold `64`, 0.5 s) | Fixed | Same, and configurable |
 | Silent host with ignition off | Power-cycles for as long as ignition stays off | **Different:** switches fully off |
+
+#### Sleep checks against 2026.07.21
+
+After `01 AA 62`, PB3 dropped while PB14 stayed high. In the model, with ignition off and PA3 at 113, six PA10 falling edges left PB3 low. Seven pulsed PB15 low and brought PB3 back up. At 114, seven edges did nothing. Moving PA3 from 114 to 113 after sleep began also enabled wake. Stock counts low-going edges in the interrupt at `0800CA8C` and checks for seven at `0800279E`. The test drove the pin directly, without sending UART bytes. OpenFYT masks EXTI10 on resume. Stock still had the interrupt enabled 1.1 s after the seventh edge.
+
+After PA10 wake with ACC off, stock answered `01 AA 60`, `01 00 52` (beep), `01 00 A0`–`A2`, `01 00 F5`/`F6` and settings commands, while ignoring other `01 00` commands. Resumption happens in two stages in stock: table-dispatched `01 00` commands (`00`–`2C`, including `00` and `1C`) stay gated by the power state (`20000AA5 == 0`) until about 1.25 s after ACC returns (500 ms ACC debounce + 500 ms power-on settle + 220 ms sequencing); `01 00` sub-handlers at `08004862`/`08004A34` (`32`, `42`/`43`, `53`/`54`, `56`/`57`, `62`/`63`, `76`/`77`, `96`/`97`, `A3`, `C4`–`C7`, `DB`/`DC`), `01 10` steering and `01 09` IR stay gated by `20000C7E` until `01 00 00` completes after that settle. OpenFYT matches both stages.
+
+With the stock wake counter at `20000730` preset to 9, the next request woke the host. Preset to 10, it cut PB14 instead. This checks the branch, not eleven complete parking cycles. OpenFYT resets its count on ignition return and retains its existing sleep deadline and optional wake guard.
+
+Both firmwares sent `01 FC CF 01` immediately before `01 00 89 54` on agreement or ignition return during the request. With no response, both sent `01 FC CF 00` about 120 s after the first `01 00 89 53`.
 
 ### Audio, amplifier, antenna, handbrake
 
@@ -98,7 +115,11 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 
 | Feature | Stock | OpenFYT |
 |---|---|---|
-| Panel on/off, including on host request | Yes | Same |
+| PC13 on/off, including on host request (panel or button lighting, unverified) | Yes | Same |
+| PB11, probably the headlight wire: lights PC13 and the buttons, off 0.9 s after release | Yes | Same |
+| PC13 by time of day, `97` with `06 23`–`26` | Yes | Same (internal clock starts at 00:00) |
+| Turn off automatic PC13 switching, `0C 0F 01` | Yes | Same (ignores PB11, `97` and reverse; only `C7`/`C6` switch PC13) |
+| PC14 (probably camera power) off about 3 s after reverse, `0C 0D 00` | Yes | Same |
 | Camera output, reverse reports, camera on request | Yes | Same |
 | Backlight (`0B 03 n`) | Linear, immediate | Same, optional gamma, fade, night floor |
 | Button lights | Color cross-fade | Same, optional fixed color with night dimming |
@@ -212,6 +233,6 @@ Macros, image confirmation, `F4 05`–`08`, whole-policy writes and the settings
 | Command coverage | Complete | Misses the code whose effect was not reproduced |
 | Vendor support | Vendor updates | None |
 | Source | Closed | Open |
-| Application size | About 43 KiB | About 42 KiB of the 48 KiB limit |
+| Application size | About 43 KiB | About 46 KiB of the 47 KiB limit |
 
-OpenFYT is smaller partly because it does less; the size is not a measure of quality.
+The size is not a measure of quality or of how much each one does.

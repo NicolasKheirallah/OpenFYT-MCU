@@ -32,7 +32,7 @@ extern const char image_version[];
 /* Single board state block: 8-bit (0..31), 16-bit (..62), 32-bit (..124) for 2-byte Thumb-1 offsets. */
 static struct {
     volatile bool bus_idle, host_idle, bus_err_rearm;
-    volatile uint8_t bus_wake_edges, wave_step;
+    volatile uint8_t bus_wake_edges, host_edges, wave_step;
     volatile bool wave_active, wave_beep;
     bool slow, pa14_tx;
     uint8_t reset_flags, bus_uart_mode, scan_time, scan_phase;
@@ -72,6 +72,10 @@ static void analog(unsigned port, unsigned number) { GPIO(port,0)|=3u<<number*2;
 void tick_handler(void) { ++brd.ticks; }
 void exti_handler(void) {
     uint32_t pend=EXTI(0x14);
+    if(pend&(1u<<10)) {
+        EXTI(0x14)=1u<<10;
+        if(!(GPIO(A,0x10)&(1u<<10)) && brd.host_edges<7) ++brd.host_edges;
+    }
     if(pend&(1u<<15)) {
         EXTI(0x14)=1u<<15;
         uint32_t now=brd.ticks;
@@ -357,9 +361,11 @@ static void uart_setup(uint32_t target_baud) {
     uart2_configure(target_baud,FEATURE_CAN ? core.set.can_cfg.uart_mode : 0);
 }
 
-static uint32_t sleep_adc_at;
+static uint32_t sleep_adc_at, host_sample_at;
+enum { HOST_ARM_SAMPLES=48, HOST_ADC_FAILED=255 };
+static uint8_t host_low_samples;
 
-/* Asleep, only the ignition line matters: internal 8 MHz clock, converter and serial ports off.
+/* Asleep: internal 8 MHz clock, converter and serial ports off.
  * The tick keeps running, and the core halts between ticks. */
 __attribute__((noinline)) static void slow_down(void) {
     stop_wave();
@@ -367,7 +373,8 @@ __attribute__((noinline)) static void slow_down(void) {
     brd.scan_time=0; brd.scan_phase=0;
     brd.bus_out=0; brd.bus_dma_wraps=0; brd.bus_consumed=0; brd.bus_idle=false; brd.host_idle=false;
     brd.bus_wake_edges=0;
-    sleep_adc_at=core.now;
+    sleep_adc_at=host_sample_at=core.now;
+    host_low_samples=brd.host_edges=0;
     core_bus_reset(&core);
     ADC(8)=0; DMA(8)=0; DMA(0x44)=0; DMA(0x58)=0; UART1(0xC)=0; UART2(0xC)=0;
     TIM3(0)=0; TIM8(0)=0;
@@ -387,7 +394,9 @@ __attribute__((noinline)) static void slow_down(void) {
     tick_setup(8000);
 }
 static void speed_up(void) {
-    EXTI(0)&=~(1u<<15); EXTI(0x14)=1u<<15; brd.bus_wake_edges=0;
+    EXTI(0)&=~((1u<<15)|(1u<<10)); EXTI(0x14)=(1u<<15)|(1u<<10);
+    GPIO(A,0)=(GPIO(A,0)&~(3u<<20))|(uint32_t)MODE_AF<<20;
+    brd.bus_wake_edges=0;
     clock_setup();
     pwm_setup(0x40000400u,false); pwm_setup(0x40013400u,true);
     adc_setup(); uart_setup(core.out.baud);
@@ -412,11 +421,11 @@ static void steering_scan(Inputs *in) {
     }
     if(++brd.scan_phase>=3) brd.scan_phase=0;
 }
-/* Low-duty-cycle single-shot PA1 (supply) ADC sample during PWR_SLEEP without waking Android. */
-static bool sleep_adc_sample_pa1(uint8_t *out) {
+/* Single-shot supply or PA3 sample without waking Android. */
+static bool sleep_adc_sample(unsigned channel, uint8_t *out) {
     RCC(0x14)|=0x1000u;
     (void)RCC(0x14);                             /* Ensure ADC clock enable settles before register access. */
-    ADC(8)=0; ADC(4)=0; ADC(0x30)=0; ADC(0x14)=0x70u; ADC(0x38)=1u;
+    ADC(8)=0; ADC(4)=0; ADC(0x30)=0; ADC(0x14)=7u<<(4*channel); ADC(0x38)=channel;
     ADC(0)=0;                                    /* Clear any stale ENDC flag before starting. */
     ADC(8)=0x000E0001u;                          /* EXTRSEL=111 (SWSTRRCH software trigger) | ON. */
     bool ok=false;
@@ -431,10 +440,39 @@ static bool sleep_adc_sample_pa1(uint8_t *out) {
     RCC(0x14)&=~0x1000u;
     return ok;
 }
+/* Stock waits for about 4.8 s below 114 on PA3 before listening on PA10.
+ * Once armed, edges accumulate until a wake or the loss of host supply. */
+static bool host_activity(void) {
+    if(core.power!=PWR_SLEEP || !(core.set.mask&0x40)) {
+        if(host_low_samples==HOST_ARM_SAMPLES) EXTI(0)&=~(1u<<10);
+        host_low_samples=0;
+        return false;
+    }
+    if(host_low_samples<HOST_ARM_SAMPLES && core.now-host_sample_at>=100) {
+        uint8_t level;
+        host_sample_at=core.now;
+        /* A dead converter must not consume the next tick budget in retries. */
+        if(!sleep_adc_sample(3,&level)) host_low_samples=HOST_ADC_FAILED;
+        else if(level>=114) host_low_samples=0;
+        else if(++host_low_samples==HOST_ARM_SAMPLES) {
+            pin(A,10,PIN_RELEASED);
+            AFIO(0x10)&=~(0xFu<<8);
+            EXTI(0xC)|=1u<<10;
+            EXTI(0x14)=1u<<10;
+            EXTI(0)|=1u<<10;
+        }
+    }
+    if(brd.host_edges<7) return false;
+    brd.host_edges=0;
+    return true;
+}
 static void sample(Inputs *in) {
     uint32_t b=GPIO(B,0x10);
+    in->illumination=!(b>>11&1);
+    in->indicators=(uint8_t)(~GPIO(F,0x10)>>6&3u);
     in->acc=!(b>>12&1); in->reverse=!(b>>2&1); in->handbrake=b>>10&1;
     /* A burst asks once. If the core refuses it, only new traffic may ask again. */
+    in->host_wake=brd.slow && host_activity();
     in->bus_wake=brd.slow && brd.bus_wake_edges>=3;
     if(in->bus_wake) brd.bus_wake_edges=0;
     in->supply_sampled=in->supply_failed=false;
@@ -442,7 +480,7 @@ static void sample(Inputs *in) {
         if(core.power==PWR_SLEEP && core.out.sleep_adc_s &&
            (uint32_t)(core.now-sleep_adc_at)>=(uint32_t)core.out.sleep_adc_s*1000u) {
             sleep_adc_at=core.now;
-            in->supply_sampled=sleep_adc_sample_pa1(&in->supply);
+            in->supply_sampled=sleep_adc_sample(1,&in->supply);
             in->supply_failed=!in->supply_sampled;
         }
         return;
