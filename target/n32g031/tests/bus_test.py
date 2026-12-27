@@ -247,6 +247,96 @@ def test_early_tx_and_sleep_with_can_traffic(app):
     print('early_tx/sleep_under_can_rx: ok', flush=True)
 
 
+def test_can_hardening_and_f5(app):
+    """Verify multi-0x67 baud queue, PWR_ASK RX ACK, RXDNE+FE anti-storm, PA14 Hi-Z sleep, and F5 auto-baud."""
+    # 1. Double 0x67 baud switch preserves intermediate 19200 speed.
+    m = Machine(confirmed(app), uart2_rate=3.84)
+    m.analog[1] = 110 << 4
+    ready(m)
+    m.run(2000)
+    b1, b2, b3 = bytes([0x11] * 20), bytes([0x22] * 10), bytes([0x33] * 10)
+    m.send(0xE9, *b1)
+    m.send(0x67, 0, 0x4B, 0)  # 19200
+    m.send(0xE9, *b2)
+    m.send(0x67, 0, 0xE1, 0)  # 57600
+    m.send(0xE9, *b3)
+    rates = {}
+    for _ in range(160):
+        before = len(m.sent2)
+        m.step()
+        for val in m.sent2[before:]:
+            rates.setdefault(val, set()).add(m.regs[USART2 + 8])
+    assert rates.get(0x11) == {round(48000000 / 38400)}, rates
+    assert rates.get(0x22) == {round(48000000 / 19200)}, rates
+    assert rates.get(0x33) == {round(48000000 / 57600)}, rates
+    # 2. RXDNE=1 + FE error does not cause an ISR storm; ERRIEN masks and re-arms cleanly.
+    irqs_before = m.interrupts.get(33, 0)
+    m.bus(PRESS, err=2, rxdne_hold=True)
+    m.run(5)
+    m.usart2_rxdne_hold = False
+    m.run(5)
+    assert m.interrupts.get(33, 0) - irqs_before < 20, 'RXDNE+FE caused ISR storm'
+    # 3. PWR_ASK allows CAN-box 0xFF ACK back to Android.
+    m.set_input('B', 12, 1)
+    m.run(31000)
+    t0 = mark(m)
+    m.send(0xE9, 0x2E, 0x81, 0x01, 0x00, 0x7D)
+    m.run(10)
+    m.bus(b'\xFF', idle=True)
+    m.run(20)
+    assert b'\xff' in blocks(m, t0), 'PWR_ASK dropped CAN-box 0xFF ACK'
+    # 4. Passive auto-baud probe (F5 08 01) locks onto a 19200-baud peer.
+    m2 = Machine(confirmed(app), uart2_rate=3.84)
+    m2.analog[1] = 110 << 4
+    ready(m2)
+    m2.usart2_peer_baud = 19200
+    m2.send(0xF5, 8, 1)
+    for _ in range(30):
+        m2.bus(PRESS, idle=True)
+        m2.run(30)
+    assert m2.regs[USART2 + 8] == round(48000000 / 19200), m2.regs[USART2 + 8]
+    # 5. VirtualCanBox: MCU Auto-ACK eliminates 4x repeating keys when Android is busy.
+    from machine import VirtualCanBox
+    m3 = Machine(confirmed(app), uart_rate=11.52, uart2_rate=3.84)
+    m3.analog[1] = 110 << 4
+    ready(m3)
+    m3.send(0xF5, 4, 1, 0, 1, 0, 0, 0, 0, 0)  # Profile 2E + immediate Auto-ACK
+    m3.run(20)
+    vbox = VirtualCanBox(m3, ack_timeout_ms=100.0, max_retries=4)
+    vbox.send_frame(PRESS)
+    for _ in range(25):
+        m3.run(10)
+        vbox.poll()
+    assert vbox.acks_seen >= 1 and vbox.retransmits == 0, (vbox.acks_seen, vbox.retransmits)
+    # 6. DMA CH4 multi-wrap overflow (> 2x 512 B ring during stall) is detected accurately.
+    m3.send(0xF4, 3)
+    m3.run(10)
+    m3.bus(bytes([0x24]) * 1200)
+    m3.run(20)
+    assert int.from_bytes(diag(m3)[35:37], 'big') >= 1, 'multi-wrap overflow missed'
+    # 7. F5 09 hardware loopback self-test (external jumper echo -> ok, no jumper -> timeout).
+    m3.take()
+    tx_before = len(m3.sent2)
+    m3.send(0xF5, 9)
+    m3.run(10)
+    echoed = bytes(m3.sent2[tx_before:])
+    assert echoed == b'\xaa\x55\xf5\x09', echoed
+    m3.bus(echoed, idle=True)
+    m3.run(10)
+    assert b'\xf5\x09\x00' in m3.take(), 'F5 09 loopback ok failed'
+    # 8. 1200-baud PA14 TXC switch timing does not glitch or hang.
+    m4 = Machine(confirmed(app), uart2_rate=0.12)
+    m4.analog[1] = 110 << 4
+    ready(m4)
+    m4.send(0x67, 0x00, 0x04, 0xB0)  # 1200 baud
+    m4.run(20)
+    assert m4.regs[USART2 + 8] == round(48000000 / 1200), m4.regs[USART2 + 8]
+    m4.send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C)
+    m4.run(80)
+    assert b'\x2e\x81\x01\x01\x7c' in bytes(m4.sent2), bytes(m4.sent2)
+    print('can hardening / F5 / auto-baud / loopback / vbox: ok', flush=True)
+
+
 def main(app):
     busy = [(4 * i, PRESS if i == 20 else RELEASE if i == 45 else OTHER) for i in range(120)]
     single = [(0, PRESS), (90, RELEASE), (300, PRESS), (308, RELEASE)]
@@ -257,6 +347,7 @@ def main(app):
     test_early_tx_and_sleep_with_can_traffic(app)
     test_gaps_stalls_and_overflow(app)
     test_baud_under_traffic(app)
+    test_can_hardening_and_f5(app)
 
 
 if __name__ == '__main__':

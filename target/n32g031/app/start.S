@@ -7,9 +7,16 @@
 .word fault_handler
 .endr
 .word tick_handler
-.rept 17
+.rept 8
 .word fault_handler
 .endr
+.word exti_handler             /* 8 EXTI4_15 (PA15 wake-on-CAN) */
+.word fault_handler
+.word dma_bus_handler          /* 10 DMA_Channel3_4 (USART2 RX wrap) */
+.rept 5
+.word fault_handler
+.endr
+.word host_handler             /* 16 USART1 (IDLE wakeup) */
 .word bus_handler              /* 17 USART2 */
 .word fault_handler
 .word fault_handler
@@ -68,6 +75,7 @@ fault_handler:
     bne 1f
     ldr r0, [r3, #20]
     ldr r1, [r3, #24]
-1:  ldr r2, =_stack
+1:  ldr r2, =_stack            /* r3 still holds the stack pointer of the fault. */
     mov sp, r2
+    mrs r2, ipsr
     bl fault_capture

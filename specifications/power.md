@@ -1,5 +1,7 @@
 # PWR-001 · Simulated ignition behavior
 
+> **Legacy prototype spec:** Applies only to the synthetic `prototype/` runtime. For the N32G031 head-unit firmware, see [head-unit.md](head-unit.md), [protocol.md](../docs/protocol.md), and [storage.md](../docs/storage.md).
+
 Draft, synthetic, unreviewed. No vehicle observations or vendor specifications support these timings.
 
 The model starts off at time zero. Commands are ASCII lines. Durations are unsigned decimal milliseconds up to 2^64−1. Default grace is 1,000 ms and sleep is 5,000 ms for quick demonstrations.

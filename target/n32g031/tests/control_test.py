@@ -39,13 +39,23 @@ assert code == 0 and 'diag supply=' in text and 'bus_err=0' in text, text
 code, text = run(sim, 'blackbox')
 assert code == 0 and 'blackbox fault_pc=0x00000000' in text and 'events=' in text, text
 code, text = run(sim, 'features')
-assert code == 0 and 'features=0x000003FF' in text, text
+assert code == 0 and 'features=0x003FFFFF' in text, text
 code, text = run(sim, 'diag')
 assert code == 0 and 'can_total(rx=0 queued=0 sent=0 ' in text and 'damaged=0 tx_pin=' in text, text
+code, text = run(sim, 'can-status')
+assert code == 0 and 'can_status proto=' in text and 'hw_baud=38400' in text, text
+code, text = run(sim, 'can-baud', '57600')
+assert code == 0, text
+code, text = run(sim, 'can-profile', '1', '--auto-ack', '1')
+assert code == 0, text
+code, text = run(sim, 'can-vehicle', '3', '25', '50')
+assert code == 0 and 'vehicle flags=0x03 speed=25kmh illum=50%' in text, text
+code, text = run(sim, 'can-reset')
+assert code == 0, text
 code, text = run(sim, 'can-clear')
 assert code == 0 and 'CAN-box counters cleared' in text, text
 code, text = run(sim, 'config')
-assert code == 0 and 'policy low=' in text, text
+assert code == 0 and 'policy low=' in text and 'bus_sum=' in text, text
 code, text = run(sim, 'temp', '68')
 assert code == 0 and 'soc temp 68 C' in text, text
 code, text = run(sim, 'rgb', '200', '100', '50', '--night', '40')
@@ -56,11 +66,16 @@ code, text = run(sim, 'watch', '--seconds', '0')
 assert code == 0, text
 code, text = run(sim, 'watch', '--seconds', '3')
 assert code == 0, text
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    jpath = Path(tmp) / 'capture.jsonl'
+    code, _ = run(sim, 'watch', '--seconds', '1', '--jsonl', str(jpath))
+    assert code == 0 and jpath.is_file(), code
 assert control.describe(b'\x01\0\0\x32').endswith('ignition off')
 assert control.describe(b'\x34\x05\x02').endswith('key 5 long')
 assert control.describe(b'\x34\x05\x03').endswith('key 5 double-click')
 for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', ''),
-            ('config', '21', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
+            ('config', '24', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
     assert run(sim, *bad)[0] == 2, bad
 # Installation needs both files to be valid and the typed confirmation, before anything is opened.
 assert run('/nonexistent', 'install', update)[0] == 2
@@ -77,18 +92,23 @@ assert link.machine.pin('B', 3) and b'\x01\x00\x12\x00' not in seen
 
 # Serial port settings and framing, with split and damaged input.
 ours, theirs = os.openpty()
-tty.setraw(theirs)
-port = Serial(os.ttyname(theirs))
-client = Client(port)
-reply = frame(b'\x0b\x04\x07')
-os.write(ours, b'noise' + reply[:3])
-assert client.poll(frame(b'\x0b\x03\x07')) == []
-assert frame(b'\x0b\x03\x07') in os.read(ours, 100)
-os.write(ours, reply[3:])
-assert client.poll() == [b'\x0b\x04\x07']
-port.close()
-os.close(ours)
-os.close(theirs)
+try:
+    tty.setraw(theirs)
+    port = Serial(os.ttyname(theirs))
+except OSError as err:
+    print('control: skipping pty test (%s)' % err)
+else:
+    client = Client(port)
+    reply = frame(b'\x0b\x04\x07')
+    os.write(ours, b'noise' + reply[:3])
+    assert client.poll(frame(b'\x0b\x03\x07')) == []
+    assert frame(b'\x0b\x03\x07') in os.read(ours, 100)
+    os.write(ours, reply[3:])
+    assert client.poll() == [b'\x0b\x04\x07']
+    port.close()
+finally:
+    os.close(ours)
+    os.close(theirs)
 
 if len(sys.argv) > 3:
     stock, original = rig.read_hex(sys.argv[3]), Path(sys.argv[4]).read_bytes()

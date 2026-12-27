@@ -38,6 +38,7 @@ public final class FytServiceClient implements ServiceConnection {
         void onFytStatus(String status, boolean connected);
         void onMcuVersion(String version);
         void onMainSignal(int code, String value);
+        default void onCanModuleSignal(int code, int[] ints) {}
     }
 
     private final Context context;
@@ -53,7 +54,10 @@ public final class FytServiceClient implements ServiceConnection {
         this.listener = listener;
     }
 
+    private final Runnable reopen = () -> open();
+
     public void open() {
+        if (bound) return;
         try {
             Intent intent = new Intent().setClassName("com.syu.ms", "app.ToolkitService");
             bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
@@ -64,6 +68,7 @@ public final class FytServiceClient implements ServiceConnection {
     }
 
     public void close() {
+        ui.removeCallbacks(reopen);
         invalidate();
         if (bound) {
             context.unbindService(this);
@@ -126,10 +131,13 @@ public final class FytServiceClient implements ServiceConnection {
         IO.execute(() -> {
             try {
                 IBinder m = subscribeMain(kit, g);
+                boolean canOk = subscribeCan(kit, g);
                 ui.post(() -> {
                     if (g == generation) {
                         mainModule = m;
-                        listener.onFytStatus("Connected to FYT main module (Route B ready)", true);
+                        listener.onFytStatus(canOk
+                                ? "Connected to FYT main + CAN module (Route B ready)"
+                                : "Connected to FYT main module (Route B ready)", true);
                     }
                 });
             } catch (Exception e) {
@@ -147,7 +155,8 @@ public final class FytServiceClient implements ServiceConnection {
     @Override
     public void onBindingDied(ComponentName name) {
         close();
-        postStatus("FYT service stopped", false);
+        postStatus("FYT service stopped · retrying", false);
+        ui.postDelayed(reopen, 5000);
     }
 
     @Override
@@ -207,6 +216,57 @@ public final class FytServiceClient implements ServiceConnection {
             cleanup.add(() -> { try { register(service, cb, code, false); } catch (Exception ignored) {} });
         }
         return service;
+    }
+
+    /** Optional binding to FYT's CAN-bus module (module index 7 on standard FYT com.syu.ms). */
+    private boolean subscribeCan(IBinder kit, int g) {
+        Parcel p = Parcel.obtain();
+        Parcel r = Parcel.obtain();
+        IBinder service;
+        try {
+            p.writeInterfaceToken(KIT);
+            p.writeInt(7);
+            if (!kit.transact(1, p, r, 0)) return false;
+            r.readException();
+            service = r.readStrongBinder();
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            p.recycle();
+            r.recycle();
+        }
+        if (service == null) return false;
+        try {
+            if (!MOD.equals(service.getInterfaceDescriptor())) return false;
+            Binder cb = new Binder() {
+                @Override
+                protected boolean onTransact(int what, Parcel in, Parcel reply, int flags) throws RemoteException {
+                    if (what == INTERFACE_TRANSACTION) {
+                        if (reply != null) reply.writeString(CB);
+                        return true;
+                    }
+                    if (what != 1) return super.onTransact(what, in, reply, flags);
+                    in.enforceInterface(CB);
+                    int code = in.readInt();
+                    int[] ints = in.createIntArray();
+                    in.createFloatArray();
+                    in.createStringArray();
+                    if (ints != null && ints.length > 0) {
+                        ui.post(() -> { if (generation == g) listener.onCanModuleSignal(code, ints); });
+                    }
+                    return true;
+                }
+            };
+            int[] canCodes = { 1000, 1001, 1002, 1003 };
+            for (int code : canCodes) {
+                if (generation != g) break;
+                register(service, cb, code, true);
+                cleanup.add(() -> { try { register(service, cb, code, false); } catch (Exception ignored) {} });
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static void register(IBinder s, Binder cb, int code, boolean add) throws RemoteException {

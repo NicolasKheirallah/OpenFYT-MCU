@@ -11,6 +11,7 @@ Pure Python standard library (no emulator packages needed). Never opens serial
 ports or writes to hardware. See docs/single-unit-runbook.md.
 """
 import argparse
+import json
 import hashlib
 import re
 import shutil
@@ -48,7 +49,7 @@ HOST_COMMANDS = {
 MCU_EVENTS = {
     b'\x01\0\0\x31': 'ignition on', b'\x01\0\0\x32': 'ignition off',
     b'\x01\0\x23\x03': 'reverse on', b'\x01\0\x23\x02': 'reverse off',
-    b'\x01\0\0\x02': 'muted', b'\x01\0\0\x03': 'sound on',
+    b'\x01\0\0\x02': 'user muted', b'\x01\0\0\x03': 'user mute cleared',
     b'\x01\0\x12\0': 'panel line off', b'\x01\0\x89\x53': 'asks the host to suspend',
 }
 
@@ -71,7 +72,7 @@ def frames(data):
     while at < len(data):
         if data[at:at + 2] == b'\x88\x55' and at + 5 <= len(data):
             end = at + 5 + int.from_bytes(data[at + 2:at + 4], 'big')
-            if end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
+            if 5 < end-at <= 305 and end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
                 out.append(bytes(data[at + 4:end - 1]))
                 at = end
                 continue
@@ -214,9 +215,11 @@ def _read_stream(path, is_hex=False):
     if not is_hex:
         return raw
     out = bytearray()
-    for token in raw.decode('ascii', 'ignore').replace(',', ' ').split():
+    for token in raw.decode('ascii').replace(',', ' ').split():
         if re.fullmatch(r'(?:0[xX])?[0-9a-fA-F]{2}', token):
             out.append(int(token, 16))
+        else:
+            raise BenchError('Invalid hex byte: ' + token)
     return bytes(out)
 
 
@@ -251,10 +254,79 @@ def describe_mcu(payload):
     return payload.hex(' ') + ('   ' + text if text else '')
 
 
-def inspect_capture(host_path=None, mcu_path=None, is_hex=False):
-    """Analyze passive receive-only UART captures from PA10 (host->MCU) and PA9 (MCU->host)."""
+def decode_can_payload(data):
+    """Best-effort decode of a CAN-box or SLCAN payload inside 0xE9."""
+    if not data:
+        return None
+    if len(data) == 1 and data[0] in (0xFF, 0xF0, 0xF1, 0xF2, 0xF3, 0xFC):
+        return {'kind': 'ack', 'ok': True, 'code': data[0]}
+    if len(data) >= 4 and data[0] == 0x2E and data[2] + 4 == len(data):
+        return {'kind': '2E', 'type': data[1], 'ok': data[-1] == (~sum(data[1:-1]) & 0xFF), 'data': data[3:-1]}
+    if len(data) >= 5 and data[:2] in (b'\x5a\xa5', b'\xa5\x5a', b'\xaa\x55', b'\x55\xaa'):
+        tag = data[:2].hex().upper()
+        s = sum(data[2:-1]) & 0xFF
+        xr = 0
+        for b in data[2:-1]:
+            xr ^= b
+        if data[2] + 5 == len(data):
+            return {'kind': tag, 'type': data[3], 'ok': data[-1] in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF), 'data': data[4:-1]}
+        if data[3] + 5 == len(data):
+            return {'kind': tag + '_TL', 'type': data[2], 'ok': data[-1] in ((~s) & 0xFF, s, xr, (s - 1) & 0xFF), 'data': data[4:-1]}
+    if len(data) >= 4 and data[0] >= 0xFC and data[1] + 1 == len(data):
+        s = sum(data[1:-1]) & 0xFF
+        xr = 0
+        for b in data[1:-1]:
+            xr ^= b
+        return {'kind': '%02X' % data[0], 'type': data[2], 'ok': data[-1] in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF), 'data': data[3:-1]}
+    if len(data) >= 3 and data[0] == 0x02 and data[-1] == 0x03:
+        return {'kind': 'STX', 'type': data[1], 'ok': True, 'data': data[2:-1]}
+    if len(data) >= 6 and data[-1] == 0x0D and data[0] in (ord('t'), ord('T'), ord('r'), ord('R')):
+        return {'kind': 'SLCAN', 'type': data[0], 'ok': True, 'data': data[:-1]}
+    return {'kind': 'raw', 'ok': None, 'data': data}
+
+
+def _compute_ack_rtt(events):
+    """Compute min/median/max/p99 0xFF ACK RTT (ms) from timestamped (t_ms, dir, payload) events."""
+    rtts = []
+    pending_t = None
+    for t_ms, direction, payload in events:
+        if payload[:1] != b'\xe9' or len(payload) < 2:
+            continue
+        body = payload[1:]
+        if direction == 'mcu' and len(body) >= 4:
+            pending_t = t_ms
+        elif direction == 'host' and body == b'\xff' and pending_t is not None and t_ms >= pending_t:
+            rtts.append(t_ms - pending_t)
+            pending_t = None
+    if not rtts:
+        return None
+    rtts.sort()
+    n = len(rtts)
+    med = rtts[n // 2] if n % 2 else (rtts[n // 2 - 1] + rtts[n // 2]) / 2.0
+    p99 = rtts[min(n - 1, int(0.99 * n))]
+    return {'count': n, 'min': round(rtts[0], 2), 'median': round(med, 2),
+            'max': round(rtts[-1], 2), 'p99': round(p99, 2)}
+
+
+def inspect_capture(host_path=None, mcu_path=None, is_hex=False, jsonl_path=None):
+    """Analyze passive receive-only UART captures from PA10 (host->MCU) and PA9 (MCU->host), or JSONL."""
     host_frames, host_tail = ([], b'')
     mcu_frames, mcu_tail = ([], b'')
+    ack_rtt_ms = None
+    if jsonl_path:
+        import json as _json
+        events = []
+        for line in Path(jsonl_path).read_text(encoding='utf-8').splitlines():
+            if not line.strip():
+                continue
+            rec = _json.loads(line)
+            p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
+            d = rec.get('dir', 'mcu')
+            t_val = float(rec.get('time', 0.0))
+            t_ms = t_val * 1000.0 if t_val < 1e6 else t_val
+            events.append((t_ms, d, p))
+            (host_frames if d == 'host' else mcu_frames).append(p)
+        ack_rtt_ms = _compute_ack_rtt(events)
     if host_path:
         host_frames, host_tail = frames(_read_stream(host_path, is_hex))
     if mcu_path:
@@ -264,6 +336,29 @@ def inspect_capture(host_path=None, mcu_path=None, is_hex=False):
     saw_init = any(p == b'\x01\x00\x00' for p in host_frames)
     saw_handover = any(p == b'\xeb\x00\x01' for p in host_frames)
     ec_blocks = [int.from_bytes(p[1:3], 'big') for p in host_frames if p[:1] == b'\xec' and len(p) >= 5]
+
+    can_rx_blocks = [p[1:] for p in mcu_frames if p[:1] == b'\xe9' and len(p) > 1]
+    can_tx_blocks = [p[1:] for p in host_frames if p[:1] == b'\xe9' and len(p) > 1]
+    can_rx_ok = can_rx_bad = can_tx_acks = can_stuck_repeats = 0
+    prev_rx = None
+    repeat_run = 0
+    for blk in can_rx_blocks:
+        info = decode_can_payload(blk)
+        if info and info['ok'] is True:
+            can_rx_ok += 1
+        elif info and info['ok'] is False:
+            can_rx_bad += 1
+        if blk == prev_rx and len(blk) >= 4:
+            repeat_run += 1
+            if repeat_run == 3:
+                can_stuck_repeats += 1
+        else:
+            prev_rx, repeat_run = blk, 1
+    for blk in can_tx_blocks:
+        if blk == b'\xff':
+            can_tx_acks += 1
+    can_bauds = [int.from_bytes(p[1:4], 'big') for p in host_frames if p[:1] == b'\x67' and len(p) >= 4]
+    can_protocols = [p[1:3].hex() for p in host_frames if p[:1] == b'\x61' and len(p) >= 3]
 
     mcu_versions = []
     ea_statuses = []
@@ -292,6 +387,15 @@ def inspect_capture(host_path=None, mcu_path=None, is_hex=False):
         'ea_statuses': ea_statuses,
         'update_succeeded': 0xF005 in ea_statuses,
         'trial_confirmed': trial_confirmed,
+        'can_rx_blocks': len(can_rx_blocks),
+        'can_tx_blocks': len(can_tx_blocks),
+        'can_rx_ok': can_rx_ok,
+        'can_rx_bad': can_rx_bad,
+        'can_tx_acks': can_tx_acks,
+        'can_stuck_repeats': can_stuck_repeats,
+        'can_bauds': can_bauds,
+        'can_protocols': can_protocols,
+        'can_ack_rtt_ms': ack_rtt_ms,
     }
 
 
@@ -361,6 +465,7 @@ def inspect_apk(apk_path):
         'host_up_60': blob.count(b'\x01\xaa\x60'),
         'host_up_56': blob.count(b'\x01\xaa\x56'),
         'handover_eb0001': blob.count(b'\xeb\x00\x01'),
+        'can_module': blob.count(b'FinalCanbus') + blob.count(b'canbus'),
     }
     return {
         'path': str(path),
@@ -445,6 +550,7 @@ def main(argv=None):
 
     u = sub.add_parser('inspect-update', help='verify a Stm32ud.bin file (Stage 0 / Stage 5)')
     u.add_argument('file', type=Path)
+    u.add_argument('--json', action='store_true')
     u.add_argument('--usb-dir', type=Path, help='optional FAT32 USB root directory to check')
 
     sv = sub.add_parser('stamp-variant', help='retarget an OpenFYT Stm32ud.bin to any variant (SHTU, YIN, AYI, or --match-stock)')
@@ -456,6 +562,7 @@ def main(argv=None):
     sv.add_argument('-o', '--output', type=Path, required=True, help='output Stm32ud.bin path')
 
     c = sub.add_parser('inspect-capture', help='analyze passive UART capture files (Stage 2 / 4 / 6)')
+    c.add_argument('--json', action='store_true')
     c.add_argument('--host', type=Path, help='capture of SoC->MCU line (PA10)')
     c.add_argument('--mcu', type=Path, help='capture of MCU->SoC line (PA9)')
     c.add_argument('--hex', action='store_true', help='treat input files as whitespace-separated hex bytes')
@@ -472,13 +579,28 @@ def main(argv=None):
     adb_p.add_argument('--serial', help='optional ADB device serial or ip:port')
     adb_p.add_argument('--pull-apk', type=Path, help='save pulled com.syu.ms APK to this path')
 
+    sig = sub.add_parser('verify-signature', help='verify detached release signature with a trusted PEM public key')
+    sig.add_argument('file', type=Path)
+    sig.add_argument('signature', type=Path)
+    sig.add_argument('--key', required=True, type=Path)
     args = parser.parse_args(argv)
+    if args.cmd == 'verify-signature':
+        try:
+            inspect_update(args.file)
+            return subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(args.key),
+                                   '-signature', str(args.signature), str(args.file.resolve())]).returncode
+        except (OSError, BenchError) as err:
+            print(str(err), file=sys.stderr)
+            return 1
     if args.cmd == 'inspect-update':
         try:
             info = inspect_update(args.file, args.usb_dir)
         except (OSError, BenchError) as err:
             print('FAIL: %s' % err, file=sys.stderr)
             return 1
+        if args.json:
+            print(json.dumps(info))
+            return int(bool(info['usb_issues']) or not info['has_l7870'])
         print('File:     %s' % info['path'])
         print('Size:     %d bytes (%d B app, %d blocks)' % (info['size'], info['app_size'], info['blocks']))
         print('SHA-256:  %s' % info['sha256'])
@@ -512,9 +634,15 @@ def main(argv=None):
             parser.error('provide at least one of --host or --mcu')
         try:
             res = inspect_capture(args.host, args.mcu, args.hex)
-        except OSError as err:
+        except (OSError, BenchError, UnicodeError) as err:
             print('FAIL: %s' % err, file=sys.stderr)
             return 1
+        update = res['saw_handover'] or res['ec_block_count'] or res['ea_statuses']
+        failed = (not (res['host_frames'] or res['mcu_frames']) or res['host_trailing_bytes']
+                  or res['mcu_trailing_bytes'] or (update and not res['update_succeeded']))
+        if args.json:
+            print(json.dumps(dict(res, ok=not failed), default=lambda data: data.hex()))
+            return int(bool(failed))
         if args.frames:
             for p in res['host_frames']:
                 print('HOST->MCU  %s' % describe_host(p))
@@ -533,7 +661,15 @@ def main(argv=None):
             print('Update succeeded:  %s' % ('yes (EA F0 05)' if res['update_succeeded'] else 'no'))
         if res['trial_confirmed']:
             print('Trial report:      CONFIRMED')
-        return 0 if (res['host_frames'] or res['mcu_frames']) else 1
+        if res['can_rx_blocks'] or res['can_tx_blocks'] or res['can_bauds'] or res['can_protocols']:
+            print('CAN-box 0xE9:      rx=%d (crc_ok=%d bad=%d) tx=%d (acks=%d) stuck_repeats=%d' % (
+                res['can_rx_blocks'], res['can_rx_ok'], res['can_rx_bad'],
+                res['can_tx_blocks'], res['can_tx_acks'], res['can_stuck_repeats']))
+            if res['can_bauds']:
+                print('CAN bauds (0x67):  %s' % ', '.join(str(b) for b in res['can_bauds']))
+            if res['can_protocols']:
+                print('CAN proto (0x61):  %s' % ', '.join(res['can_protocols']))
+        return int(bool(failed))
 
     if args.cmd == 'inspect-apk':
         try:

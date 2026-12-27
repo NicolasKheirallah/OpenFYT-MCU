@@ -50,7 +50,7 @@ Observed on the original in the emulator, and followed here unless [listed below
 5. After an ignition return the sound comes back 0.9 s after the panel once the host has reported in. If the ignition was away for less than 1.1 s it does not wait for the host. Otherwise it returns after 7.1 s.
 6. The antenna supply stays on for 3.1 s after ignition off or low supply, then returns with the panel.
 7. The buzzer works while muted. With `01 00 53` there is neither a beep nor a reply.
-8. `01 A1 02 5A` follows 0.1 s after the source leaves `10`, except to `17` or `1E`.
+8. `01 A1 02 5A` follows 0.1 s after the source leaves `10`, except to source `07` (`01 00 17` or `1E`).
 
 ### States and events
 
@@ -83,9 +83,17 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `01 AA 56` | Host is up, and ends a mute by the user | `01 00 89 56` |
 | `01 AA 71` | Mute for 2.9 s | |
 | `01 00 05`, `06`, `52` | Mute key, sound on, beep | `01 00 00 02` muted, `03` not, `01 00 31 00` beep |
+| `01 00 53`, `54` | Key beep off, on | `01 00 30 n` |
 | `01 00 56`, `57`, `62`, `63` | Amplifier off, on, antenna off, on | `01 00 56 n`, `01 00 62 n` |
-| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes |
+| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes. While idle, `01 A1 50 05` after 1.3 s and then each second, until another source, a call, soft off or ignition off |
 | `01 09 n` | Send infrared code n | |
+| `01 00 76`, `77` | Send a fixed infrared code | `01 00 79 00`, `01` |
+| `E6 x x y y` | Send a screen position (x to 800, y to 480, one above 100) as infrared. Not during soft off | |
+| `01 01 11` | Same as audio source `01 00 10` | |
+| `01 01 20` | | `01 A1 02 5B` |
+| `01 02 A0`–`A4` | | `01 02 A0 n`, n = 0, 0, 2, 3, 4 |
+| `01 0A 40` | | `01 00 11 2B` |
+| `01 10 50`, `51` | Steering option off, on. Saved. A learned key turns it off | `01 10 50 n` and the key list |
 | `01 10 01`, `00`, `02` | Learn steering keys, stop, clear | Levels every 100 ms |
 | `35 k` | Store the held key as k (0 to 17) | `36 k level` |
 | `32 k m` | Key mode: 0 press, 1 repeat, 2 to 6 long press | `33 k m` |
@@ -96,12 +104,12 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `7C n`, `7F hi lo` | Fan, suspend delay, see Power | |
 | `EB 00 01` | Hand over to the resident bootloader | |
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
-| `F1` | OpenFYT policy (`00` get, `01 off val` set, `02 temp` SoC °C fan, `03 r g b night` RGB). **Not original** | Echo / updated state |
-| `F2` | Live ADC, GPIO, backlight, SoC temp and UART2 error snapshot. **Not original** | `F2 01` + 54 bytes |
+| `F1` | OpenFYT policy and control, see [the protocol](../docs/protocol.md). **Not original** | Echo, new state, or `F1 FF sub offset` when refused |
+| `F2` | Live ADC, GPIO, backlight, SoC temp, UART2 and audio snapshot. **Not original** | `F2 01` + 66 bytes |
 | `F3` | Crash (`PC`, `LR`) and 16-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
-| `F4` | Safe maintenance (`01` reset OpenFYT policy, `02` feature mask & version, `03` clear CAN-box counters). **Not original** | `F4 01 00` / `F4 02` mask (4) + version / `F4 03 00` |
+| `F4` | Maintenance `01`–`08`, see [the protocol](../docs/protocol.md). **Not original** | `F4` + sub-command + result |
 
-Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` sets a clock in the original with no visible effect and is ignored.
+Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` (year, month, day, hour, minute, second) sets a clock in the original with no visible effect. OpenFYT counts the time of day from it in every power state and uses it only for the night settings.
 
 ## Sound, antenna, amplifier and handbrake
 
@@ -137,7 +145,7 @@ Observed with the original 2026.07.21 build. The unit's earlier 2023.10.19 build
 
 ### Sound source
 
-`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s. Leaving it for any source but `07` sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored.
+`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s. Leaving it for any source but `07` (`01 00 17` or `1E`) sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored.
 
 ## Panel and camera on request
 
@@ -172,6 +180,9 @@ Everything else starts new: power state, learning, queues, uptime, damaged and d
 | Keeps power-cycling a host that never answers with the ignition off | Switches fully off | Battery drain |
 | Ignores a repeated state request | Answers it | A restarted host needs the state |
 | Sends its clock once after a full power cycle of the host | Sends none | No clock is kept |
+| Keeps the idle source over an ignition cycle and resumes its notice | Waits for the host to choose it again | The source is forgotten with the host |
+| While idle, sends `01 A1 02 5A` at soft off and ignition off, and mutes again on a second `01 00 00` | Neither | Not worth copying |
+| A short `C6` write stores whatever follows the frame in memory | Missing bytes read as zero | The leftover is not defined |
 | Retries a silent host up to 3 s later each time | Same number of retries, sooner | Not worth copying |
 | Amplifier on 6 to 7 s after the state request | Always 6.5 s | The spread comes from the original's own timer |
 | Just after a start, a short ignition loss keeps the sound off for up to 7.1 s | Sound returns with the panel, as it does later on | No benefit in copying |

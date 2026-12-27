@@ -94,6 +94,7 @@ if(OPENFYT_EMULATE)
   add_test(NAME n32g031-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/image_test.py ${N32_OUT}/openfyt.bin)
   add_test(NAME n32g031-startup COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/startup_test.py ${N32_OUT}/openfyt.bin)
   add_test(NAME n32g031-bus COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/bus_test.py ${N32_OUT}/openfyt.bin)
+  add_test(NAME n32g031-board-audio COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/board_audio_test.py ${N32_OUT}/openfyt.bin)
   add_test(NAME n32g031-control COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/control_test.py
     ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin)
   # Paths to an original HEX image and its update file, if you have them. Neither is distributed here.

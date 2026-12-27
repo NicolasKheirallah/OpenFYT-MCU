@@ -9,19 +9,20 @@ import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.util.Arrays;
+
 import java.util.Locale;
 
 /**
  * Material 3 Policy Tuning screen (0xF1).
- * Covers all 21 active OpenFYT policy fields (offsets 0..20) with cross-field validation
+ * Covers all 24 OpenFYT policy fields (offsets 0..23) with cross-field validation
  * and safe write ordering so coupled thresholds (low_off/low_on, fan_on/fan_off) never
  * get silently rejected by the MCU.
  */
 public final class PolicyScreen {
     public interface Actions {
         void onReadPolicy();
-        void onApplyPolicy(int[][] kvPairs, int r, int g, int b, int nightPct);
+        void onApplyPolicy(int[] values);
+        void onRestoreBackup();
         void onResetStock();
         void onPolicyValidationError(String error);
     }
@@ -50,7 +51,8 @@ public final class PolicyScreen {
     private final View daySwatch, nightSwatch;
     private final TextView nightSwatchLabel, rgbSummary;
 
-    private int[] lastLoadedRaw = OpenFytProtocol.Policy.defaults().raw;
+    private final M3Components.SliderRow failSafe, overtemp, busSum;
+    private final M3Components.SwitchRow delaySingle;
     private boolean dirty = false;
 
     public PolicyScreen(Context ctx, Actions actions) {
@@ -67,14 +69,18 @@ public final class PolicyScreen {
         topBar.addView(M3Components.outlinedDangerButton(ctx, "Reset to Defaults", 0, v -> confirmReset()));
         M3Components.addGap(ctx, topBar, 12);
 
-        dirtyChip = new M3Components.StatusChip(ctx, R.drawable.ic_check_circle, "Synced · Flash saves 2s after apply",
+        dirtyChip = new M3Components.StatusChip(ctx, R.drawable.ic_check_circle, "Read MCU to sync",
                 M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
         LinearLayout chipWrap = new LinearLayout(ctx);
         chipWrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         chipWrap.addView(dirtyChip.root);
         topBar.addView(chipWrap);
 
-        readRevertBtn = M3Components.outlinedButton(ctx, "Read", R.drawable.ic_refresh, v -> actions.onReadPolicy());
+        readRevertBtn = M3Components.outlinedButton(ctx, "Read", R.drawable.ic_refresh, v -> {
+            // With unsent edits this undoes them, connected or not.
+            if (dirty && synced != null) loadPolicy(synced);
+            else actions.onReadPolicy();
+        });
         topBar.addView(readRevertBtn);
         M3Components.addGap(ctx, topBar, 8);
         applyBtn = M3Components.filledButton(ctx, "Apply Policy", R.drawable.ic_check_circle, v -> emitApply());
@@ -105,17 +111,19 @@ public final class PolicyScreen {
         LinearLayout pPower = new LinearLayout(ctx);
         pPower.setOrientation(LinearLayout.VERTICAL);
         sCrankDs = addSlider(pPower, "Crank-dip ride-through", "Keep head unit alive during starter voltage dips",
-                0, 255, 1, 20, v -> v == 0 ? "Stock (0.5 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, 100, 1, 0, v -> v == 0 ? "Stock (0.5 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAccGrace = addSlider(pPower, "ACC-off grace delay", "Wait time before entering sleep after ignition off",
-                0, 255, 5, 30, v -> v == 0 ? "Stock (30 s)" : (v + " s"));
+                0, 120, 1, 0, v -> v == 0 ? "Stock (30 s)" : (v + " s"));
         sLowOff = addSlider(pPower, "Low-voltage shutoff threshold", "Supply ADC cutoff (0 uses stock 64)",
-                0, 255, 1, 0, v -> v == 0 ? "Stock (64)" : ("ADC " + v));
+                0, 105, 1, 0, v -> v == 0 ? "Stock (64)" : ("ADC " + v));
         sLowOn = addSlider(pPower, "Low-voltage recovery threshold", "Supply ADC level to resume power (0 uses stock 70)",
-                0, 255, 1, 0, v -> v == 0 ? "Stock (70)" : ("ADC " + v));
+                0, 115, 1, 0, v -> v == 0 ? "Stock (70)" : ("ADC " + v));
         swCrankMute = addSwitch(pPower, "Instant mute during crank dip",
                 "Mute at once if the supply dips during cranking, until it has been normal for 0.3 s", false);
         swHwRecovery = addSwitch(pPower, "Hardware bootloader chord on boot",
                 "Allow physical panel key chord at cold power-on to enter N32G031 recovery", false);
+        pPower.addView(M3Components.outlinedButton(ctx, "Review last policy backup", R.drawable.ic_refresh,
+                v -> actions.onRestoreBackup()));
         catPanels[0] = pPower;
 
         // --- Category 1: Thermal & Fan ---
@@ -129,9 +137,13 @@ public final class PolicyScreen {
         M3Components.addGap(ctx, pThermal, 10);
 
         sFanOn = addSlider(pThermal, "Closed-loop fan ON temperature", "Turn cooling fan on when SoC reaches this temperature (0 disables)",
-                0, 120, 1, 65, v -> v == 0 ? "Disabled" : (v + " °C"));
+                0, 120, 1, 0, v -> v == 0 ? "Disabled" : (v + " °C"));
         sFanOff = addSlider(pThermal, "Closed-loop fan OFF temperature", "Turn cooling fan off once SoC cools below this threshold",
-                0, 120, 1, 55, v -> v + " °C");
+                0, 120, 1, 0, v -> v + " °C");
+        failSafe = addSlider(pThermal, "Fan fail-safe", "Force cooling when temperature reports stop",
+                0, 255, 1, 0, v -> v == 0 ? "Default (60 s)" : v + " s");
+        overtemp = addSlider(pThermal, "High temperature event", "Record a threshold crossing in the event log",
+                0, 150, 1, 0, v -> v == 0 ? "Disabled" : v + " °C");
         catPanels[1] = pThermal;
 
         // --- Category 2: Audio & Amp ---
@@ -140,7 +152,7 @@ public final class PolicyScreen {
         sMuteLead = addSlider(pAudio, "Amplifier hold at power-off", "Keep the amplifier on this long after the mute when the ignition goes off",
                 0, 100, 1, 0, v -> v == 0 ? "Stock (0.1 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sUnmuteLag = addSlider(pAudio, "Pop-free unmute lag", "Delay before releasing hardware mute after boot or wake",
-                0, 100, 1, 9, v -> v == 0 ? "Stock (0.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, 100, 1, 0, v -> v == 0 ? "Stock (0.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOnDs = addSlider(pAudio, "AMP ON → unmute delay", "Settle time after enabling external amplifier before unmuting",
                 0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOffDs = addSlider(pAudio, "Mute → AMP OFF delay", "Hold mute before cutting external amplifier power",
@@ -206,7 +218,9 @@ public final class PolicyScreen {
         addPreset(presetRow, "Ice Blue", 72, 185, 254, Color.rgb(72, 185, 254));
         addPreset(presetRow, "Emerald", 46, 210, 112, Color.rgb(46, 210, 112));
         addPreset(presetRow, "Crimson", 240, 42, 42, Color.rgb(240, 42, 42));
-        rgbCard.addView(presetRow);
+        android.widget.HorizontalScrollView presetScroll = new android.widget.HorizontalScrollView(ctx);
+        presetScroll.addView(presetRow);
+        rgbCard.addView(presetScroll);
         pDisplay.addView(rgbCard);
         M3Components.addGap(ctx, pDisplay, 10);
 
@@ -220,11 +234,11 @@ public final class PolicyScreen {
                 0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
         sRgbB.setAccentColor(M3Tokens.CHANNEL_BLUE);
         sRgbNight = addSlider(pDisplay, "Button RGB night dim level", "Percentage of button brightness when headlights are on",
-                0, 100, 5, 100, v -> v + "%");
+                0, 100, 1, 0, v -> v == 0 ? "No dim" : v + "%");
         sNightFloor = addSlider(pDisplay, "Headlight night backlight floor", "Minimum display brightness when headlights are on",
-                0, 100, 1, 15, v -> v + "%");
+                0, 100, 1, 0, v -> v + "%");
         sFadeMs = addSlider(pDisplay, "Backlight fade step", "Smoothness of display brightness transitions (0 = instant)",
-                0, 50, 1, 2, v -> v == 0 ? "Instant" : ((v * 10) + " ms"));
+                0, 50, 1, 0, v -> v == 0 ? "Instant" : ((v * 10) + " ms"));
         swGamma = addSwitch(pDisplay, "Gamma-corrected backlight curve",
                 "Apply perceptual gamma curve for finer low-brightness control at night", false);
         catPanels[3] = pDisplay;
@@ -235,9 +249,12 @@ public final class PolicyScreen {
         sKeyTol = addSlider(pBus, "Steering wheel ADC tolerance", "Matching window for resistive SWC ladder keys (0 = stock 25)",
                 0, 100, 1, 0, v -> v == 0 ? "Stock (25)" : ("±" + v));
         sDblClick = addSlider(pBus, "Steering double-click window", "Max interval between taps to register a double-click",
-                0, 50, 1, 5, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         swBusCheck = addSwitch(pBus, "Drop damaged CAN-box frames",
                 "Discard UART2 frames failing checksum validation instead of forwarding them to Android", false);
+        delaySingle = addSwitch(pBus, "Delay single tap", "Wait for the double-click window to close", false);
+        busSum = addSlider(pBus, "CAN-box checksum", "Checksum rule for framed CAN-box protocols when checking is enabled",
+                0, 4, 1, 0, v -> new String[]{"Sum − 1", "Unchecked", "Sum", "XOR", "~Sum"}[v]);
         catPanels[4] = pBus;
 
         for (int i = 0; i < catPanels.length; i++) {
@@ -339,9 +356,10 @@ public final class PolicyScreen {
         int dr = stock ? 46 : r;
         int dg = stock ? 210 : g;
         int db = stock ? 112 : b;
-        int nr = Math.round(dr * night / 100f);
-        int ng = Math.round(dg * night / 100f);
-        int nb = Math.round(db * night / 100f);
+        int dim = night == 0 ? 100 : night;   // 0 means no dimming.
+        int nr = Math.round(dr * dim / 100f);
+        int ng = Math.round(dg * dim / 100f);
+        int nb = Math.round(db * dim / 100f);
 
         daySwatch.setBackground(M3Components.roundedShape(ctx, Color.rgb(dr, dg, db), M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
         nightSwatch.setBackground(M3Components.roundedShape(ctx, Color.rgb(nr, ng, nb), M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
@@ -351,8 +369,11 @@ public final class PolicyScreen {
                 : String.format(Locale.US, "Custom RGB (%d, %d, %d) · Night dim %d%%", r, g, b, night));
     }
 
+    private OpenFytProtocol.Policy synced;
+
     public void loadPolicy(OpenFytProtocol.Policy pol) {
-        lastLoadedRaw = Arrays.copyOf(pol.raw, OpenFytProtocol.POLICY_SIZE);
+        synced = pol;
+
         sLowOff.setValue(pol.raw[0], false);
         sLowOn.setValue(pol.raw[1], false);
         sCrankDs.setValue(pol.raw[2], false);
@@ -380,7 +401,11 @@ public final class PolicyScreen {
         sTempMuteDs.setValue(pol.raw[19], false);
         sBeepMs.setValue(pol.raw[20], false);
         updateDerivedVisuals();
-        markSynced("Policy synced from MCU");
+        delaySingle.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_DBL_DELAY) != 0);
+        busSum.setValue(pol.raw[21], false);
+        failSafe.setValue(pol.raw[22], false);
+        overtemp.setValue(pol.raw[23], false);
+        markSynced("Read from MCU");
     }
 
     private void emitApply() {
@@ -408,7 +433,10 @@ public final class PolicyScreen {
         candidate[13] = sRgbG.getValue();
         candidate[14] = sRgbB.getValue();
         candidate[15] = sRgbNight.getValue();
-        candidate[16] = flags;
+        candidate[16] = flags | (delaySingle.isChecked() ? OpenFytProtocol.POLICY_DBL_DELAY : 0);
+        candidate[21] = busSum.getValue();
+        candidate[22] = failSafe.getValue();
+        candidate[23] = overtemp.getValue();
         candidate[17] = sAmpOnDs.getValue();
         candidate[18] = sAmpOffDs.getValue();
         candidate[19] = sTempMuteDs.getValue();
@@ -422,18 +450,7 @@ public final class PolicyScreen {
             return;
         }
 
-        int[][] pairs = {
-            {0, candidate[0]}, {1, candidate[1]}, {2, candidate[2]},
-            {3, candidate[3]}, {4, candidate[4]}, {5, candidate[5]},
-            {6, candidate[6]}, {7, candidate[7]}, {8, candidate[8]},
-            {9, candidate[9]}, {10, candidate[10]}, {11, candidate[11]},
-            {16, flags}, {17, candidate[17]}, {18, candidate[18]},
-            {19, candidate[19]}, {20, candidate[20]}
-        };
-        int[][] ordered = OpenFytProtocol.orderPolicyWrites(pairs, lastLoadedRaw);
-        lastLoadedRaw = candidate;
-        actions.onApplyPolicy(ordered, candidate[12], candidate[13], candidate[14], candidate[15]);
-        markSynced("Saved · Commits to flash in 2s");
+        actions.onApplyPolicy(candidate);
     }
 
     private void confirmReset() {

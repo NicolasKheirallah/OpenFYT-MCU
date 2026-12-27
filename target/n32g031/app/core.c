@@ -1,4 +1,5 @@
 #include "core.h"
+#include <stddef.h>
 
 enum { NONE = 0xFF, IDLE = 0xFF };
 /* Milliseconds. Values marked (observed) were measured by running the original
@@ -15,11 +16,14 @@ enum {
     T_DEEP = 120000, T_KEY_COLD = 250, T_KEY_WARM = 2250, T_KEY_LOW = 300,      /* observed */
     T_UNMUTE = 900, T_TEMP_MUTE = 2900, T_TEMP_SOUND = 2050, T_PANEL = 880, T_PANEL_AGAIN = 1230, T_PANEL_OFF = 1100, T_SHUTDOWN = 1000, T_BEEP = 60,              /* observed */
     T_RADIO = 112, T_RADIO_MUTE = 1910,                      /* observed */
+    T_IDLE_FIRST = 1314, T_IDLE_NEXT = 1000,                 /* observed */
     T_CRANK_HOLD = 300,
     T_BEAT = 500, T_COLOR = 100,                                                /* observed */
     T_STEER = 30, T_PRESS = 40, T_PANEL_KEY = 25, T_LOW = 500, T_OK = 1200,
-    T_SAVE = 2000, T_BUS_FLUSH = 6, BUS_BATCH = 21, BUS_BACKLOG = 128, BUS_TX_LIMIT = 640, T_FRAME = 100,
-    SUPPLY_LOW = 64, SUPPLY_OK = 70
+    T_SAVE = 2000, T_BUS_FLUSH = 6, T_SAVE_GAP = 10000, SAVE_RETRIES = 3, T_LIGHT = 100, LIGHT_NIGHT = 116, LIGHT_DAY = 140, BUS_BATCH = 21, BUS_BACKLOG = 128, BUS_TX_LIMIT = 640, T_FRAME = 100,
+    SUPPLY_LOW=64, SUPPLY_OK=70,
+    /* Highest thresholds a policy may set, low enough that a healthy battery (12 V reads about 136) recovers. */
+    SUPPLY_LOW_MAX=105, SUPPLY_OK_MAX=115
 };
 static const char *build_version;
 
@@ -30,6 +34,9 @@ static uint8_t apart(uint8_t a, uint8_t b) { return a>b ? a-b : b-a; }
 void policy_default(Policy *p) {
     *p=(Policy){.rgb={NONE,NONE,NONE}};
 }
+void can_config_default(CanConfig *cfg) {
+    *cfg=(CanConfig){0};
+}
 void settings_default(Settings *s) {
     static const uint8_t window[4]={19,0,7,0};
     *s=(Settings){.mask=0x40, .bits={0,0x20}, .backlight=50, .tuple={2,0,0,255}, .baud={0,0x96,0}};
@@ -37,9 +44,10 @@ void settings_default(Settings *s) {
     fill((uint8_t *)s->panel,NONE,sizeof s->panel);
     for(unsigned i=0;i<4;++i) s->window[i]=window[i];
     policy_default(&s->policy);
+    can_config_default(&s->can_cfg);
 }
 static uint32_t baud_of(const uint8_t *b) { return (uint32_t)b[0]<<16|(uint32_t)b[1]<<8|b[2]; }
-static bool baud_ok(uint32_t baud) { return baud>=1200 && baud<=230400; }
+static bool baud_ok(uint32_t baud) { return baud>=1200 && baud<=921600; }
 bool settings_valid(const Settings *s) {
     if(s->backlight>100 || s->gain>3 || !baud_ok(baud_of(s->baud))) return false;
     if(s->window[0]>23 || s->window[2]>23 || s->window[1]>59 || s->window[3]>59) return false;
@@ -48,8 +56,31 @@ bool settings_valid(const Settings *s) {
     if(s->policy.fan_on_c && s->policy.fan_off_c>s->policy.fan_on_c) return false;
     uint8_t lo=s->policy.low_off ? s->policy.low_off : SUPPLY_LOW;
     uint8_t hi=s->policy.low_on ? s->policy.low_on : SUPPLY_OK;
+    const Policy *p=&s->policy;
+    if(p->low_off>SUPPLY_LOW_MAX || p->low_on>SUPPLY_OK_MAX || p->crank_ds>100 || p->acc_grace_s>120 || p->fade_ms_10>50 ||
+       p->key_tol>100 || p->dblclick_ds>50 || p->bus_sum>4 || p->fan_on_c>120 ||
+       p->fan_off_c>120 || p->overtemp_c>150) return false;
+    for(unsigned i=0;i<MACROS;++i) {
+        const Macro *m=&s->macros[i];
+        if(!m->action) continue;
+        if(m->key>=KEYS || !m->trigger || m->trigger>TRIGGER_DOUBLE || m->action>MACRO_REMAP ||
+           (m->action==MACRO_REMAP && m->arg>=KEYS) || (m->action==MACRO_BACKLIGHT && m->arg>100) ||
+           (m->action==MACRO_FAN && m->arg>1)) return false;
+    }
+    const CanConfig *cc=&s->can_cfg;
+    if(cc->profile>CAN_PROF_MAX || cc->uart_mode>CAN_UART_8N2 || cc->auto_ack_ms>200 ||
+       (cc->flags & ~CAN_FLAGS_ALL) || cc->stuck_key_ds>200) return false;
+    for(unsigned i=0;i<CAN_RULES;++i) {
+        const CanRule *r=&cc->rules[i];
+        if(!r->target) continue;
+        if(r->profile>CAN_PROF_MAX || r->offset>=16 || r->target>CAN_SIG_PDC || r->flags>3 ||
+           (r->target==CAN_SIG_SWC && r->arg>=KEYS)) return false;
+    }
+    for(unsigned i=0;i<CAN_FILTERS;++i) {
+        if(cc->filters[i].action>CAN_FILT_DROP) return false;
+    }
     if(lo>hi) return false;
-    if(s->policy.flags & ~(POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY|POLICY_BUS_CHECK|POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE)) return false;
+    if(s->policy.flags & ~(POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY|POLICY_BUS_CHECK|POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE|POLICY_DBL_DELAY)) return false;
     if(s->policy.amp_on_ds>50 || s->policy.amp_off_ds>50 || s->policy.temp_mute_ds>100 || s->policy.beep_ms_10>50) return false;
     return true;
 }
@@ -60,11 +91,11 @@ static void log_event(Core *c, uint8_t code, uint8_t arg) {
     if((code==EVT_AMP || code==EVT_MUTE) && c->event_count>1) {
         EventLog *last=&c->events[(c->event_head+EVENTS_MAX-1)%EVENTS_MAX];
         if(last->code==code && c->events[(c->event_head+EVENTS_MAX-2)%EVENTS_MAX].code==code) {
-            last->up_s=(uint16_t)(up>UINT16_MAX ? UINT16_MAX : up); last->arg=arg;
+            last->up_s=up; last->arg=arg;
             return;
         }
     }
-    c->events[c->event_head]=(EventLog){(uint16_t)(up>UINT16_MAX ? UINT16_MAX : up), code, arg};
+    c->events[c->event_head]=(EventLog){up, code, arg};
     c->event_head=(uint8_t)((c->event_head+1)%EVENTS_MAX);
     if(c->event_count<EVENTS_MAX) ++c->event_count;
 }
@@ -92,11 +123,28 @@ static void send_text(Core *c, uint8_t op, const char *text) {
     send(c,op,(const uint8_t *)text,length);
 }
 int core_host_tx(Core *c) { return c->tx_head==c->tx_tail ? -1 : c->tx[c->tx_tail++%TX_SIZE]; }
-bool core_baud_due(const Core *c) { return !c->baud_hold || c->bus_tail==c->baud_mark; }
+bool core_baud_due(const Core *c) {
+    return !c->baud_hold || c->baud_q_tail==c->baud_q_head || c->bus_tail==c->baud_mark[c->baud_q_tail];
+}
+void core_baud_applied(Core *c) {
+    if(!c->baud_hold) { c->baud_q_head=c->baud_q_tail=0; return; }
+    if(c->baud_q_tail!=c->baud_q_head) c->baud_q_tail=(uint8_t)((c->baud_q_tail+1)%BAUD_QUEUE);
+    c->baud_hold=(c->baud_q_tail!=c->baud_q_head);
+    if(c->bus_probe_state==1 && !c->baud_hold) {
+        c->bus_probe_at=c->now;
+        c->bus_probe_fe0=c->health.bus_fe;
+        c->bus_probe_valid0=c->bus_rx_frames;
+    }
+}
 int core_bus_tx(Core *c) {
-    if(c->bus_head==c->bus_tail || (c->baud_hold && c->bus_tail==c->baud_mark)) return -1;
+    if(c->bus_head==c->bus_tail || (c->baud_hold && c->baud_q_tail!=c->baud_q_head && c->bus_tail==c->baud_mark[c->baud_q_tail]))
+        return -1;
     ++c->bus_sent;
     return c->bus_tx[c->bus_tail++&(BUS_SIZE-1)];
+}
+void core_bus_swd_dropped(Core *c) {
+    if(c->bus_sent) --c->bus_sent;
+    if(c->bus_tx_swd_dropped<UINT16_MAX) ++c->bus_tx_swd_dropped;
 }
 
 static void changed(Core *c) { c->dirty=true; c->dirty_at=c->now; }
@@ -115,7 +163,11 @@ static bool line(const Core *c, uint8_t bit) { return c->set.lines&bit; }
 static void amp_off(Core *c) { c->amp_due=c->amp_want=false; }
 static void antenna(Core *c, bool on) { c->out.antenna=on && line(c,LINE_ANTENNA) ? PIN_HIGH : PIN_LOW; }
 /* 1 lets the host show video. Until the line has settled the brake counts as off. */
-static uint8_t brake_state(const Core *c) { return !line(c,LINE_HANDBRAKE) || c->handbrake; }
+static uint8_t brake_state(const Core *c) {
+    if(c->veh_host_valid) return !line(c,LINE_HANDBRAKE) || ((c->veh_host_flags&VEH_HANDBRAKE)!=0);
+    if(c->can_handbrake_valid) return !line(c,LINE_HANDBRAKE) || c->can_handbrake;
+    return !line(c,LINE_HANDBRAKE) || c->handbrake;
+}
 /* What the host asked to keep lit stays lit until it says otherwise, whatever else happens. */
 static void panel_refresh(Core *c) { c->panel_host=c->panel_keep; event(c,0,c->panel_keep ? 0x13 : 0x12,0); }
 /* Like the original, these wait until the host has asked for the full state. */
@@ -124,7 +176,8 @@ static void line_command(Core *c, uint8_t bit, uint8_t reply, bool on) {
     put(c,&c->set.lines,(uint8_t)(on ? c->set.lines|bit : c->set.lines&~bit));
     event(c,0,reply,on);
     if(bit==LINE_ANTENNA) antenna(c,on);
-    if(bit==LINE_AMP && !(on && c->amp_due && age(c,c->amp_at)<T_AMP_FREE)) c->amp_want=on;
+    bool stopping=c->soft || c->soft_at || c->reboot;
+    if(bit==LINE_AMP && !(on && (stopping || (c->amp_due && age(c,c->amp_at)<T_AMP_FREE)))) c->amp_want=on;
     if(bit==LINE_AMP) c->amp_explicit_off=!on;
     if(bit==LINE_HANDBRAKE) event(c,0,6,brake_state(c));
 }
@@ -170,21 +223,52 @@ static uint8_t level_of(const uint8_t *sample) {
 static void key_list(Core *c) {
     for(uint8_t k=0;k<KEYS;++k) send2(c,0x36,k,level_of(c->set.steering[k]));
 }
+static bool line(const Core *c, uint8_t bit);
+static void steer_option(Core *c, bool on) {
+    put(c,&c->set.lines,(uint8_t)(on ? c->set.lines|LINE_STEER_OPT : c->set.lines&~LINE_STEER_OPT));
+    event(c,0x10,0x50,on);
+}
 static void steering_store(Core *c, uint8_t key) {
     if(!c->learning || key>=KEYS || idle(c,c->in.steering)) return;
+    if(line(c,LINE_STEER_OPT)) steer_option(c,false);      /* A wired key ends the option. */
     for(unsigned i=0;i<CHANNELS;++i) put(c,&c->set.steering[key][i],c->in.steering[i]);
     send2(c,0x36,key,level_of(c->set.steering[key]));
+}
+static void user_mute(Core *c, bool mute);
+static uint32_t infrared_word(uint8_t request);
+static void dispatch_key(Core *c, uint8_t key, uint8_t trigger) {
+    for(unsigned i=0;i<MACROS;++i) {
+        const Macro *m=&c->set.macros[i];
+        if(!m->action || m->key!=key || m->trigger!=trigger) continue;
+        switch(m->action) {
+        case MACRO_MUTE: user_mute(c,!c->user_muted); break;
+        case MACRO_FAN: if(!c->set.policy.fan_on_c) c->out.fan=m->arg ? PIN_HIGH : PIN_LOW; break;
+        case MACRO_BACKLIGHT: put(c,&c->set.backlight,m->arg); break;
+        case MACRO_INFRARED: c->out.infrared=infrared_word(m->arg); break;
+        case MACRO_REMAP: send2(c,0x34,m->arg,trigger); break;
+        default: break;
+        }
+        return;
+    }
+    send2(c,0x34,key,trigger);
+}
+static void flush_click(Core *c) {
+    if(c->click_pending) dispatch_key(c,c->last_key,TRIGGER_SHORT);
+    c->click_pending=false;
+    c->last_key=NONE;
 }
 static void key_event(Core *c, uint8_t key, bool is_long) {
     if(!is_long && c->set.policy.dblclick_ds) {
         if(c->last_key==key && age(c,c->last_key_at)<=(uint32_t)c->set.policy.dblclick_ds*100u) {
-            c->last_key=NONE;
-            send2(c,0x34,key,3);
+            c->last_key=NONE; c->click_pending=false;
+            dispatch_key(c,key,TRIGGER_DOUBLE);
             return;
         }
+        flush_click(c);
         c->last_key=key; c->last_key_at=c->now;
+        if(c->set.policy.flags&POLICY_DBL_DELAY) { c->click_pending=true; return; }
     }
-    send2(c,0x34,key,is_long ? 2 : 1);
+    dispatch_key(c,key,is_long ? TRIGGER_LONG : TRIGGER_SHORT);
 }
 static void key_released(Core *c) {
     if(c->press.key!=NONE && !c->press.sent) {
@@ -323,7 +407,8 @@ static void announce(Core *c) {
         c->panel_host=c->panel_keep;
         if(c->panel_on) panel_refresh(c);
     }
-    if(!c->ready) c->ready_at=c->now;
+    bool again=c->ready;
+    if(!again) c->ready_at=c->now;
     c->ready=true;
     event(c,1,0x21,1); event(c,0,5,0xF2); event(c,0,0x96,c->panel_keep);
     if(!c->greeted) { c->greeted=true; event(c,0,0x11,0xDD); }
@@ -348,8 +433,10 @@ static void announce(Core *c) {
     event(c,0,0,c->user_muted ? 2 : 3);
     event(c,0,0,c->acc ? 0x31 : 0x32);
     send_reverse(c);
-    sound(c,T_SOUND); antenna(c,true);
-    if(!c->amp_due && !c->amp_want) { c->amp_due=true; c->amp_at=c->now; }
+    /* Asking again must not push back a sound that is already on its way. */
+    if(!again || !c->sound_due) sound(c,T_SOUND);
+    antenna(c,true);
+    if(!c->amp_due && !c->amp_want && !c->amp_explicit_off) { c->amp_due=true; c->amp_at=c->now; }
 }
 static void ask_reboot(Core *c) {
     if(!c->reboot) { c->reboot=true; c->reboot_at=c->now; amp_off(c); }
@@ -357,11 +444,13 @@ static void ask_reboot(Core *c) {
 static void alive(Core *c) { c->alive=true; c->cycles=0; }
 /* Nothing on the panel to wait for: it is on, the host controls it, or the camera has it. */
 static bool settled(const Core *c) { return c->panel_on || c->ready || c->reverse; }
+static void lag(Core *c) { c->mute_at=c->now; c->lagging=true; }
 /* The host is up. Without a configured lag the sound follows at once, as with the original. */
 static void unmute(Core *c) {
     if(!c->muted) return;
     c->muted=c->resuming=false;
-    c->mute_at=c->set.policy.unmute_lag_ds ? c->now : c->now-T_UNMUTE;
+    if(c->set.policy.unmute_lag_ds) lag(c);
+    else c->lagging=false;
 }
 static void drop_user_mute(Core *c) {
     if(!c->user_muted) return;
@@ -369,14 +458,21 @@ static void drop_user_mute(Core *c) {
 }
 /* The user's own wish. It does not end the wait for the host after a start or an ignition return. */
 static void user_mute(Core *c, bool mute) {
-    if(c->user_muted && !mute) c->mute_at=c->now;
+    if(c->user_muted && !mute) lag(c);
     c->user_muted=mute;
+}
+static void mute_toggle(Core *c) {
+    bool mute=!c->user_muted;
+    user_mute(c,mute); event(c,0,0,mute ? 2 : 3);
 }
 static void power_command(Core *c, uint8_t code) {
     switch(code) {
     case 0x56: case 0x60:
         alive(c); event(c,0,0x89,code); c->temp_mute_until=0;
-        if(code==0x56) c->user_muted=false;      /* Unlike 60, also ends a mute by the user. */
+        if(code==0x56) {                         /* Unlike 60, also ends a mute by the user. */
+            if(c->set.policy.unmute_lag_ds) user_mute(c,false);
+            else c->user_muted=false;
+        }
         if(c->resuming && !settled(c)) c->host_back=true; else unmute(c);
         break;
     case 0x5D: case 0x70: ask_reboot(c); break;
@@ -392,6 +488,7 @@ static void power_command(Core *c, uint8_t code) {
         uint32_t t_temp=c->set.policy.temp_mute_ds ? (uint32_t)c->set.policy.temp_mute_ds*100u : T_TEMP_MUTE;
         c->temp_mute_until=(c->now+t_temp)|1u;
         silence(c); sound(c,t_temp+T_TEMP_SOUND);
+        c->temp_sound_at=(c->now+t_temp+T_TEMP_SOUND)|1u;
         break;
     }
     case 0x80: event(c,0,0x89,0x81); break;
@@ -407,6 +504,8 @@ static void source(Core *c, uint8_t code) {
     if(!c->source && code && code!=7) c->radio_at=c->now|1u;
     if(!code) { silence(c); sound(c,T_RADIO_MUTE); }
     c->source=code; event(c,0,4,code);
+    /* While the host stays idle the original keeps saying so. */
+    c->idle_at=code ? 0 : (c->now+T_IDLE_FIRST)|1u;
     if(c->call) { c->call=false; event(c,0,0,0x11); }
 }
 /* Asks the host to return to what played before the call, which lasts until a source is chosen. */
@@ -419,20 +518,15 @@ static void call_ended(Core *c) {
 static void state_command(Core *c, uint8_t code) {
     switch(code) {
     case 0x00: announce(c); break;
-    case 0x01: drop_user_mute(c); c->muted=true; c->resuming=false; if(!c->soft && !c->soft_at) { c->soft_at=c->now|1; amp_off(c); } break;
+    case 0x01: c->idle_at=0; drop_user_mute(c); c->muted=true; c->resuming=false; if(!c->soft && !c->soft_at) { c->soft_at=c->now|1; amp_off(c); } break;
     case 0x02: event(c,0,0x21,7); break;
     case 0x03: event(c,0,0x21,8); break;
     case 0x04: event(c,0,0x21,9); break;
-    case 0x05:
-        if(c->user_muted) { user_mute(c,false); event(c,0,0,3); }
-        else {
-            user_mute(c,true); event(c,0,0,2);
-        }
-        break;
+    case 0x05: mute_toggle(c); break;
     case 0x06:
         user_mute(c,false);
         if(c->resuming) c->host_back=true;
-        else if(c->muted) { c->muted=false; c->mute_at=c->now; }
+        else if(c->muted) { c->muted=false; lag(c); }
         event(c,0,0,3); break;
     case 0x10: source(c,0); break;
     case 0x11: source(c,2); break;
@@ -447,7 +541,7 @@ static void state_command(Core *c, uint8_t code) {
     case 0x1C:                                   /* A call starts, or ends if there is one. */
         if(c->call) call_ended(c); else {
             if(!c->source) c->radio_at=c->now|1u;
-            c->call=true; event(c,0,0,0x10);
+            c->call=true; c->idle_at=0; event(c,0,0,0x10);
         }
         break;
     case 0x1E: source(c,7); break;
@@ -465,10 +559,13 @@ static void state_command(Core *c, uint8_t code) {
     case 0x42: case 0x43: line_command(c,LINE_HANDBRAKE,0x24,code&1); break;
     case 0x56: case 0x57: line_command(c,LINE_AMP,0x56,code&1); break;
     case 0x62: case 0x63: line_command(c,LINE_ANTENNA,0x62,code&1); break;
+    case 0x76: case 0x77:                        /* Two fixed infrared codes, each confirmed. */
+        c->out.infrared=code&1 ? 0xFB03FF00u : 0xFB02FF00u;
+        event(c,0,0x79,code&1); break;
     case 0xA0: host_silence(c,false); event(c,0,0,5); break;
     case 0xA2: silence(c); /* fall through */
     case 0xA1: host_silence(c,true); event(c,0,0,4); break;
-    case 0x53: c->beep_off=true; event(c,0,0x30,0); break;
+    case 0x53: c->beep_off=true; c->out.beep=false; event(c,0,0x30,0); break;
     case 0x54: c->beep_off=false; event(c,0,0x30,1); break;
     case 0x96: c->panel_keep=false; event(c,0,0x96,0); panel_refresh(c); break;
     case 0x97: c->panel_keep=true; event(c,0,0x96,1); panel_refresh(c); break;
@@ -490,7 +587,9 @@ static void steering_command(Core *c, uint8_t code) {
     else if(code==2) {
         c->learning=false;
         for(unsigned k=0;k<KEYS;++k) for(unsigned i=0;i<CHANNELS;++i) put(c,&c->set.steering[k][i],NONE);
-        event(c,0x10,0x10,0); event(c,0x10,0x50,0); key_list(c);
+        event(c,0x10,0x10,0); event(c,0x10,0x50,line(c,LINE_STEER_OPT)); key_list(c);
+    } else if(code==0x50 || code==0x51) {
+        steer_option(c,code&1); key_list(c);
     }
 }
 static void panel_command(Core *c, uint8_t code) {
@@ -508,11 +607,33 @@ static void panel_command(Core *c, uint8_t code) {
     panel_list(c);
 }
 static void count(uint16_t *counter) { if(*counter<UINT16_MAX) ++*counter; }
-static void bus_send(Core *c, const uint8_t *data, unsigned n) {
-    if((unsigned)(BUS_SIZE-(uint16_t)(c->bus_head-c->bus_tail))<n) { ++c->dropped; count(&c->bus_tx_dropped); return; }
+static unsigned host_queue(const Core *c);
+static void bus_tap_emit(Core *c, uint8_t dir, uint8_t flags, const uint8_t *data, unsigned n) {
+    if(!(c->bus_tap_mask&(dir ? 2u : 1u)) || !n || n>240) return;
+    if(host_queue(c)+n+12>BUS_TX_LIMIT) return;  /* Never drop real 0xE9 traffic for tap mirroring. */
+    uint8_t buf[5+240];
+    buf[0]=1; buf[1]=dir; buf[2]=(uint8_t)(c->now>>8); buf[3]=(uint8_t)c->now; buf[4]=flags;
+    for(unsigned i=0;i<n;++i) buf[5+i]=data[i];
+    send(c,0xF5,buf,5+n);
+}
+static void bus_send_raw(Core *c, const uint8_t *data, unsigned n, bool from_host) {
+    /* If MCU immediate auto-ACK just sent 0xFF, suppress Android's duplicate single-byte 0xFF. */
+    if(from_host && n==1 && data[0]==0xFF) {
+        if(c->bus_ack_due) c->bus_ack_due=false;
+        if(c->bus_ack_dedup_until && (int32_t)(c->now-c->bus_ack_dedup_until)<0) {
+            c->bus_ack_dedup_until=0;
+            return;
+        }
+    }
+    unsigned used=(uint16_t)(c->bus_head-c->bus_tail);
+    if((unsigned)(BUS_SIZE-used)<n) { ++c->dropped; count(&c->bus_tx_dropped); return; }
     c->bus_tx_bytes+=n;
+    if(from_host) ++c->bus_tx_frames;
+    if(used+n>c->bus_tx_hwm) c->bus_tx_hwm=(uint16_t)(used+n);
+    bus_tap_emit(c,1,from_host ? 0u : 2u,data,n);
     while(n--) c->bus_tx[c->bus_head++&(BUS_SIZE-1)]=*data++;
 }
+static void bus_send(Core *c, const uint8_t *data, unsigned n) { bus_send_raw(c,data,n,true); }
 static uint16_t sat16(uint32_t v) { return v>UINT16_MAX ? UINT16_MAX : (uint16_t)v; }
 static void send_health(Core *c) {
     const Health *h=&c->health;
@@ -525,11 +646,16 @@ static void send_health(Core *c) {
 #undef TWO
     send(c,0xF0,report,sizeof report);
 }
+static bool stale(const Core *c) {
+    unsigned seconds=c->set.policy.fan_failsafe_s;
+    return !c->temp_seen || age(c,c->temp_at)>=(seconds ? seconds : 60u)*1000u;
+}
 static void update_thermal_fan(Core *c) {
     const Policy *pol=&c->set.policy;
+    if(stale(c)) { c->temp_seen=false; c->overtemp=false; }
     if(!pol->fan_on_c || c->power!=PWR_RUN) return;
     bool want=c->fan_auto;
-    if(!c->temp_seen || age(c,c->temp_at)>=60000u) want=true;
+    if(stale(c)) want=true;
     else if(c->soc_temp>=pol->fan_on_c) want=true;
     else if(c->soc_temp<=pol->fan_off_c) want=false;
     if(want!=c->fan_auto) {
@@ -547,16 +673,43 @@ static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         const uint8_t *src=(const uint8_t *)pol;
         for(unsigned i=0;i<sizeof(Policy);++i) out[1+i]=src[i];
         send(c,0xF1,out,sizeof out);
-    } else if(p[0]==1 && n>=3 && p[1]<21u) {
+    } else if(p[0]==1 || p[0]==4) {
         Settings trial=c->set;
-        ((uint8_t *)&trial.policy)[p[1]]=p[2];
-        if(!settings_valid(&trial)) return;
-        uint8_t prev_fan=pol->fan_on_c;
-        put(c,&((uint8_t *)pol)[p[1]],p[2]);
-        if(p[1]==3 && c->acc) c->off_limit=default_off_limit(c);
-        if(p[1]==4 && prev_fan && !pol->fan_on_c && c->power==PWR_RUN) c->out.fan=PIN_HIGH;
-        send(c,0xF1,(uint8_t[]){1,p[1],p[2]},3);
-    } else if(p[0]==2 && n>=2) {
+        bool single=p[0]==1;
+        bool valid=single ? n==3 && p[1]<sizeof(Policy) : n==1+sizeof(Policy);
+        if(valid) {
+            if(single) ((uint8_t *)&trial.policy)[p[1]]=p[2];
+            else for(unsigned i=0;i<sizeof(Policy);++i) ((uint8_t *)&trial.policy)[i]=p[i+1];
+        }
+        if(!valid || !settings_valid(&trial)) {
+            send(c,0xF1,(uint8_t[]){0xFF,p[0],single && n>1 ? p[1] : NONE},3);
+            return;
+        }
+        bool grace=pol->acc_grace_s!=trial.policy.acc_grace_s;
+        if(pol->fan_on_c && !trial.policy.fan_on_c && c->power==PWR_RUN) c->out.fan=PIN_HIGH;
+        for(unsigned i=0;i<sizeof(Policy);++i) put(c,(uint8_t *)pol+i,((uint8_t *)&trial.policy)[i]);
+        if(grace && c->acc) c->off_limit=default_off_limit(c);
+        if(single) send(c,0xF1,p,3);
+        else send(c,0xF1,(uint8_t[]){4,0},2);
+    } else if(p[0]==5 && n==2 && p[1]<2) {
+        /* Unlike 01 00 05, repeating it changes nothing. */
+        if(c->user_muted!=(bool)p[1]) mute_toggle(c);
+        send(c,0xF1,(uint8_t[]){5,p[1]},2);
+    } else if(p[0]==6 && n==4) {
+        /* Host-reported vehicle state bridge: flags, speed_kmh, illum_pct. */
+        bool prev_door=c->veh_host_valid && (c->veh_host_flags&VEH_DOOR_DRIVER);
+        c->veh_host_flags=p[1]; c->veh_speed_kmh=p[2]; c->veh_illum_pct=p[3];
+        c->veh_host_at=c->now; c->veh_host_valid=true;
+        if(!c->acc && c->power==PWR_RUN && !prev_door && (p[1]&VEH_DOOR_DRIVER)) {
+            /* Retained Accessory Power (RAP): driver door opened after ACC off -> suspend soon. */
+            uint32_t soon=age(c,c->off_since)+100u;
+            if(soon<c->off_limit) c->off_limit=soon;
+        }
+        send(c,0xF1,(uint8_t[]){6,p[1],p[2],p[3]},4);
+    } else if(p[0]==2 && n==2 && p[1]<=150) {
+        bool hot=pol->overtemp_c && p[1]>=pol->overtemp_c;
+        if(hot && !c->overtemp) log_event(c,EVT_OVERTEMP,p[1]);
+        c->overtemp=hot;
         c->soc_temp=p[1]; c->temp_at=c->now; c->temp_seen=true;
         update_thermal_fan(c);
         send(c,0xF1,(uint8_t[]){2,c->soc_temp,(uint8_t)(c->out.fan==PIN_HIGH)},3);
@@ -564,7 +717,7 @@ static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         for(unsigned i=0;i<3;++i) put(c,&pol->rgb[i],p[1+i]>254 && p[1+i]!=NONE ? 254 : p[1+i]);
         put(c,&pol->rgb_night_pct,p[4]);
         send(c,0xF1,(uint8_t[]){3,pol->rgb[0],pol->rgb[1],pol->rgb[2],pol->rgb_night_pct},5);
-    }
+    } else send(c,0xF1,(uint8_t[]){0xFF,p[0],NONE},3);
 }
 static void send_diag(Core *c) {
     uint8_t dig_in=(uint8_t)((c->acc ? 1 : 0)|(c->reverse ? 2 : 0)|(c->handbrake ? 4 : 0)
@@ -574,6 +727,38 @@ static void send_diag(Core *c) {
         |(c->out.fan==PIN_HIGH ? 16 : 0)|(c->out.unmute==PIN_HIGH ? 32 : 0)
         |(c->out.amp==PIN_HIGH ? 64 : 0)|(c->out.antenna==PIN_HIGH ? 128 : 0));
     uint16_t baud100=(uint16_t)(baud_of(c->set.baud)/100u);
+    uint8_t s_low=c->set.policy.low_off ? c->set.policy.low_off : SUPPLY_LOW;
+    uint8_t audio_flags=(uint8_t)((c->user_muted ? 1 : 0)|(c->muted ? 2 : 0)
+        |(c->out.mute==PIN_RELEASED ? 4 : 0)|(c->host_silent ? 8 : 0)
+        |(!c->beep_off ? 16 : 0)|(line(c,LINE_AMP) ? 32 : 0)
+        |(c->amp_explicit_off ? 64 : 0)|(c->out.amp==PIN_RELEASED ? 128 : 0));
+    uint8_t amp_state=c->out.amp==PIN_HIGH
+        ? (c->amp_off_until ? 4 : (c->mute_reason&16 ? 2 : 3))
+        : (c->amp_explicit_off ? 5 : (c->amp_due ? 1 : 0));
+    uint32_t amp_rem=0;
+    if(c->amp_off_until && (int32_t)(c->amp_off_until-c->now)>0) amp_rem=c->amp_off_until-c->now;
+    else if(c->out.amp==PIN_HIGH && (c->mute_reason&16)) {
+        uint32_t warm=(uint32_t)c->set.policy.amp_on_ds*100u, el=age(c,c->amp_on_at);
+        if(el<warm) amp_rem=warm-el;
+    } else if(c->amp_due && age(c,c->amp_at)<T_AMP) amp_rem=T_AMP-age(c,c->amp_at);
+    if(amp_rem>UINT16_MAX) amp_rem=UINT16_MAX;
+    uint32_t pa13_rem=0;
+    if(c->sound_due && (int32_t)(c->sound_at-c->now)>0) pa13_rem=c->sound_at-c->now;
+    else if(c->out.mute==PIN_RELEASED && c->now<T_MUTE_PIN) pa13_rem=T_MUTE_PIN-c->now;
+    if(pa13_rem>UINT16_MAX) pa13_rem=UINT16_MAX;
+    uint8_t pa13_cause=0;
+    if(c->out.mute==PIN_RELEASED) pa13_cause=1;
+    else if(c->out.mute==PIN_HIGH) {
+        if(!c->in.acc || c->in.supply<=s_low || c->soft) pa13_cause=2;
+        else if(c->host_silent) pa13_cause=3;
+        else if(c->temp_sound_at && (int32_t)(c->temp_sound_at-c->now)>0) pa13_cause=5;
+        else if(c->dipped) pa13_cause=9;
+        else if(c->reverse) pa13_cause=8;
+        else if(!c->ready) pa13_cause=4;
+        else if(c->sound_due) pa13_cause=6;
+        else pa13_cause=7;
+    }
+    uint8_t settings_state=c->save_failures ? 2 : (c->dirty ? 1 : 0);
     const Health *h=&c->health;
 #define LOW(v) (uint8_t)((v)>255u ? 255u : (v))
 #define TWO(v) (uint8_t)((v)>>8), (uint8_t)(v)
@@ -587,17 +772,18 @@ static void send_diag(Core *c) {
         TWO(h->bus_ore), TWO(h->bus_fe), TWO(h->bus_ne), TWO(h->bus_ovf),
         FOUR(c->bus_rx_bytes), FOUR(c->bus_tx_bytes), FOUR(c->bus_sent),
         TWO(c->bus_rx_dropped), TWO(c->bus_tx_dropped), TWO(c->bus_bad), h->bus_tx_on,
-        /* Audio state appended (bytes 56..57). */
-        c->set.gain, c->mute_reason};
+        /* Audio state appended (bytes 56..67). */
+        c->set.gain, c->mute_reason, audio_flags, amp_state, c->source, (uint8_t)(c->call ? 1 : 0),
+        TWO(amp_rem), TWO(pa13_rem), pa13_cause, settings_state};
 #undef LOW
 #undef TWO
 #undef FOUR
     send(c,0xF2,d,sizeof d);
 }
-static void send_blackbox(Core *c) {
-    uint8_t buf[12+EVENTS_MAX*4];
+static void send_blackbox(Core *c, bool wide) {
+    uint8_t buf[12+EVENTS_MAX*6];
     const Health *h=&c->health;
-    buf[0]=1;
+    buf[0]=wide ? 2 : 1;
     buf[1]=(uint8_t)(h->fault_pc>>24); buf[2]=(uint8_t)(h->fault_pc>>16);
     buf[3]=(uint8_t)(h->fault_pc>>8);  buf[4]=(uint8_t)h->fault_pc;
     buf[5]=(uint8_t)(h->fault_lr>>24); buf[6]=(uint8_t)(h->fault_lr>>16);
@@ -607,14 +793,28 @@ static void send_blackbox(Core *c) {
     unsigned start=(c->event_head+EVENTS_MAX-c->event_count)%EVENTS_MAX;
     for(unsigned i=0;i<c->event_count;++i) {
         const EventLog *e=&c->events[(start+i)%EVENTS_MAX];
-        buf[12+4*i]=(uint8_t)(e->up_s>>8); buf[13+4*i]=(uint8_t)e->up_s;
-        buf[14+4*i]=e->code; buf[15+4*i]=e->arg;
+        unsigned at=12+(wide ? 6 : 4)*i;
+        uint32_t t=e->up_s;
+        if(wide) { buf[at++]=(uint8_t)(t>>24); buf[at++]=(uint8_t)(t>>16); }
+        else if(t>UINT16_MAX) t=UINT16_MAX;
+        buf[at++]=(uint8_t)(t>>8); buf[at++]=(uint8_t)t;
+        buf[at++]=e->code; buf[at]=e->arg;
     }
-    send(c,0xF3,buf,12u+(unsigned)c->event_count*4u);
+    send(c,0xF3,buf,12u+(unsigned)c->event_count*(wide ? 6u : 4u));
 }
+void core_host_reset(Core *c) { c->rx_length=0; ++c->bad_frames; }
+void core_saved(Core *c, bool ok) {
+    c->saved=ok; c->saved_at=c->now;
+    if(ok) { c->save_failures=0; if(c->saves<UINT16_MAX) ++c->saves; }
+    else {
+        if(c->save_failures<255) ++c->save_failures;
+        changed(c);
+    }
+}
+void core_confirmed(Core *c, bool ok) { send(c,0xF4,(uint8_t[]){4,ok ? 0 : 1},2); }
 static void maint_command(Core *c, const uint8_t *p, unsigned n) {
     if(n<1) return;
-    if(p[0]==1) {
+    if(p[0]==1 && n==1) {
         uint8_t prev_fan=c->set.policy.fan_on_c;
         policy_default(&c->set.policy);
         if(c->acc) c->off_limit=default_off_limit(c);
@@ -622,23 +822,57 @@ static void maint_command(Core *c, const uint8_t *p, unsigned n) {
         changed(c);
         send(c,0xF4,(uint8_t[]){1,0},2);
     } else if(p[0]==2) {
-        uint8_t buf[5+64]={2, 0, 0, 3, 0xFF};
+        uint8_t buf[5+64]={2, 0, 0x3F, 0xFF, 0xFF};
         unsigned len=0;
         while(len<64 && build_version[len]) { buf[5+len]=(uint8_t)build_version[len]; ++len; }
         send(c,0xF4,buf,5+len);
-    } else if(p[0]==3) {
+    } else if(p[0]==3 && n==1) {
         Health *h=&c->health;
-        h->bus_errors=h->bus_ore=h->bus_fe=h->bus_ne=h->bus_ovf=0;
+        h->bus_errors=h->bus_ore=h->bus_fe=h->bus_ne=h->bus_ovf=h->bus_dma_hwm=0;
         c->bus_rx_bytes=c->bus_tx_bytes=c->bus_sent=0;
-        c->bus_rx_dropped=c->bus_tx_dropped=c->bus_bad=0;
-        c->bus_base[0]=c->bus_base[1]=c->bus_base[2]=0;
-        c->bus_fe_logged=false; c->bus_clear=true;
+        c->bus_rx_frames=c->bus_tx_frames=0;
+        c->bus_rx_dropped=c->bus_rx_dropped_bytes=c->bus_tx_dropped=c->bus_tx_swd_dropped=c->bus_bad=0;
+        c->bus_auto_acks=c->bus_dedup_dropped=c->bus_filtered_dropped=c->bus_tx_hwm=0;
+        c->bus_base[0]=c->bus_base[1]=c->bus_base[2]=c->bus_base[3]=0;
+        c->bus_fe_logged=false; c->bus_baud_mismatch=false; c->bus_lost=false; c->bus_clear=true;
         send(c,0xF4,(uint8_t[]){3,0},2);
+    } else if(p[0]==4 && n==5 && !c->confirm_request) {
+        uint32_t id=0;
+        for(unsigned i=1;i<=4;++i) id=(id<<8)|p[i];
+        if(c->confirm_armed && c->confirm_id==id && age(c,c->confirm_arm_at)<=5000u) {
+            c->confirm_armed=false; c->confirm_request=true;
+        } else {
+            c->confirm_armed=true; c->confirm_id=id; c->confirm_arm_at=c->now;
+            send(c,0xF4,(uint8_t[]){4,2},2);
+        }
+    } else if(p[0]==5 && n==1) {
+        const Health *h=&c->health;
+#define PAIR(x) (uint8_t)((x)>>8),(uint8_t)(x)
+        uint8_t status[]={5,PAIR(h->image_id>>16),PAIR(h->image_id),h->reset_flags,h->fault_ipsr,
+            PAIR(h->fault_sp>>16),PAIR(h->fault_sp),PAIR(h->uart_ore),PAIR(h->uart_fe),PAIR(h->uart_ovf),
+            !c->set.policy.fan_on_c ? 0 : stale(c) ? 2 : 1,c->overtemp,c->save_failures,PAIR(c->saves)};
+#undef PAIR
+        send(c,0xF4,status,sizeof status);
+    } else if(p[0]==8 && n==1) {
+        /* The stored settings as they are in memory, macros excluded (F4 06 has those). */
+        uint8_t data[1+offsetof(Settings,macros)]={8};
+        for(unsigned i=1;i<sizeof data;++i) data[i]=((const uint8_t *)&c->set)[i-1];
+        send(c,0xF4,data,sizeof data);
+    } else if(p[0]==6 && n==1) {
+        uint8_t data[1+sizeof c->set.macros]={6};
+        for(unsigned i=1;i<sizeof data;++i) data[i]=((uint8_t *)c->set.macros)[i-1];
+        send(c,0xF4,data,sizeof data);
+    } else if(p[0]==7 && n==6 && p[1]<MACROS) {
+        Settings trial=c->set;
+        trial.macros[p[1]]=(Macro){p[2],p[3],p[4],p[5]};
+        bool valid=settings_valid(&trial);
+        if(valid) { c->set.macros[p[1]]=trial.macros[p[1]]; changed(c); }
+        send(c,0xF4,(uint8_t[]){7,p[1],valid ? 0 : 1},3);
     }
 }
 /* What a frame tells about the host. Our own tools' requests tell nothing. */
 static uint8_t heard_in(uint8_t op, const uint8_t *p, unsigned n) {
-    if((op>=0xF0 && op<=0xF4) || op==0xEB) return 0;
+    if((op>=0xF0 && op<=0xF5) || op==0xEB) return 0;
     if(op!=0x01) switch(op) {
     case 0x06: case 0x0A: case 0x0B: case 0x0C: case 0x32: case 0x61: case 0x67: case 0x7E: case 0x7F: case 0xB6:
         return HEARD_SETTING;
@@ -646,6 +880,122 @@ static uint8_t heard_in(uint8_t op, const uint8_t *p, unsigned n) {
     }
     if(n>=2 && p[0]==0xAA && (p[1]==0x56 || p[1]==0x60)) return HEARD_UP;
     return n>=2 && !p[0] && !p[1] ? HEARD_INIT : HEARD_STATE;
+}
+static bool veh_moving(const Core *c) {
+    return c->veh_host_valid && ((c->veh_host_flags&VEH_MOVING) || c->veh_speed_kmh>0);
+}
+static void send_can_status(Core *c) {
+    const Health *h=&c->health;
+    const CanConfig *cc=&c->set.can_cfg;
+    uint32_t hw_baud=h->bus_hw_baud ? h->bus_hw_baud : c->out.baud;
+    uint32_t req_baud=baud_of(c->set.baud);
+    uint8_t st=(uint8_t)((c->bus_baud_mismatch ? 1 : 0)|(c->bus_lost ? 2 : 0)|(c->bus_tap_mask ? 4 : 0)
+        |(c->veh_host_valid ? 8 : 0)|(veh_moving(c) ? 16 : 0)|((c->can_reverse || (c->veh_host_valid && (c->veh_host_flags&VEH_REVERSE))) ? 32 : 0)
+        |((c->can_night || (c->veh_host_valid && (c->veh_host_flags&VEH_NIGHT))) ? 64 : 0)
+        |((c->can_door_driver || (c->veh_host_valid && (c->veh_host_flags&VEH_DOOR_DRIVER))) ? 128 : 0));
+    uint16_t rx_age=c->bus_ever_rx ? sat16(age(c,c->bus_last)) : UINT16_MAX;
+    uint16_t val_age=c->bus_rx_frames ? sat16(age(c,c->bus_last_valid)) : UINT16_MAX;
+#define TWO(v) (uint8_t)((v)>>8), (uint8_t)(v)
+#define FOUR(v) (uint8_t)((v)>>24), (uint8_t)((v)>>16), TWO(v)
+    uint8_t d[55]={0, c->set.protocol[0], c->set.protocol[1], c->set.can_opt,
+        FOUR(hw_baud), FOUR(req_baud), (uint8_t)(c->baud_hold ? 1 : 0),
+        cc->profile, c->bus_det_profile, cc->uart_mode, cc->auto_ack_ms, cc->flags, st,
+        FOUR(c->bus_rx_frames), FOUR(c->bus_tx_frames), TWO(c->bus_auto_acks),
+        TWO(c->bus_rx_dropped_bytes), TWO(c->bus_tx_swd_dropped),
+        TWO(c->bus_dedup_dropped), TWO(c->bus_filtered_dropped),
+        TWO(h->bus_dma_hwm), TWO(c->bus_tx_hwm), TWO(rx_age), TWO(val_age),
+        c->bus_last_len,
+        c->bus_last_frame[0], c->bus_last_frame[1], c->bus_last_frame[2], c->bus_last_frame[3],
+        c->bus_last_frame[4], c->bus_last_frame[5], c->bus_last_frame[6], c->bus_last_frame[7]};
+#undef TWO
+#undef FOUR
+    send(c,0xF5,d,sizeof d);
+}
+static void bus_probe_start(Core *c);
+static void bus_probe_stop(Core *c, uint8_t state);
+static void can_command(Core *c, const uint8_t *p, unsigned n) {
+    if(n<1) return;
+    if(p[0]==0 && n==1) { send_can_status(c); }
+    else if(p[0]==1 && n==2 && p[1]<=3) { c->bus_tap_mask=p[1]; send(c,0xF5,(uint8_t[]){1,p[1]},2); }
+    else if(p[0]==2 && n>=3 && p[1]<=1) {
+        if(p[1]==0) { for(unsigned i=2;i<n;++i) core_bus(c,p[i]); }
+        else bus_send_raw(c,p+2,n-2,true);
+        send(c,0xF5,(uint8_t[]){2,p[1],0},3);
+    } else if(p[0]==3 && n==2 && p[1]<=2) {
+        const CanConfig *cc=&c->set.can_cfg;
+        if(p[1]==0) {
+            uint8_t out[2+8]={3,0,cc->profile,cc->uart_mode,cc->auto_ack_ms,cc->flags,cc->silent_s,cc->stuck_key_ds,cc->reserved[0],cc->reserved[1]};
+            send(c,0xF5,out,sizeof out);
+        } else if(p[1]==1) {
+            uint8_t out[2+sizeof cc->rules]={3,1};
+            const uint8_t *src=(const uint8_t *)cc->rules;
+            for(unsigned i=0;i<sizeof cc->rules;++i) out[2+i]=src[i];
+            send(c,0xF5,out,sizeof out);
+        } else {
+            uint8_t out[2+sizeof cc->filters]={3,2};
+            const uint8_t *src=(const uint8_t *)cc->filters;
+            for(unsigned i=0;i<sizeof cc->filters;++i) out[2+i]=src[i];
+            send(c,0xF5,out,sizeof out);
+        }
+    } else if(p[0]==4 && n==9) {
+        Settings trial=c->set;
+        trial.can_cfg.profile=p[1]; trial.can_cfg.uart_mode=p[2]; trial.can_cfg.auto_ack_ms=p[3];
+        trial.can_cfg.flags=p[4]; trial.can_cfg.silent_s=p[5]; trial.can_cfg.stuck_key_ds=p[6];
+        trial.can_cfg.reserved[0]=p[7]; trial.can_cfg.reserved[1]=p[8];
+        bool ok=settings_valid(&trial);
+        if(ok) {
+            uint8_t *dst=(uint8_t *)&c->set.can_cfg, *src=(uint8_t *)&trial.can_cfg;
+            for(unsigned i=0;i<8;++i) put(c,dst+i,src[i]);
+        }
+        send(c,0xF5,(uint8_t[]){4,ok ? 0 : 1},2);
+    } else if(p[0]==5 && n==6 && p[1]<CAN_FILTERS) {
+        Settings trial=c->set;
+        trial.can_cfg.filters[p[1]]=(CanFilter){p[2],p[3],p[4],p[5]};
+        bool ok=settings_valid(&trial);
+        if(ok) {
+            c->set.can_cfg.filters[p[1]]=trial.can_cfg.filters[p[1]];
+            c->dedup_len[p[1]]=0;
+            changed(c);
+        }
+        send(c,0xF5,(uint8_t[]){5,p[1],ok ? 0 : 1},3);
+    } else if(p[0]==6 && n==10 && p[1]<CAN_RULES) {
+        Settings trial=c->set;
+        trial.can_cfg.rules[p[1]]=(CanRule){p[2],p[3],p[4],p[5],p[6],p[7],p[8],p[9]};
+        bool ok=settings_valid(&trial);
+        if(ok) { c->set.can_cfg.rules[p[1]]=trial.can_cfg.rules[p[1]]; changed(c); }
+        send(c,0xF5,(uint8_t[]){6,p[1],ok ? 0 : 1},3);
+    } else if(p[0]==7 && n==1) {
+        can_config_default(&c->set.can_cfg);
+        c->can_reverse=c->can_night=c->can_handbrake=c->can_handbrake_valid=c->can_door_driver=false;
+        c->can_swc_key=NONE; c->can_pdc_level=0;
+        changed(c);
+        send(c,0xF5,(uint8_t[]){7,0},2);
+    } else if(p[0]==8 && n==2 && p[1]<=1) {
+        if(p[1]==1) bus_probe_start(c);
+        else if(c->bus_probe_state==1) bus_probe_stop(c,0);
+        uint32_t b=c->bus_probe_baud ? c->bus_probe_baud : baud_of(c->set.baud);
+        send(c,0xF5,(uint8_t[]){8,c->bus_probe_state,(uint8_t)(b>>24),(uint8_t)(b>>16),(uint8_t)(b>>8),(uint8_t)b,c->bus_det_profile},7);
+    } else if(p[0]==9 && n==1) {
+        static const uint8_t pat[4]={0xAA, 0x55, 0xF5, 0x09};
+        c->bus_lb_active=true; c->bus_lb_pos=0; c->bus_lb_at=c->now;
+        bus_send_raw(c,pat,sizeof pat,false);
+    } else {
+        send(c,0xF5,(uint8_t[]){0xFF,p[0]},2);
+    }
+}
+static void enqueue_baud(Core *c, uint32_t target) {
+    if(!c->baud_hold) c->baud_q_head=c->baud_q_tail=0;
+    uint32_t last=c->baud_hold ? c->baud_next[(c->baud_q_head+BAUD_QUEUE-1)%BAUD_QUEUE] : c->out.baud;
+    if(target==last) return;
+    uint8_t next=(uint8_t)((c->baud_q_head+1)%BAUD_QUEUE);
+    if(next==c->baud_q_tail) {
+        c->baud_next[(c->baud_q_head+BAUD_QUEUE-1)%BAUD_QUEUE]=target;
+    } else {
+        c->baud_mark[c->baud_q_head]=c->bus_head;
+        c->baud_next[c->baud_q_head]=target;
+        c->baud_q_head=next;
+        c->baud_hold=true;
+    }
 }
 void core_prompt(Core *c) { event(c,0,0,0x21); }
 /* p holds n argument bytes. Each case checks the arguments that it reads. */
@@ -659,6 +1009,10 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         else if(p[0]==0) state_command(c,p[1]);
         else if(p[0]==9) c->out.infrared=infrared_word(p[1]);
         else if(p[0]==0x10) steering_command(c,p[1]);
+        else if(p[0]==1 && p[1]==0x11) source(c,0);
+        else if(p[0]==1 && p[1]==0x20) event(c,0xA1,2,0x5B);
+        else if(p[0]==2 && p[1]>=0xA0 && p[1]<=0xA4) event(c,2,0xA0,(uint8_t)(p[1]==0xA1 ? 0 : p[1]-0xA0));
+        else if(p[0]==0x0A && p[1]==0x40) event(c,0,0x11,0x2B);
         else if(p[0]==0x7A) { put(c,&s->can_opt,p[1]); event(c,0,0x7A,s->can_opt); }
         break;
     case 0x06:
@@ -679,7 +1033,7 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x0D:
         if(n>=6 && p[3]<24 && p[4]<60 && p[5]<60) {
             for(unsigned i=0;i<6;++i) c->rtc[i]=p[i];
-            c->rtc_set=true;
+            c->rtc_set=true; c->rtc_ms=0;
         }
         break;
     case 0x30:
@@ -697,15 +1051,19 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x67:
         if(n<3 || !baud_ok(baud_of(p))) break;
         /* What is queued already leaves at the old speed, and what follows waits for the new one. */
-        if(!c->baud_hold && baud_of(p)!=c->out.baud) { c->baud_hold=true; c->baud_mark=c->bus_head; }
+        if(c->bus_probe_state==1) bus_probe_stop(c,0);
+        enqueue_baud(c,baud_of(p));
         for(unsigned i=0;i<3;++i) put(c,&s->baud[i],p[i]);
         send(c,0x67,p,3); break;
     case 0x76:
         /* Silent for a moment, unless the host wants silence anyway. */
         if(n<1) break;
         if(p[0]) silence(c);
-        sound(c,p[0] ? (p[0]-1u)*100u+10u : 0); break;
-    case 0x7C: if(n>=1) c->out.fan=p[0] ? PIN_HIGH : PIN_LOW; break;
+        sound(c,p[0] ? (p[0]-1u)*100u+10u : 0);
+        /* A short mute must not cut off the longer one of 01 AA 71. */
+        if(c->temp_sound_at && (int32_t)(c->temp_sound_at-c->now)>0) sound(c,c->temp_sound_at-c->now);
+        break;
+    case 0x7C: if(n>=1 && !s->policy.fan_on_c) c->out.fan=p[0] ? PIN_HIGH : PIN_LOW; break;
     case 0x7E:
         if(n<3) break;
         put(c,&s->threshold[0],p[1]); put(c,&s->threshold[1],p[2]);
@@ -726,17 +1084,25 @@ static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0xC2: if(n>=1 && c->panel_learning) c->panel_pending=p[0]; break;
     case 0xC5: send(c,0xC5,(const uint8_t *)s->panel,sizeof s->panel); break;
     case 0xC6:
-        if(n<sizeof s->panel) break;
-        for(unsigned i=0;i<sizeof s->panel;++i) put(c,(uint8_t *)s->panel+i,p[i]);
+        if(n<1) break;                           /* What a short write leaves out reads as zero. */
+        for(unsigned i=0;i<sizeof s->panel;++i) put(c,(uint8_t *)s->panel+i,(uint8_t)(i<n ? p[i] : 0));
         panel_list(c); break;
+    case 0xE6: {                                 /* A screen position, sent on as infrared. */
+        if(n<4 || c->soft) break;
+        uint32_t x=(uint32_t)p[0]<<8|p[1], y=(uint32_t)p[2]<<8|p[3];
+        if(x<=800 && y<=480 && (x>100 || y>100))
+            c->out.infrared=0x55AAu|(y*5312u/10000u<<8|x*3187u/10000u)<<16;
+        break;
+    }
     case 0xE7: if(n>=2 && !p[1] && p[0]) { host_silence(c,false); event(c,0,0,5); } break;
     case 0xE9: bus_send(c,p,n); break;
-    case 0xEB: if(n>=2 && !p[0] && p[1]==1) { log_event(c,EVT_BOOTLOADER,0); c->out.bootloader=true; } break;
+    case 0xEB: if(n==2 && !p[0] && p[1]==1 && !veh_moving(c)) { log_event(c,EVT_BOOTLOADER,0); c->out.bootloader=true; } break;
     case 0xF0: send_health(c); break;            /* Extensions, not stock requests. */
     case 0xF1: policy_command(c,p,n); break;
     case 0xF2: send_diag(c); break;
-    case 0xF3: send_blackbox(c); break;
+    case 0xF3: send_blackbox(c,n==1 && p[0]==2); break;
     case 0xF4: maint_command(c,p,n); break;
+    case 0xF5: can_command(c,p,n); break;
     default: break;                              /* Listed in the specification. */
     }
 }
@@ -770,63 +1136,388 @@ void core_byte(Core *c, uint8_t value) {
 }
 
 /* -- Vehicle adapter --------------------------------------------------
- * Bytes go to the host unchanged and in order. Frames are only recognised to choose where a
- * block ends, so a wrong guess costs time or bandwidth but no data. POLICY_BUS_CHECK is the
- * exception: it drops damaged frames. */
-void core_bus_reset(Core *c) { c->bus_length=c->bus_frame=0; c->bus_resync=false; }
+ * Bytes go to the host unchanged and in order by default. Frames are recognised
+ * according to can_cfg.profile (0 = auto/stock-compatible) to choose where a
+ * block ends, validate checksums under POLICY_BUS_CHECK, optionally auto-ACK,
+ * shape traffic, or extract vehicle signals/SWC keys directly on the MCU. */
+static unsigned host_queue(const Core *c) { return (uint16_t)(c->tx_head-c->tx_tail); }
+static void bus_remove(Core *c, unsigned at, unsigned n) {
+    c->bus_length=(uint16_t)(c->bus_length-n);
+    for(unsigned i=at;i<c->bus_length;++i) c->bus_rx[i]=c->bus_rx[i+n];
+}
+static void bus_emit(Core *c, unsigned n, bool priority) {
+    unsigned limit=priority ? (TX_SIZE-64u) : BUS_TX_LIMIT;
+    if(host_queue(c)+n+6>limit) {
+        ++c->dropped; count(&c->bus_rx_dropped);
+        uint32_t tot=(uint32_t)c->bus_rx_dropped_bytes+n;
+        c->bus_rx_dropped_bytes=tot>UINT16_MAX ? UINT16_MAX : (uint16_t)tot;
+    } else {
+        send(c,0xE9,c->bus_rx,n);
+    }
+    bus_remove(c,0,n);
+    c->bus_frame=(uint16_t)(c->bus_frame>n ? c->bus_frame-n : 0);
+}
+void core_bus_flush(Core *c) {
+    if(c->bus_frame) bus_emit(c,c->bus_frame,false);
+}
+void core_bus_reset(Core *c) {
+    if(c->bus_frame) {
+        count(&c->bus_rx_dropped);
+        uint32_t tot=(uint32_t)c->bus_rx_dropped_bytes+c->bus_frame;
+        c->bus_rx_dropped_bytes=tot>UINT16_MAX ? UINT16_MAX : (uint16_t)tot;
+    }
+    c->bus_length=c->bus_frame=0; c->bus_resync=false;
+}
 static bool checks_bus(const Core *c) { return c->set.policy.flags&POLICY_BUS_CHECK; }
+static bool chk_match(uint8_t mode, const uint8_t *p, unsigned start, unsigned end, bool tl_default) {
+    if(mode==1) return true;
+    uint8_t sum=0, xr=0;
+    for(unsigned i=start;i<end;++i) { sum=(uint8_t)(sum+p[i]); xr^=p[i]; }
+    if(mode==2) return p[end]==sum;
+    if(mode==3) return p[end]==xr;
+    if(mode==4) return p[end]==(uint8_t)~sum;
+    if(tl_default) return p[end]==(uint8_t)~sum || p[end]==sum;
+    return p[end]==(uint8_t)(sum-1);
+}
+static int slcan_hex(uint8_t ch) {
+    if(ch>='0' && ch<='9') return ch-'0';
+    if(ch>='A' && ch<='F') return ch-'A'+10;
+    if(ch>='a' && ch<='f') return ch-'a'+10;
+    return -1;
+}
+/* Validates an ASCII SLCAN line ending in '\r'. Optionally extracts low ID byte + binary payload. */
+static bool slcan_parse(const uint8_t *p, unsigned n, uint8_t *out_type, uint8_t *out_data, unsigned *out_len) {
+    if(n<2 || p[n-1]!='\r') return false;
+    uint8_t cmd=p[0];
+    if(cmd=='t' || cmd=='T' || cmd=='r' || cmd=='R') {
+        unsigned id_chars=(cmd=='t' || cmd=='r') ? 3u : 8u;
+        if(n<id_chars+3u) return false;
+        uint8_t low_id=0;
+        for(unsigned i=1;i<=id_chars;++i) {
+            int v=slcan_hex(p[i]);
+            if(v<0) return false;
+            low_id=(uint8_t)((low_id<<4)|(uint8_t)v);
+        }
+        int dlc=slcan_hex(p[1u+id_chars]);
+        if(dlc<0 || dlc>8) return false;
+        unsigned dbytes=(cmd=='t' || cmd=='T') ? (unsigned)dlc : 0u;
+        if(n!=id_chars+3u+dbytes*2u) return false;
+        for(unsigned i=0;i<dbytes;++i) {
+            int hi=slcan_hex(p[id_chars+2u+i*2u]), lo=slcan_hex(p[id_chars+3u+i*2u]);
+            if(hi<0 || lo<0) return false;
+            if(out_data) out_data[i]=(uint8_t)((hi<<4)|lo);
+        }
+        if(out_type) *out_type=low_id;
+        if(out_len) *out_len=dbytes;
+        return true;
+    }
+    if(n<=4 && (cmd=='O' || cmd=='C' || cmd=='S' || cmd=='V' || cmd=='N' || cmd=='F' || cmd=='Z')) {
+        if(out_len) *out_len=0;
+        return true;
+    }
+    return false;
+}
+static uint8_t crc8_smbus(const uint8_t *p, unsigned n) {
+    uint8_t crc=0;
+    for(unsigned i=0;i<n;++i) {
+        crc^=p[i];
+        for(unsigned b=0;b<8;++b) crc=(uint8_t)((crc&0x80u) ? (((unsigned)crc<<1)^0x07u) : ((unsigned)crc<<1));
+    }
+    return crc;
+}
+static bool is_single_ack(const Core *c, const uint8_t *p, unsigned have) {
+    uint8_t prof=c->set.can_cfg.profile;
+    if(prof==CAN_PROF_RAW || prof==CAN_PROF_SLCAN || prof==CAN_PROF_FD ||
+       prof==CAN_PROF_STX_ETX || prof==CAN_PROF_BIN_CAN) return false;
+    if(p[0]==0xFF || p[0]==0xF0 || p[0]==0xF3) return true;
+    if(prof==CAN_PROF_2E || prof==CAN_PROF_5AA5 || prof==CAN_PROF_AA55_LT || prof==CAN_PROF_AA55_TL ||
+       prof==CAN_PROF_55AA_LT || prof==CAN_PROF_55AA_TL || prof==CAN_PROF_A55A) {
+        if(p[0]==0xF1 || p[0]==0xF2) return true;
+        if(p[0]==0xFC && prof==CAN_PROF_2E) return true;
+    } else if(prof==CAN_PROF_AUTO) {
+        if(p[0]==0xFC && (c->bus_det_profile==CAN_PROF_2E || (have>=2 && p[1]==0x2E))) return true;
+    }
+    return false;
+}
+static unsigned pair_expected(const Core *c, const uint8_t *p, unsigned have, uint8_t prof_lt, uint8_t prof_tl) {
+    uint8_t prof=c->set.can_cfg.profile;
+    if(prof==prof_tl) return have<4 ? have+1 : p[3]+5u;
+    if(prof==prof_lt) return have<3 ? have+1 : p[2]+5u;
+    /* CAN_PROF_AUTO: disambiguate [len,type] vs [type,len] using length + checksum match. */
+    if(have<4) return have+1;
+    unsigned lt=p[2]+5u, tl=p[3]+5u;
+    if(tl<=sizeof c->bus_rx && have>=tl && chk_match(c->set.policy.bus_sum,p,2,tl-1,true)) return tl;
+    if(lt<=sizeof c->bus_rx && have>=lt && chk_match(c->set.policy.bus_sum,p,2,lt-1,false)) return lt;
+    if(c->bus_det_profile==prof_tl) return tl;
+    if(lt>sizeof c->bus_rx && tl<=sizeof c->bus_rx) return tl;
+    if(tl<lt && tl<=sizeof c->bus_rx) return tl;
+    return lt;
+}
 /* Length of the frame that starts here, have+1 while its length is still to come, or 0. */
-static unsigned bus_expected(const uint8_t *p, unsigned have) {
+static unsigned bus_expected(const Core *c, const uint8_t *p, unsigned have) {
+    uint8_t prof=c->set.can_cfg.profile;
     unsigned want=0;
-    if(p[0]==0xFF || p[0]==0xF0 || p[0]==0xF3) return 1;
-    if(p[0]==0x2E) {                            /* 2E type n data check. */
+    if(prof==CAN_PROF_RAW) return 0;
+    if(prof==CAN_PROF_SLCAN) {
+        for(unsigned i=0;i<have;++i) if(p[i]=='\r') return i+1u;
+        return have<sizeof c->bus_rx ? have+1u : 0;
+    }
+    if(prof==CAN_PROF_STX_ETX) {
+        if(p[0]!=0x02) return 0;
+        for(unsigned i=2;i<have;++i) if(p[i]==0x03) return i+1u;
+        return have<sizeof c->bus_rx ? have+1u : 0;
+    }
+    if(prof==CAN_PROF_BIN_CAN) {
+        /* Compact binary CAN 2.0B/FD: AA FD <flags> <id:4> <dlc:0..64> <data:dlc> <crc8> */
+        if(p[0]!=0xAA) return 0;
+        if(have<2) return 2;
+        if(p[1]!=0xFD) return 0;
+        if(have<8) return have+1u;
+        return p[7]<=64u ? p[7]+9u : 0u;
+    }
+    if(is_single_ack(c,p,have)) return 1;
+    if(p[0]==0x2E && (prof==CAN_PROF_AUTO || prof==CAN_PROF_2E)) {
         if(have<3) return have+1;
         want=p[2]+4u;
-    } else if(p[0]==0xAA || p[0]==0x5A) {       /* AA 55 or 5A A5, n type data check. */
+    } else if(p[0]==0x5A && (prof==CAN_PROF_AUTO || prof==CAN_PROF_5AA5)) {
         if(have<2) return have+1;
-        if(p[1]!=(p[0]^0xFF)) return 0;
+        if(p[1]!=0xA5) return 0;
         if(have<3) return have+1;
         want=p[2]+5u;
-    } else if(p[0]>=0xFC) {                     /* FC, FD or FE, n data check. */
+    } else if(p[0]==0xA5 && (prof==CAN_PROF_AUTO || prof==CAN_PROF_A55A)) {
+        if(have<2) return have+1;
+        if(p[1]!=0x5A) return 0;
+        if(have<3) return have+1;
+        want=p[2]+5u;
+    } else if(p[0]==0xAA && (prof==CAN_PROF_AUTO || prof==CAN_PROF_AA55_LT || prof==CAN_PROF_AA55_TL)) {
+        if(have<2) return have+1;
+        if(p[1]!=0x55) return 0;
+        want=pair_expected(c,p,have,CAN_PROF_AA55_LT,CAN_PROF_AA55_TL);
+    } else if(p[0]==0x55 && (prof==CAN_PROF_AUTO || prof==CAN_PROF_55AA_LT || prof==CAN_PROF_55AA_TL)) {
+        if(have<2) return have+1;
+        if(p[1]!=0xAA) return 0;
+        want=pair_expected(c,p,have,CAN_PROF_55AA_LT,CAN_PROF_55AA_TL);
+    } else if(p[0]>=0xFC && (prof==CAN_PROF_AUTO || prof==CAN_PROF_FD)) {
         if(have<2) return have+1;
         if(p[1]>=3) want=p[1]+1u;
     }
     return want<=sizeof ((Core *)0)->bus_rx ? want : 0;
 }
-/* Only for the formats that have one checksum rule in the host's parsers. */
-static bool bus_intact(const uint8_t *p, unsigned want) {
-    unsigned from=p[0]==0x2E ? 1 : p[0]==0xAA || p[0]==0x5A ? 2 : 0;
-    if(!from) return true;
-    uint8_t sum=0;
-    for(unsigned i=from;i<want-1;++i) sum=(uint8_t)(sum+p[i]);
-    return p[want-1]==(uint8_t)(from==1 ? ~sum : sum-1);
+/* True when p[0..] starts a checksummed frame format that POLICY_BUS_CHECK must enforce
+ * even on truncation or overlong length bytes. */
+static bool bus_checked_start(const Core *c, const uint8_t *p, unsigned have) {
+    uint8_t prof=c->set.can_cfg.profile;
+    if(prof==CAN_PROF_RAW) return false;
+    if(prof==CAN_PROF_SLCAN) return true;
+    if(prof==CAN_PROF_STX_ETX) return p[0]==0x02;
+    if(prof==CAN_PROF_BIN_CAN) return p[0]==0xAA && (have<2 || p[1]==0xFD);
+    if(prof==CAN_PROF_FD) return c->set.policy.bus_sum!=1 && p[0]>=0xFC;
+    if(p[0]==0x2E && (prof==CAN_PROF_AUTO || prof==CAN_PROF_2E)) return true;
+    if(c->set.policy.bus_sum==1) return false;
+    if(p[0]==0x5A && (prof==CAN_PROF_AUTO || prof==CAN_PROF_5AA5)) return have<2 || p[1]==0xA5;
+    if(p[0]==0xA5 && (prof==CAN_PROF_AUTO || prof==CAN_PROF_A55A)) return have<2 || p[1]==0x5A;
+    if(p[0]==0xAA && (prof==CAN_PROF_AUTO || prof==CAN_PROF_AA55_LT || prof==CAN_PROF_AA55_TL)) return have<2 || p[1]==0x55;
+    if(p[0]==0x55 && (prof==CAN_PROF_AUTO || prof==CAN_PROF_55AA_LT || prof==CAN_PROF_55AA_TL)) return have<2 || p[1]==0xAA;
+    return false;
 }
-static unsigned host_queue(const Core *c) { return (uint16_t)(c->tx_head-c->tx_tail); }
-static void bus_remove(Core *c, unsigned at, unsigned n) {
-    c->bus_length=(uint8_t)(c->bus_length-n);
-    for(unsigned i=at;i<c->bus_length;++i) c->bus_rx[i]=c->bus_rx[i+n];
+static bool bus_intact(const Core *c, const uint8_t *p, unsigned want) {
+    uint8_t prof=c->set.can_cfg.profile, mode=c->set.policy.bus_sum;
+    if(prof==CAN_PROF_BIN_CAN) {
+        return want>=9 && p[0]==0xAA && p[1]==0xFD && p[7]+9u==want && p[want-1]==crc8_smbus(p+2,want-3);
+    }
+    if(prof==CAN_PROF_SLCAN) return slcan_parse(p,want,0,0,0);
+    if(prof==CAN_PROF_STX_ETX) {
+        if(want<3 || p[0]!=0x02 || p[want-1]!=0x03) return false;
+        if(mode==1) return true;
+        return want>=4 && chk_match(mode,p,1,want-2,false);
+    }
+    if(p[0]==0x2E && want>=4) {
+        uint8_t sum=0;
+        for(unsigned i=1;i<want-1;++i) sum=(uint8_t)(sum+p[i]);
+        return p[want-1]==(uint8_t)~sum;
+    }
+    if(((p[0]==0x5A && p[1]==0xA5) || (p[0]==0xA5 && p[1]==0x5A)) && want>=5) {
+        return chk_match(mode,p,2,want-1,false);
+    }
+    if(((p[0]==0xAA && p[1]==0x55) || (p[0]==0x55 && p[1]==0xAA)) && want>=5) {
+        bool is_tl=(prof==CAN_PROF_AA55_TL || prof==CAN_PROF_55AA_TL) ||
+            (prof==CAN_PROF_AUTO && p[3]+5u==want && (p[2]+5u!=want || !chk_match(mode,p,2,want-1,false)));
+        return chk_match(mode,p,2,want-1,is_tl);
+    }
+    if(prof==CAN_PROF_FD && p[0]>=0xFC && want>=4) {
+        return chk_match(mode,p,1,want-1,false);
+    }
+    return true;
 }
-/* The rest of the transmit buffer is kept for keys and power messages. */
-static void bus_emit(Core *c, unsigned n) {
-    if(host_queue(c)+n+6>BUS_TX_LIMIT) { ++c->dropped; count(&c->bus_rx_dropped); }
-    else send(c,0xE9,c->bus_rx,n);
-    bus_remove(c,0,n);
-    c->bus_frame=(uint8_t)(c->bus_frame>n ? c->bus_frame-n : 0);
+/* Decode frame metadata (profile, type, payload ptr/len) for rules, filters, auto-ACK, and stats. */
+static bool bus_decode_meta(const Core *c, const uint8_t *p, unsigned n, uint8_t *out_prof, uint8_t *out_type, const uint8_t **out_data, unsigned *out_len, uint8_t slcan_buf[8]) {
+    uint8_t prof=c->set.can_cfg.profile, mode=c->set.policy.bus_sum;
+    if(prof==CAN_PROF_BIN_CAN && n>=9 && p[0]==0xAA && p[1]==0xFD && p[7]+9u==n) {
+        *out_prof=CAN_PROF_BIN_CAN; *out_type=p[6]; *out_data=p+8; *out_len=p[7]; return true;
+    }
+    if(prof==CAN_PROF_SLCAN) {
+        unsigned slen=0;
+        uint8_t stype=0;
+        if(!slcan_parse(p,n,&stype,slcan_buf,&slen)) return false;
+        if(p[0]!='t' && p[0]!='T') return false;
+        *out_prof=CAN_PROF_SLCAN; *out_type=stype; *out_data=slcan_buf; *out_len=slen; return true;
+    }
+    if(prof==CAN_PROF_STX_ETX && n>=3 && p[0]==0x02 && p[n-1]==0x03) {
+        *out_prof=CAN_PROF_STX_ETX; *out_type=p[1]; *out_data=p+2;
+        *out_len=(mode==1) ? n-3u : (n>=4 ? n-4u : 0u);
+        return true;
+    }
+    if(prof==CAN_PROF_FD && n>=4 && p[0]>=0xFC && p[1]+1u==n) {
+        *out_prof=CAN_PROF_FD; *out_type=p[2]; *out_data=p+3; *out_len=n-4u; return true;
+    }
+    if(n>=4 && p[0]==0x2E && p[2]+4u==n) {
+        *out_prof=CAN_PROF_2E; *out_type=p[1]; *out_data=p+3; *out_len=p[2]; return true;
+    }
+    if(n>=5 && p[0]==0x5A && p[1]==0xA5 && p[2]+5u==n) {
+        *out_prof=CAN_PROF_5AA5; *out_type=p[3]; *out_data=p+4; *out_len=p[2]; return true;
+    }
+    if(n>=5 && p[0]==0xA5 && p[1]==0x5A && p[2]+5u==n) {
+        *out_prof=CAN_PROF_A55A; *out_type=p[3]; *out_data=p+4; *out_len=p[2]; return true;
+    }
+    if(n>=5 && ((p[0]==0xAA && p[1]==0x55) || (p[0]==0x55 && p[1]==0xAA))) {
+        uint8_t p_lt=p[0]==0xAA ? CAN_PROF_AA55_LT : CAN_PROF_55AA_LT;
+        uint8_t p_tl=p[0]==0xAA ? CAN_PROF_AA55_TL : CAN_PROF_55AA_TL;
+        bool try_tl=(prof==p_tl) || (prof==CAN_PROF_AUTO && p[3]+5u==n && (p[2]+5u!=n || !chk_match(mode,p,2,n-1,false)));
+        if(try_tl && p[3]+5u==n) { *out_prof=p_tl; *out_type=p[2]; *out_data=p+4; *out_len=p[3]; return true; }
+        if(prof!=p_tl && p[2]+5u==n) { *out_prof=p_lt; *out_type=p[3]; *out_data=p+4; *out_len=p[2]; return true; }
+    }
+    return false;
+}
+static uint16_t frame_hash16(const uint8_t *p, unsigned n) {
+    uint16_t h=0xFFFFu;
+    for(unsigned i=0;i<n;++i) {
+        h=(uint16_t)(h^p[i]);
+        for(unsigned b=0;b<8;++b) h=(uint16_t)((h>>1)^(h&1 ? 0xA001u : 0u));
+    }
+    return h;
+}
+/* Evaluate MCU-side CAN signal rules, traffic shaping, auto-ACK, and tap on a complete frame.
+ * Returns: 0 = forward normally, 1 = forward high-priority, 2 = drop/suppress forwarding. */
+static uint8_t bus_process_frame(Core *c, const uint8_t *p, unsigned n) {
+    uint8_t prof=0, type=0, slcan_buf[8];
+    const uint8_t *data=0;
+    unsigned dlen=0;
+    bool decoded=bus_decode_meta(c,p,n,&prof,&type,&data,&dlen,slcan_buf);
+    bool crc_ok=decoded && bus_intact(c,p,n);
+    ++c->bus_rx_frames;
+    c->bus_last_valid=c->now;
+    c->bus_lost=false;
+    c->bus_last_len=(uint8_t)(n>255 ? 255 : n);
+    for(unsigned i=0;i<8;++i) c->bus_last_frame[i]=i<n ? p[i] : 0;
+    if(crc_ok) {
+        c->bus_det_profile=prof;
+        c->bus_baud_mismatch=false;
+    }
+    bus_tap_emit(c,0,(uint8_t)(crc_ok ? 1u : 0u),p,n);
+    /* Auto-ACK / Fallback-ACK for checksum-verified FYT CAN-box frames. */
+    bool ack_prof=(prof==CAN_PROF_2E || prof==CAN_PROF_5AA5 || prof==CAN_PROF_AA55_LT ||
+        prof==CAN_PROF_AA55_TL || prof==CAN_PROF_55AA_LT || prof==CAN_PROF_55AA_TL || prof==CAN_PROF_A55A);
+    if(crc_ok && c->set.can_cfg.auto_ack_ms && ack_prof) {
+        if(c->set.can_cfg.auto_ack_ms==1) {
+            static const uint8_t ack=0xFF;
+            bus_send_raw(c,&ack,1,false);
+            count(&c->bus_auto_acks);
+            c->bus_ack_dedup_until=(c->now+150u)|1u;
+            c->bus_ack_due=false;
+        } else {
+            c->bus_ack_at=c->now+c->set.can_cfg.auto_ack_ms;
+            c->bus_ack_due=true;
+        }
+    }
+    uint8_t action=0;
+    if(crc_ok) {
+        /* Traffic shaping filters (priority / dedup / drop). */
+        for(unsigned i=0;i<CAN_FILTERS;++i) {
+            const CanFilter *f=&c->set.can_cfg.filters[i];
+            if(!f->action || f->type!=type) continue;
+            if(f->action==CAN_FILT_DROP) { count(&c->bus_filtered_dropped); return 2; }
+            if(f->action==CAN_FILT_PRIORITY) { action=1; break; }
+            if(f->action==CAN_FILT_DEDUP) {
+                uint16_t h=frame_hash16(p,n);
+                uint32_t iv=f->interval ? (uint32_t)f->interval*100u : 1000u;
+                if(c->dedup_len[i]==(uint8_t)n && c->dedup_crc[i]==h && age(c,c->dedup_at[i])<iv) {
+                    count(&c->bus_dedup_dropped);
+                    return 2;
+                }
+                c->dedup_len[i]=(uint8_t)n; c->dedup_crc[i]=h; c->dedup_at[i]=c->now;
+                break;
+            }
+        }
+        /* MCU-side CAN signal extraction & SWC macro rules. */
+        for(unsigned i=0;i<CAN_RULES;++i) {
+            const CanRule *r=&c->set.can_cfg.rules[i];
+            if(!r->target || r->type!=type) continue;
+            if(r->profile && r->profile!=prof) continue;
+            if(r->offset>=dlen) continue;
+            uint8_t val=r->mask ? (uint8_t)(data[r->offset]&r->mask) : data[r->offset];
+            bool hit=(val==r->match);
+            if(r->flags&2u) hit=!hit;
+            switch(r->target) {
+            case CAN_SIG_REVERSE: c->can_reverse=hit; break;
+            case CAN_SIG_ILLUM: c->can_night=hit; break;
+            case CAN_SIG_HANDBRAKE: c->can_handbrake_valid=true; c->can_handbrake=hit; break;
+            case CAN_SIG_DOOR_DRIVER:
+                if(!c->can_door_prev && hit && !c->acc && c->power==PWR_RUN) {
+                    uint32_t soon=age(c,c->off_since)+100u;
+                    if(soon<c->off_limit) c->off_limit=soon;
+                }
+                c->can_door_prev=c->can_door_driver=hit;
+                break;
+            case CAN_SIG_SWC: {
+                /* For SWC: offset = key code byte, match = expected key code, arg = MCU key index (0..17).
+                 * Next byte (offset+1) > 0 means pressed, 0 means released. */
+                if(val==r->match && r->offset+1u<dlen) {
+                    bool down=data[r->offset+1u]!=0;
+                    if(down && c->can_swc_key!=r->arg) {
+                        c->can_swc_key=r->arg; c->can_swc_at=c->now;
+                        beep(c); key_event(c,r->arg,false);
+                    } else if(!down && c->can_swc_key==r->arg) {
+                        c->can_swc_key=NONE;
+                    }
+                    if(r->flags&1u) action=2;
+                }
+                break;
+            }
+            case CAN_SIG_PDC:
+                c->can_pdc_level=val;
+                break;
+            default: break;
+            }
+            if((r->flags&1u) && r->target!=CAN_SIG_SWC && hit) action=2;
+        }
+    }
+    return action;
 }
 /* While the host link is behind, frames share a block, which saves six bytes for each. */
 static void bus_release(Core *c) {
-    if(c->bus_frame && host_queue(c)<BUS_BACKLOG) bus_emit(c,c->bus_frame);
-    if(c->bus_length==sizeof c->bus_rx) bus_emit(c,c->bus_frame ? c->bus_frame : c->bus_length);
+    if(c->bus_frame && host_queue(c)<BUS_BACKLOG) bus_emit(c,c->bus_frame,false);
+    if(c->bus_length==sizeof c->bus_rx) bus_emit(c,c->bus_frame ? c->bus_frame : c->bus_length,false);
 }
 /* Drops the first byte of a damaged frame, then up to where another one could start. That goes on
  * until an intact frame or a pause, because the rest can contain a start byte by chance. */
 static void bus_damaged(Core *c) {
     if(!c->bus_resync) count(&c->bus_bad);
     c->bus_resync=true;
+    if(c->set.can_cfg.profile==CAN_PROF_SLCAN) {
+        unsigned n=0;
+        while(c->bus_frame+n<c->bus_length) {
+            uint8_t v=c->bus_rx[c->bus_frame+n++];
+            if(v=='\r') { c->bus_resync=false; break; }
+        }
+        bus_remove(c,c->bus_frame,n);
+        return;
+    }
     unsigned n=1;
     while(c->bus_frame+n<c->bus_length) {
         uint8_t v=c->bus_rx[c->bus_frame+n];
-        if(v==0x2E || v==0xAA || v==0x5A) break;
+        if(v==0x2E || v==0xAA || v==0x5A || v==0x55 || v==0xA5 ||
+           (c->set.can_cfg.profile==CAN_PROF_STX_ETX && v==0x02) ||
+           (c->set.can_cfg.profile==CAN_PROF_FD && v>=0xFC)) break;
         ++n;
     }
     bus_remove(c,c->bus_frame,n);
@@ -834,19 +1525,40 @@ static void bus_damaged(Core *c) {
 static void bus_scan(Core *c) {
     while(c->bus_length>c->bus_frame) {
         const uint8_t *p=c->bus_rx+c->bus_frame;
-        unsigned have=c->bus_length-c->bus_frame, want=bus_expected(p,have);
-        if(checks_bus(c) && ((want && have>=want && !bus_intact(p,want)) || (!want && (p[0]==0x2E || c->bus_resync)))) { bus_damaged(c); continue; }
+        unsigned have=c->bus_length-c->bus_frame, want=bus_expected(c,p,have);
+        if(checks_bus(c) && ((want && have>=want && !bus_intact(c,p,want)) ||
+            (!want && (bus_checked_start(c,p,have) || c->bus_resync)))) { bus_damaged(c); continue; }
         if(want ? have<want : have<BUS_BATCH) break;
+        unsigned take=want ? want : have;
         c->bus_resync=false;
-        c->bus_frame=(uint8_t)(c->bus_frame+(want ? want : have));
+        uint8_t act=want>1 ? bus_process_frame(c,p,take) : 0;
+        if(act==2) { bus_remove(c,c->bus_frame,take); continue; }
+        c->bus_frame=(uint16_t)(c->bus_frame+take);
+        if(act==1) bus_emit(c,c->bus_frame,true);
     }
     bus_release(c);
 }
 void core_bus(Core *c, uint8_t value) {
     ++c->bus_rx_bytes;
+    c->bus_ever_rx=true;
     c->bus_last=c->now;
+    if(c->bus_lb_active) {
+        static const uint8_t pat[4]={0xAA, 0x55, 0xF5, 0x09};
+        if(value==pat[c->bus_lb_pos]) {
+            if(++c->bus_lb_pos==sizeof pat) {
+                c->bus_lb_active=false;
+                send(c,0xF5,(uint8_t[]){9,0},2);
+            }
+        } else {
+            c->bus_lb_active=false;
+            send(c,0xF5,(uint8_t[]){9,2},2);
+        }
+        return;
+    }
     if(c->bus_length==c->bus_frame) {
-        if(c->bus_resync && value!=0x2E && value!=0xAA && value!=0x5A) return;
+        if(c->bus_resync && value!=0x2E && value!=0xAA && value!=0x5A && value!=0x55 && value!=0xA5 &&
+           !(c->set.can_cfg.profile==CAN_PROF_STX_ETX && value==0x02) &&
+           !(c->set.can_cfg.profile==CAN_PROF_FD && value>=0xFC)) return;
         c->bus_at=c->now;
     }
     c->bus_rx[c->bus_length++]=value;
@@ -856,28 +1568,114 @@ void core_bus(Core *c, uint8_t value) {
 static void bus_timeout(Core *c) {
     while(c->bus_length>c->bus_frame) {
         const uint8_t *p=c->bus_rx+c->bus_frame;
-        unsigned want=bus_expected(p,c->bus_length-c->bus_frame);
+        unsigned have=c->bus_length-c->bus_frame, want=bus_expected(c,p,have);
         if(age(c,want ? c->bus_last : c->bus_at)<T_BUS_FLUSH) break;
-        if(checks_bus(c) && (p[0]==0x2E || c->bus_resync)) { bus_damaged(c); bus_scan(c); continue; }
+        if(checks_bus(c) && (bus_checked_start(c,p,have) || c->bus_resync)) { bus_damaged(c); bus_scan(c); continue; }
         c->bus_frame=c->bus_length;
     }
     if(age(c,c->bus_last)>=T_BUS_FLUSH) c->bus_resync=false;
     bus_release(c);
 }
-/* Once for each drive, so that a noisy line cannot push other events out of the log. */
+/* Encode error class in top 2 bits (0=OVF, 1=ORE, 2=FE, 3=NE) + 6-bit saturated count (1..63). */
 static void bus_report(Core *c) {
-    const uint16_t now[3]={c->health.bus_ovf,c->health.bus_ore,c->health.bus_fe};
-    static const uint8_t limit[3]={1,16,16};
-    for(unsigned i=0;i<3 && !c->bus_fe_logged;++i) {
+    const uint16_t now[4]={c->health.bus_ovf,c->health.bus_ore,c->health.bus_fe,c->health.bus_ne};
+    static const uint8_t limit[4]={1,16,16,32};
+    for(unsigned i=0;i<4 && !c->bus_fe_logged;++i) {
         unsigned more=(uint16_t)(now[i]-c->bus_base[i]);
         if(more<limit[i]) continue;
         c->bus_fe_logged=true;
-        log_event(c,EVT_BUS_ERR,(uint8_t)(more>255 ? 255 : more));
+        if(i==2 && !c->bus_rx_frames) c->bus_baud_mismatch=true;
+        uint8_t cnt=(uint8_t)(more>63u ? 63u : more);
+        log_event(c,EVT_BUS_ERR,(uint8_t)((i<<6)|cnt));
     }
 }
 static void bus_rearm(Core *c) {
-    c->bus_base[0]=c->health.bus_ovf; c->bus_base[1]=c->health.bus_ore; c->bus_base[2]=c->health.bus_fe;
+    c->bus_base[0]=c->health.bus_ovf; c->bus_base[1]=c->health.bus_ore;
+    c->bus_base[2]=c->health.bus_fe;  c->bus_base[3]=c->health.bus_ne;
     c->bus_fe_logged=false;
+}
+static const uint32_t probe_bauds[]={38400u, 19200u, 57600u, 115200u, 230400u, 9600u};
+static void bus_probe_start(Core *c) {
+    c->bus_probe_saved_baud=baud_of(c->set.baud);
+    c->bus_probe_idx=0; c->bus_probe_state=1;
+    c->bus_probe_baud=probe_bauds[0];
+    c->bus_probe_at=c->now;
+    c->bus_probe_fe0=c->health.bus_fe;
+    c->bus_probe_valid0=c->bus_rx_frames;
+    enqueue_baud(c,c->bus_probe_baud);
+    c->out.baud=c->bus_probe_baud;
+}
+static void bus_probe_stop(Core *c, uint8_t state) {
+    c->bus_probe_state=state;
+    if(state==2) {
+        uint32_t b=c->bus_probe_baud;
+        put(c,&c->set.baud[0],(uint8_t)(b>>16));
+        put(c,&c->set.baud[1],(uint8_t)(b>>8));
+        put(c,&c->set.baud[2],(uint8_t)b);
+        c->bus_baud_mismatch=false;
+        log_event(c,EVT_BUS_BAUD,(uint8_t)(b/1200u>255u ? 255u : b/1200u));
+    } else if(c->bus_probe_saved_baud) {
+        enqueue_baud(c,c->bus_probe_saved_baud);
+    }
+}
+static void bus_service(Core *c) {
+    /* Host vehicle state expires after 5 s of silence. */
+    if(c->veh_host_valid && age(c,c->veh_host_at)>=5000u) {
+        c->veh_host_valid=false; c->veh_host_flags=0; c->veh_speed_kmh=0;
+    }
+    /* Fallback auto-ACK timer. */
+    if(c->bus_ack_due && (int32_t)(c->now-c->bus_ack_at)>=0) {
+        static const uint8_t ack=0xFF;
+        c->bus_ack_due=false;
+        bus_send_raw(c,&ack,1,false);
+        count(&c->bus_auto_acks);
+    }
+    /* Stuck CAN SWC key guard. */
+    if((c->set.can_cfg.flags&CAN_FLAG_STUCK_KEY) && c->can_swc_key!=NONE) {
+        uint32_t lim=c->set.can_cfg.stuck_key_ds ? (uint32_t)c->set.can_cfg.stuck_key_ds*100u : 5000u;
+        if(age(c,c->can_swc_at)>=lim) c->can_swc_key=NONE;
+    }
+    /* Liveness watchdog when ACC ON and CAN-box goes silent. */
+    if(c->set.can_cfg.silent_s && c->acc && c->power==PWR_RUN && c->bus_ever_rx) {
+        if(!c->bus_lost && age(c,c->bus_last)>=(uint32_t)c->set.can_cfg.silent_s*1000u) {
+            c->bus_lost=true;
+            log_event(c,EVT_BUS_LOST,c->set.can_cfg.silent_s);
+            if((c->set.can_cfg.flags&CAN_FLAG_LIVENESS_REINIT) && age(c,c->bus_reinit_at)>=5000u) {
+                static const uint8_t init_2e[]={0x2E,0x81,0x01,0x01,0x7C};
+                c->bus_reinit_at=c->now;
+                bus_send_raw(c,init_2e,sizeof init_2e,false);
+            }
+        }
+    }
+    /* Boot-time PDC buzzer fallback while Android is not ready yet. */
+    if((c->set.can_cfg.flags&CAN_FLAG_PDC_BEEP) && !c->ready && c->power==PWR_RUN &&
+       (c->reverse || c->can_reverse) && c->can_pdc_level) {
+        uint32_t cadence=c->can_pdc_level>=4 ? 150u : c->can_pdc_level==3 ? 300u : c->can_pdc_level==2 ? 500u : 800u;
+        if(age(c,c->can_pdc_at)>=cadence) { c->can_pdc_at=c->now; beep(c); }
+    }
+    /* F5 09 hardware loopback self-test timeout (50 ms). */
+    if(c->bus_lb_active && age(c,c->bus_lb_at)>=50u) {
+        c->bus_lb_active=false;
+        send(c,0xF5,(uint8_t[]){9,1},2);
+    }
+    /* Passive auto-baud probe state machine. */
+    if(c->bus_probe_state==1 && !c->baud_hold) {
+        if(c->bus_rx_frames>c->bus_probe_valid0 && c->health.bus_fe==c->bus_probe_fe0) {
+            bus_probe_stop(c,2);
+        } else if(age(c,c->bus_probe_at)>=300u) {
+            ++c->bus_probe_idx;
+            if(c->bus_probe_idx>=sizeof probe_bauds/sizeof *probe_bauds) {
+                bus_probe_stop(c,3);
+            } else {
+                c->bus_probe_baud=probe_bauds[c->bus_probe_idx];
+                c->bus_probe_at=c->now;
+                c->bus_probe_fe0=c->health.bus_fe;
+                c->bus_probe_valid0=c->bus_rx_frames;
+                enqueue_baud(c,c->bus_probe_baud);
+                c->out.baud=c->bus_probe_baud;
+            }
+        }
+    }
 }
 
 /* -- Power ------------------------------------------------------------ */
@@ -896,7 +1694,7 @@ static void rest(Core *c) {
     c->panel_host=c->cam_host=c->camera=c->crank_mute_logged=c->host_back=false;
     c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
     c->muted=true; c->user_muted=false; c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
-    c->source=SOURCE_NONE; c->call=false; c->radio_at=0; c->crank_at=0; c->crank_held=false;
+    c->source=SOURCE_NONE; c->call=false; c->radio_at=c->idle_at=0; c->crank_at=0; c->crank_held=false;
     c->out.unmute=PIN_LOW; silence(c); amp_off(c);
     if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
 }
@@ -966,7 +1764,7 @@ static void power(Core *c) {
         if(c->acc) {
             c->off_since=c->now;
             /* After an ignition return, sound waits for the host's next sign of life and for the panel. */
-            if(c->resuming && c->host_back && settled(c)) { c->muted=c->resuming=false; c->mute_at=c->now; }
+            if(c->resuming && c->host_back && settled(c)) { c->muted=c->resuming=false; lag(c); }
             if(c->resuming && age(c,c->alive_since)>=T_ALIVE) unmute(c);
             if(!c->alive && !c->low && age(c,c->alive_since)>=T_ALIVE && c->cycles<CYCLE_LIMIT && !c->steady) {
                 ++c->cycles; log_event(c,EVT_HOST_RESTART,c->cycles); cut(c,T_SUPPLY_CUT);
@@ -996,10 +1794,10 @@ static void power(Core *c) {
         if(c->acc || age(c,c->since)>=(suspends(c) ? T_SUSPEND : T_SUSPEND_OFF)) release(c);
         break;
     case PWR_SLEEP:
-        if(c->acc) { awake(c); wake(c,T_KEY_COLD); }
+        if(c->acc || (c->in.bus_wake && (c->set.can_cfg.flags&CAN_FLAG_WAKE_EXTI))) { awake(c); wake(c,T_KEY_COLD); }
         else if(age(c,c->since)>=(suspends(c) ? T_DEEP : T_DEEP_OFF)) deep(c);
         break;
-    case PWR_DEEP: if(c->acc) { awake(c); wake(c,100); } break;
+    case PWR_DEEP: if(c->acc || (c->in.bus_wake && (c->set.can_cfg.flags&CAN_FLAG_WAKE_EXTI))) { awake(c); wake(c,100); } break;
     case PWR_WAKE:
         if(age(c,c->since)==c->wait && c->out.supply==PIN_HIGH) c->out.power_key=PIN_LOW;
         if(age(c,c->since)==c->wait+100u) c->out.host_power=c->out.supply=PIN_HIGH;
@@ -1008,7 +1806,7 @@ static void power(Core *c) {
     }
 }
 static bool is_night(const Core *c) {
-    if(c->in.light<128) return true;
+    if(c->light_filter.stable || c->can_night || (c->veh_host_valid && (c->veh_host_flags&VEH_NIGHT))) return true;
     if(!c->rtc_set) return false;
     unsigned now=(unsigned)c->rtc[3]*60u+c->rtc[4];
     unsigned start=(unsigned)c->set.window[0]*60u+c->set.window[1];
@@ -1026,11 +1824,11 @@ static void outputs(Core *c) {
     else if(c->in.supply<=s_low) { c->crank_held=true; c->crank_at=c->now; }
     else if(c->crank_held && age(c,c->crank_at)>=T_CRANK_HOLD) c->crank_held=false;
     bool crank_mute=c->crank_held;
-    uint32_t t_low=pol->crank_ds ? (uint32_t)pol->crank_ds*100u : T_LOW;
     if(c->power==PWR_RUN) {
         if(c->acc_pulse) { --c->acc_pulse; c->out.acc_out=PIN_LOW; }
         else if(c->acc && age(c,c->since)>=T_FIRST) c->out.acc_out=PIN_HIGH;
-        if(c->camera!=(c->reverse || c->cam_host)) { c->camera=!c->camera; panel_refresh(c); }
+        bool rev_eff=c->reverse || c->can_reverse || (c->veh_host_valid && (c->veh_host_flags&VEH_REVERSE));
+        if(c->camera!=(rev_eff || c->cam_host)) { c->camera=!c->camera; panel_refresh(c); }
         c->out.camera=c->camera ? PIN_LOW : PIN_HIGH;
         bool temp_mute=c->temp_mute_until && (int32_t)(c->now-c->temp_mute_until)<0;
         if(!temp_mute) c->temp_mute_until=0;
@@ -1042,22 +1840,32 @@ static void outputs(Core *c) {
         if(wish) amp_drive(c,true,0);
         else if(c->out.amp==PIN_HIGH) {
             /* Kept on by the policy alone it also outlasts the mute, as amp_want does by itself. */
-            uint32_t gone=c->low ? age(c,c->low_since)-t_low : age(c,c->off_since);
+            uint32_t gone=c->low ? age(c,c->low_at) : age(c,c->off_since);
             bool lost=(!c->acc || c->low) && !c->reboot && !c->soft && !c->soft_at && gone<T_AMP_OFF;
             uint32_t hold=on ? pol->amp_off_ds*100u : amp_hold(c,lost ? T_AMP_OFF : 0);
-            if(!c->amp_off_until && hold) c->amp_off_until=(c->now+hold)|1u;
+            /* A stop the host asked for must not cut short the lead that a shutdown needs. */
+            if(!on && c->amp_off_host) {
+                c->amp_off_host=false;
+                if(hold && (int32_t)(c->now+hold-c->amp_off_until)>0) c->amp_off_until=(c->now+hold)|1u;
+            }
+            if(!c->amp_off_until && hold) { c->amp_off_until=(c->now+hold)|1u; c->amp_off_host=on; }
             else if(!c->amp_off_until || (int32_t)(c->now-c->amp_off_until)>=0) amp_drive(c,false,on ? AMP_HOST : AMP_POWER);
         }
-        bool rev_mute=(pol->flags&POLICY_REV_MUTE) && c->reverse;
+        bool rev_mute=(pol->flags&POLICY_REV_MUTE) && rev_eff;
         bool amp_warming=pol->amp_on_ds && c->out.amp==PIN_HIGH && age(c,c->amp_on_at)<(uint32_t)pol->amp_on_ds*100u;
         bool amp_stopping=c->amp_off_until!=0;
-        bool lag_mute=age(c,c->mute_at)<t_unmute;
+        c->lagging=c->lagging && age(c,c->mute_at)<t_unmute;
+        bool lag_mute=c->lagging;
         c->mute_reason=(uint8_t)((c->muted || c->user_muted ? 1 : 0)|(temp_mute ? 2 : 0)|(crank_mute ? 4 : 0)
             |(rev_mute ? 8 : 0)|(amp_warming ? 16 : 0)|(amp_stopping ? 32 : 0)
             |((!on || !c->alive) ? 64 : 0)|(lag_mute ? 128 : 0));
         Pin sound=c->mute_reason==0 ? PIN_HIGH : PIN_LOW;
         if(sound!=c->out.unmute) { c->out.unmute=sound; log_event(c,EVT_MUTE,c->mute_reason); }
         if(c->radio_at && age(c,c->radio_at)>=T_RADIO) { c->radio_at=0; event(c,0xA1,2,0x5A); }
+        if(!c->acc) c->idle_at=0;                /* It ends with the ignition. */
+        if(c->idle_at && (int32_t)(c->now-c->idle_at)>=0) {
+            c->idle_at=(c->idle_at+T_IDLE_NEXT)|1u; event(c,0xA1,0x50,5);
+        }
         update_thermal_fan(c);
         /* It also stays lit until a shutdown the host asked for completes. */
         bool lit=c->acc && !c->low && (c->panel_keep ? c->panel_on || !c->soft : !c->soft);
@@ -1083,8 +1891,8 @@ static void outputs(Core *c) {
     if(!c->in.acc || c->in.supply<=s_low || c->soft) { silence(c); c->dipped=true; }
     /* A dip too short to count as a loss of power must not leave the sound off. */
     else if(c->silent && c->dipped && c->ready && !c->sound_due && !c->host_silent && !c->muted) sound(c,T_SOUND_BACK);
-    if((!c->acc && age(c,c->off_since)>=T_AMP_OFF) || (c->low && age(c,c->low_since)>=t_low+T_AMP_OFF)) amp_off(c);
-    if(c->sound_due && c->ready && !c->host_silent && (int32_t)(c->now-c->sound_at)>=0) c->silent=c->sound_due=c->dipped=false;
+    if((!c->acc && age(c,c->off_since)>=T_AMP_OFF) || (c->low && age(c,c->low_at)>=T_AMP_OFF)) amp_off(c);
+    if(c->sound_due && c->ready && !c->host_silent && (int32_t)(c->now-c->sound_at)>=0) { c->silent=c->sound_due=c->dipped=false; c->temp_sound_at=0; }
     if(c->amp_due && age(c,c->amp_at)>=T_AMP) { c->amp_due=false; c->amp_want=line(c,LINE_AMP); }
     /* The pin serves the debug port until then. Asleep it rests low, as in the original. */
     /* Observed: it does not start while the panel is going off. */
@@ -1110,7 +1918,12 @@ static void outputs(Core *c) {
         uint8_t g=(uint8_t)((uint32_t)c->bl_shown*c->bl_shown/100u);
         c->out.backlight=c->bl_shown && !g ? 1 : g;
     } else c->out.backlight=c->bl_shown;
-    c->out.baud=baud_of(c->set.baud);
+    if(c->bus_probe_state==1) c->out.baud=c->bus_probe_baud;
+    else if(c->baud_hold && c->baud_q_tail!=c->baud_q_head) c->out.baud=c->baud_next[c->baud_q_tail];
+    else c->out.baud=baud_of(c->set.baud);
+    c->out.bus_uart_mode=c->set.can_cfg.uart_mode;
+    c->out.bus_pa14_low_sleep=(c->set.can_cfg.flags&CAN_FLAG_PA14_LOW_SLEEP)!=0;
+    c->out.bus_wake_exti=(c->set.can_cfg.flags&CAN_FLAG_WAKE_EXTI)!=0;
 }
 /* Cross-fade shown on the button lights until the host takes over. Red, green and blue each
  * rise, fall or hold in one of four phases. The first pass keeps green dark. */
@@ -1137,11 +1950,29 @@ static void color(Core *c) {
     }
     if(!c->color_phase) c->out.color[1]=0;
 }
+/* The time of day, counted in every power state. */
+static void clock_tick(Core *c) {
+    if(!c->rtc_set || ++c->rtc_ms<1000) return;
+    c->rtc_ms=0;
+    if(++c->rtc[5]<60) return;
+    c->rtc[5]=0;
+    if(++c->rtc[4]>=60) { c->rtc[4]=0; if(++c->rtc[3]>=24) c->rtc[3]=0; }
+}
+/* Two thresholds, so that noise at one level cannot make the night settings flicker. */
+static void headlight(Core *c) {
+    uint8_t dark=c->in.light<LIGHT_NIGHT ? 1 : c->in.light>LIGHT_DAY ? 0 : c->light_filter.stable;
+    (void)settle(&c->light_filter,dark,T_LIGHT);
+}
+/* Ages of long-idle times are held below the wrap of the millisecond counter (49.7 days). */
+static void hold_ages(Core *c) {
+    uint32_t *times[]={&c->since,&c->off_since,&c->low_since,&c->low_at,&c->ok_since,&c->alive_since,&c->mute_at,
+        &c->amp_at,&c->amp_on_at,&c->ready_at,&c->crank_at,&c->panel_at,&c->heartbeat_at,&c->color_at,&c->temp_at,
+        &c->bl_at,&c->last_key_at,&c->saved_at,&c->learn_at,&c->bus_at,&c->bus_last,&c->bus_last_valid,
+        &c->bus_reinit_at,&c->veh_host_at,&c->can_swc_at,&c->can_pdc_at,&c->reverse_at,&c->reverse_since};
+    for(unsigned i=0;i<sizeof times/sizeof *times;++i)
+        if(age(c,*times[i])>0x40000000u) *times[i]=c->now-0x40000000u;
+}
 static void every_second(Core *c) {
-    if(c->rtc_set && ++c->rtc[5]>=60) {
-        c->rtc[5]=0;
-        if(++c->rtc[4]>=60) { c->rtc[4]=0; if(++c->rtc[3]>=24) c->rtc[3]=0; }
-    }
     uint8_t slot=c->seconds++%3;
     event(c,0,0x17,0);
     if(!c->ready) send(c,0x0A,(uint8_t[]){c->set.mask,0,0},3);
@@ -1154,7 +1985,8 @@ static void every_second(Core *c) {
 }
 static void input_changes(Core *c) {
     const Policy *pol=&c->set.policy;
-    if((pol->flags&POLICY_HW_RECOVERY) && c->now<3000u) {
+    if(c->now>=3000u) c->started_long=true;
+    if((pol->flags&POLICY_HW_RECOVERY) && !c->started_long) {
         if(c->in.panel[0]<0x40 && c->in.panel[1]<0x40) {
             if(!c->chord_since) c->chord_since=c->now;
             else if(age(c,c->chord_since)>=1500u) { log_event(c,EVT_BOOTLOADER,1); c->out.bootloader=true; }
@@ -1199,16 +2031,17 @@ static void input_changes(Core *c) {
     uint8_t s_low=pol->low_off ? pol->low_off : SUPPLY_LOW;
     uint8_t s_ok=pol->low_on ? pol->low_on : SUPPLY_OK;
     uint32_t t_low=pol->crank_ds ? (uint32_t)pol->crank_ds*100u : T_LOW;
-    if(c->in.supply>s_low) c->low_since=c->now;
+    /* Once low, this stays put until the supply counts as recovered. */
+    if(c->in.supply>s_low && !c->low) c->low_since=c->now;
     /* Asleep nothing is sampled, and a repeated reading cannot end a low supply. */
     if(c->in.supply<s_ok || c->out.sleep) c->ok_since=c->now;
     if(!c->low && age(c,c->low_since)>=t_low) {
         if(c->panel_on && c->ready && !c->panel_ending) { c->panel_ending=c->panel_low=true; c->panel_end=c->now; }
-        c->low=true; c->ready=false; c->lost_at=c->now|1u; drop_user_mute(c); log_event(c,EVT_LOW_VOLT,c->in.supply);
+        c->low=true; c->low_at=c->now; c->ready=false; c->lost_at=c->now|1u; drop_user_mute(c); log_event(c,EVT_LOW_VOLT,c->in.supply);
     }
-    if(c->low && age(c,c->low_since)==t_low+T_OFF_NOTICE && running(c)) { antenna(c,false); event(c,0,0,0); }
+    if(c->low && c->in.supply<=s_low && age(c,c->low_at)==T_OFF_NOTICE && running(c)) { antenna(c,false); event(c,0,0,0); }
     if(c->low && age(c,c->ok_since)>=T_OK) {
-        c->low=false; c->alive_since=c->mute_at=c->now; c->panel_at=c->now-c->panel_wait;
+        c->low=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
     }
     if(c->soft_at && age(c,c->soft_at)>=T_SHUTDOWN) {
         c->soft=true; c->soft_at=0; c->ready=false;
@@ -1220,16 +2053,17 @@ void core_init(Core *c, const Settings *settings, const char *version) {
     if(settings && settings_valid(settings)) c->set=*settings; else settings_default(&c->set);
     build_version=version; c->source=SOURCE_NONE;
     c->off_limit=default_off_limit(c); c->heartbeat=NONE;
-    c->panel_pending=c->panel_down=c->press.key=c->last_key=NONE;
+    c->panel_pending=c->panel_down=c->press.key=c->last_key=c->can_swc_key=NONE;
     c->bl_shown=c->set.backlight;
     c->steer_filter=(Debounce){NONE,NONE,0};
     for(unsigned r=0;r<PANEL_ROWS;++r) c->panel_filter[r]=(Debounce){IDLE,IDLE,0};
     c->out.fan=PIN_HIGH; c->out.mute=PIN_RELEASED; c->fan_auto=true;
     c->out.panel=c->out.acc_out=PIN_LOW;
-    log_event(c,EVT_BOOT,0);
+
     cut(c,T_SUPPLY_COLD);
 }
 void core_tick(Core *c, const Inputs *in) {
+    if(!c->booted) { log_event(c,EVT_BOOT,c->health.reset_cause); c->booted=true; }
     ++c->now; c->in=*in;
     if(c->rx_length && age(c,c->rx_at)>=T_FRAME) {
         /* Give up on an unfinished frame, but keep whatever follows its first byte. */
@@ -1237,21 +2071,31 @@ void core_tick(Core *c, const Inputs *in) {
         for(unsigned i=0;i<c->rx_length;++i) c->rx[i]=c->rx[i+1];
         c->rx_at=c->now; parse(c);
     }
+    if(!(c->now&0xFFFFFu)) hold_ages(c);
+    clock_tick(c);
+    headlight(c);
     input_changes(c);
     power(c);
     outputs(c);
     color(c);
     if(c->power==PWR_RUN) {
+        if(c->last_key!=NONE && age(c,c->last_key_at)>(uint32_t)c->set.policy.dblclick_ds*100u) flush_click(c);
         steering(c); panel_keys(c); knob(c);
         if(age(c,c->second_at)>=1000) { c->second_at+=1000; every_second(c); }
-    } else { c->press=(Press){.key=NONE}; c->panel_down=NONE; }
+    } else { c->click_pending=false; c->last_key=NONE; c->press=(Press){.key=NONE}; c->panel_down=NONE; }
     bus_timeout(c);
     bus_report(c);
+    bus_service(c);
     if(c->out.beep && (int32_t)(c->now-c->beep_until)>=0) c->out.beep=false;
     /* Save once edits stop, and before power can be removed. */
     c->out.save=false;
     /* Never write flash while the supply is failing. */
-    if(c->dirty && !c->low && (age(c,c->dirty_at)>=T_SAVE || c->power>PWR_RUN || c->power<PWR_RUN)) {
+    /* Edits that keep coming are written at most every T_SAVE_GAP while driving, and so is a page that
+     * keeps failing. With the ignition off or the host going down they are written at once. */
+    bool parked=c->power!=PWR_RUN || (!c->acc && c->started_long);
+    bool failing=c->save_failures>SAVE_RETRIES;
+    uint32_t gap=c->save_failures ? (failing ? T_SAVE_GAP : T_SAVE) : (!parked && c->saved ? T_SAVE_GAP : 0);
+    if(c->dirty && !c->low && (!gap || age(c,c->saved_at)>=gap) && (age(c,c->dirty_at)>=T_SAVE || c->power!=PWR_RUN)) {
         c->dirty=false; c->out.save=true;
     }
 }

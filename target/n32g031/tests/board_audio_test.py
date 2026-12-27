@@ -1,0 +1,144 @@
+"""Board-level interrupt, GPIO and updater checks. Pass the built openfyt.bin."""
+import struct
+import sys
+from pathlib import Path
+
+from rig import Machine, TIM6, ready, standalone
+
+APP = Path(sys.argv[1]).read_bytes()
+
+
+class AudioBoard(Machine):
+    def __init__(self, flash=None):
+        self.gains = []
+        self.handoffs = []
+        super().__init__(flash or standalone(APP), tim6_per_slice=8)
+
+    def _drive(self, name, out=None, mode=None):
+        super()._drive(name, out, mode)
+        if name == 'F':
+            # Record each port write, not each changed bit in the per-pin log.
+            state = (self.ports[name]['mode'] & 15, self.ports[name]['out'] & 3)
+            if not self.gains or state != self.gains[-1]:
+                self.gains.append(state)
+
+    def _write(self, uc, offset, size, value, base):
+        # The boot flag is written before SWD restoration. Sample immediately
+        # before the mode write, even on a chord while PA13 is still SWD.
+        if (base + offset == 0x40010800 and value & 0x3C000000 == 0x28000000
+                and self.flash[0x1E00:0x1E04] == b'\x01\0\0\0'):
+            self.handoffs.append((self.now, self.driven('A', 13), self.pin('A', 13),
+                                  self.regs.get(TIM6, 0), [
+                                      self.pin(p, n) if self.driven(p, n) else None
+                                      for p, n in [('B', 6), ('B', 13), ('A', 12), ('B', 14), ('B', 3)]]))
+        super()._write(uc, offset, size, value, base)
+
+
+def check_handoff(m, debug):
+    assert m.handoffs, 'missing SWD handover'
+    _, driven, mute, timer, levels = m.handoffs[0]
+    assert driven != debug and (debug or mute == 1), m.handoffs[0]
+    assert not timer and levels == [0, 0, 0, 1, 1], m.handoffs[0]
+
+
+def handovers():
+    for trial in (False, True):
+        flash = bytearray(standalone(APP))
+        if trial:
+            # One remaining 15 s slice. No further handshake to prove the link.
+            image_id, = struct.unpack_from('<I', APP, 0x30C)
+            struct.pack_into('<23I', flash, 0xE800, 0x314C5254, image_id, image_id ^ 0xFFFFFFFF,
+                             1, *([0xFFFF0000] * 19))
+        m = ready(AudioBoard(flash))
+        m.send(1, 0, 0x57)
+        m.run(4600)
+        assert m.pin('B', 6) and m.pin('B', 13)
+        if trial:
+            m.run(6000)
+        else:
+            m.send(1, 0, 0x52)
+            m.run(10)
+            assert m.regs[TIM6] & 1
+            m.send(0xEB, 0, 1)
+            m.run(50)
+        check_handoff(m, False)
+
+    m = AudioBoard()
+    m.set_input('B', 12, 0)
+    m.run(500)
+    m.send(0xF1, 1, 16, 4)
+    m.analog[0] = m.analog[2] = 0
+    m.run(1750)
+    check_handoff(m, True)
+
+
+def gains():
+    m = ready(AudioBoard())
+    for source in range(4):
+        for target in range(4):
+            m.send(0x0B, 5, source)
+            m.run(5)
+            assert m.gains[-1] == (5, source)
+            m.gains.clear()
+            m.send(0x0B, 5, target)
+            m.run(5)
+            assert all(mode == 5 and value in (source, target) for mode, value in m.gains), m.gains
+            assert m.gains[-1] == (5, target)
+    m.send(0xF1, 1, 3, 2)
+    m.send(0x0A, 0x40)
+    m.run(20)
+    m.set_input('B', 12, 1)
+    m.run(3200)
+    for code, delay in [(0x5F, 100), (0x61, 3100), (0x62, 12000)]:
+        m.send(1, 0xAA, code)
+        m.run(delay)
+    assert m.gains[-1][0] == 0 and not m.driven('B', 13) and not m.driven('B', 7), m.gains
+    m.gains.clear()
+    m.set_input('B', 12, 0)
+    m.run(3500)
+    assert m.gains[-1] == (5, 3) and all(mode in (0, 5) for mode, _ in m.gains), m.gains
+
+
+def buzzer():
+    m = ready(AudioBoard())
+
+    def edges(pin):
+        return [t for t, kind, *args in m.log if kind == 'pin' and args[0] == pin]
+
+    m.send(1, 0, 0x52)
+    m.run(40)
+    m.send(1, 0, 0x52)
+    m.run(80)
+    buzz = edges('A12')
+    assert 97 <= buzz[-1] - buzz[0] <= 102 and not m.pin('A', 12)
+    m.log.clear()
+    m.send(0xF1, 1, 20, 20)
+    m.send(1, 0, 0x52)
+    m.run(10)
+    m.send(1, 9, 0)
+    m.run(210)
+    ir, buzz = edges('A11'), edges('A12')
+    assert len(ir) >= 67 and buzz[0] < ir[0] < ir[-1] < buzz[-1]
+    assert not any(ir[0] < t < ir[-1] for t in buzz)
+    assert 197 <= buzz[-1] - buzz[0] <= 202 and not m.pin('A', 12)
+    m.log.clear()
+    m.send(1, 0, 0x52)
+    m.run(20)
+    m.send(1, 0, 0x53)
+    m.run(20)
+    assert edges('A12') and not m.pin('A', 12) and not m.regs[TIM6] & 1
+    m.send(1, 0, 0x54)
+    m.send(0x0B, 5, 1)
+    m.run(1950)
+    m.log.clear()
+    for _ in range(6):
+        m.send(1, 0, 0x52)
+        m.run(100)
+    saves = [t for t, kind, *args in m.log if kind == 'program' and 0xE000 <= args[0] < 0xE800]
+    assert saves and 540 <= saves[0] - edges('A12')[0] <= 560, saves
+    assert not m.pin('A', 12) and not m.regs[TIM6] & 1
+
+
+for check in (handovers, gains, buzzer):
+    check()
+    print('ok', check.__name__)

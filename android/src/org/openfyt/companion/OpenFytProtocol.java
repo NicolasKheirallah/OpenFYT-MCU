@@ -18,6 +18,7 @@ public final class OpenFytProtocol {
     public static final int POLICY_BUS_CHECK = 8;
     public static final int POLICY_AMP_ALWAYS_ON = 16;
     public static final int POLICY_REV_MUTE = 32;
+    public static final int POLICY_DBL_DELAY = 64;
 
     public static final String[] STORAGE_NAMES = {
         "empty", "ok", "failed", "other version kept", "imported from stock"
@@ -31,8 +32,15 @@ public final class OpenFytProtocol {
     public static final String[] EVENT_NAMES = {
         "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
         "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR", "CRANK_MUTE",
-        "AMP", "MUTE"
+        "AMP", "MUTE", "OVERTEMP", "BUS_LOST", "BUS_BAUD"
     };
+    public static final String[] CAN_PROFILES = {
+        "Auto", "2E (Raise/XP)", "5A A5 (Hiworld)", "AA 55 [len,type]", "AA 55 [type,len]",
+        "55 AA [len,type]", "55 AA [type,len]", "FD/FC/FE", "Raw", "SLCAN",
+        "A5 5A (Rev Hiworld)", "STX..ETX (02..03)", "BinCAN-FD"
+    };
+    public static final String[] CAN_UART_MODES = { "8N1", "8E1", "8O1", "8N2" };
+    public static final String[] BUS_ERR_CLASSES = { "OVF", "ORE", "FE", "NE" };
     public static final String[] FEATURE_NAMES = {
         "Integrity Check",
         "Trial Mode",
@@ -43,7 +51,19 @@ public final class OpenFytProtocol {
         "Gamma / Fade",
         "SWC Double-Click",
         "Live Diag (F2)",
-        "CAN Totals & Filter"
+        "CAN Totals & Filter",
+        "Batch Policy & NACK",
+        "Explicit User Mute",
+        "Wide Black-Box & Overtemp",
+        "Bench Confirm & Status",
+        "SWC Macros & Raw Dump",
+        "Bus Checksum & Failsafe",
+        "Extended Audio Diag",
+        "PVD Gate & Wear Stats",
+        "CAN Profiles & Hardening",
+        "CAN Auto-ACK & Shaping",
+        "Vehicle Bridge & Rules",
+        "CAN Telemetry & Tap (F5)"
     };
     public static final String[] MUTE_REASON_NAMES = {
         "host-muted", "temp-mute", "crank-mute", "reverse-mute",
@@ -69,12 +89,93 @@ public final class OpenFytProtocol {
         return "State " + arg;
     }
 
+    public static String decodeBusErrArg(int arg) {
+        int cls = (arg >> 6) & 3;
+        int cnt = arg & 0x3F;
+        return BUS_ERR_CLASSES[cls] + " ×" + cnt;
+    }
+
+    /** Best-effort human-readable decode of a CAN-box payload (Raise 2E, Hiworld 5A A5, AA 55, 55 AA, ACKs). */
+    public static String decodeCanFrame(byte[] d) {
+        if (d == null || d.length == 0) return "";
+        int b0 = d[0] & 0xFF;
+        if (d.length == 1) {
+            if (b0 == 0xFF) return "ACK (FF)";
+            if (b0 == 0xF0) return "NACK CRC (F0)";
+            if (b0 == 0xF3) return "NACK BUSY (F3)";
+            if (b0 == 0xFC || b0 == 0xF1 || b0 == 0xF2) return String.format("NACK (%02X)", b0);
+        }
+        if (d.length >= 4 && b0 == 0x2E && ((d[2] & 0xFF) + 4 == d.length)) {
+            int sum = 0;
+            for (int i = 1; i < d.length - 1; i++) sum = (sum + (d[i] & 0xFF)) & 0xFF;
+            boolean ok = (d[d.length - 1] & 0xFF) == ((~sum) & 0xFF);
+            return String.format("2E type=0x%02X len=%d [%s] %s",
+                    d[1] & 0xFF, d[2] & 0xFF, hexRange(d, 3, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+        }
+        if (d.length >= 5) {
+            int b1 = d[1] & 0xFF;
+            if ((b0 == 0x5A && b1 == 0xA5) || (b0 == 0xA5 && b1 == 0x5A)
+                    || (b0 == 0xAA && b1 == 0x55) || (b0 == 0x55 && b1 == 0xAA)) {
+                String hdr = String.format("%02X%02X", b0, b1);
+                int sum = 0, xr = 0;
+                for (int i = 2; i < d.length - 1; i++) {
+                    int v = d[i] & 0xFF;
+                    sum = (sum + v) & 0xFF;
+                    xr ^= v;
+                }
+                int chk = d[d.length - 1] & 0xFF;
+                boolean ok = chk == ((sum - 1) & 0xFF) || chk == sum || chk == xr || chk == ((~sum) & 0xFF);
+                if ((d[2] & 0xFF) + 5 == d.length) {
+                    return String.format("%s type=0x%02X len=%d [%s] %s",
+                            hdr, d[3] & 0xFF, d[2] & 0xFF, hexRange(d, 4, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+                }
+                if ((d[3] & 0xFF) + 5 == d.length) {
+                    return String.format("%s[TL] type=0x%02X len=%d [%s] %s",
+                            hdr, d[2] & 0xFF, d[3] & 0xFF, hexRange(d, 4, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+                }
+            }
+        }
+        if (d.length >= 4 && b0 >= 0xFC && ((d[1] & 0xFF) + 1 == d.length)) {
+            int sum = 0, xr = 0;
+            for (int i = 1; i < d.length - 1; i++) {
+                int v = d[i] & 0xFF;
+                sum = (sum + v) & 0xFF;
+                xr ^= v;
+            }
+            int chk = d[d.length - 1] & 0xFF;
+            boolean ok = chk == ((sum - 1) & 0xFF) || chk == sum || chk == xr || chk == ((~sum) & 0xFF);
+            return String.format("%02X type=0x%02X len=%d [%s] %s",
+                    b0, d[2] & 0xFF, d.length - 4, hexRange(d, 3, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+        }
+        if (d.length >= 3 && b0 == 0x02 && (d[d.length - 1] & 0xFF) == 0x03) {
+            return String.format("STX type=0x%02X [%s]", d[1] & 0xFF, hexRange(d, 2, d.length - 1));
+        }
+        if (d.length >= 6 && (d[d.length - 1] & 0xFF) == '\r'
+                && (b0 == 't' || b0 == 'T' || b0 == 'r' || b0 == 'R')) {
+            return "SLCAN " + new String(d, 0, d.length - 1, java.nio.charset.StandardCharsets.US_ASCII);
+        }
+        return hexRange(d, 0, d.length);
+    }
+
+    private static String hexRange(byte[] d, int from, int to) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < to; i++) {
+            if (i > from) sb.append(' ');
+            sb.append(String.format("%02X", d[i] & 0xFF));
+        }
+        return sb.toString();
+    }
+
     /**
      * Validates cross-field policy invariants matching target/n32g031/app/core.c settings_valid().
      * Returns null when valid, or a human-readable error message.
      */
     public static String validatePolicyValues(int[] raw) {
         if (raw == null || raw.length < 21) return "Incomplete policy array";
+        for (int v : raw) if (v < 0 || v > 255) return "Expected unsigned bytes";
+        if (raw[0] > 105 || raw[1] > 115 || raw[2] > 100 || raw[3] > 120 || raw[4] > 120 || raw[5] > 120
+                || raw[9] > 50 || raw[10] > 100 || raw[11] > 50 || raw[16] > 127
+                || (raw.length >= 24 && (raw[21] > 4 || raw[23] > 150))) return "Value outside firmware limits";
         int lo = raw[0] != 0 ? raw[0] : 64;
         int hi = raw[1] != 0 ? raw[1] : 70;
         if (hi < lo) {
@@ -163,7 +264,13 @@ public final class OpenFytProtocol {
         List<byte[]> out = new ArrayList<>();
         ByteArrayOutputStream junk = new ByteArrayOutputStream();
         int at = 0;
+        int keep = -1;   // First byte, within junk, of a frame that may still be arriving.
         while (at < data.length) {
+            if (keep < 0 && (data[at] & 0xFF) == 0x88 && (at + 1 >= data.length || (data[at + 1] & 0xFF) == 0x55)) {
+                int need = at + 4 > data.length ? data.length - at + 1
+                        : 5 + (((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF));
+                if (need <= 305 && at + need > data.length) keep = junk.size();
+            }
             if (at + 5 <= data.length && (data[at] & 0xFF) == 0x88 && (data[at + 1] & 0xFF) == 0x55) {
                 int len = ((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF);
                 int end = at + 5 + len;
@@ -179,10 +286,29 @@ public final class OpenFytProtocol {
             }
             junk.write(data[at++] & 0xFF);
         }
-        return new ParseResult(out, junk.toByteArray());
+        byte[] rest = junk.toByteArray();
+        return new ParseResult(out, keep < 0 ? new byte[0] : Arrays.copyOfRange(rest, keep, rest.length));
     }
 
     // --- Command builders ---
+    public static byte[] cmdApply(int[] values) {
+        if (values == null || values.length != POLICY_SIZE || validatePolicyValues(values) != null)
+            throw new IllegalArgumentException("Invalid policy");
+        byte[] payload = new byte[2 + POLICY_SIZE];
+        payload[0] = (byte) 0xF1;
+        payload[1] = 4;
+        for (int i = 0; i < POLICY_SIZE; ++i) payload[i + 2] = (byte) values[i];
+        return frame(payload);
+    }
+
+    /** About 11 V: enough margin for a flash write (12 V reads about 136). */
+    public static final int FLASH_SUPPLY_MIN = 125;
+
+    public static boolean canFlash(DiagSnapshot d, long ageMs) {
+        return d != null && ageMs >= 0 && ageMs < 5000 && d.acc() && d.supply >= FLASH_SUPPLY_MIN;
+    }
+
+    public static byte[] cmdStatus() { return frame(new byte[]{(byte) 0xF4, 5}); }
     public static byte[] cmdHealth() { return frame(new byte[]{(byte) 0xF0}); }
     public static byte[] cmdPolicyGet() { return frame(new byte[]{(byte) 0xF1, 0}); }
     public static byte[] cmdPolicySet(int offset, int value) {
@@ -195,10 +321,13 @@ public final class OpenFytProtocol {
         return frame(new byte[]{(byte) 0xF1, 3, (byte) r, (byte) g, (byte) b, (byte) nightPct});
     }
     public static byte[] cmdDiag() { return frame(new byte[]{(byte) 0xF2}); }
-    public static byte[] cmdBlackbox() { return frame(new byte[]{(byte) 0xF3}); }
+    public static byte[] cmdBlackbox() { return frame(new byte[]{(byte) 0xF3, 2}); }
     public static byte[] cmdPolicyReset() { return frame(new byte[]{(byte) 0xF4, 1}); }
     public static byte[] cmdCanClear() { return frame(new byte[]{(byte) 0xF4, 3}); }
     public static byte[] cmdKeepAlive() { return frame(new byte[]{1, (byte) 0xAA, 0x60}); }
+    public static byte[] cmdUserMute(boolean muted) {
+        return frame(new byte[]{(byte) 0xF1, 5, (byte) (muted ? 1 : 0)});
+    }
     public static byte[] cmdMuteToggle() { return frame(new byte[]{1, 0, 5}); }
     public static byte[] cmdUnmute() { return frame(new byte[]{1, 0, 6}); }
     public static byte[] cmdAmp(boolean on) { return frame(new byte[]{1, 0, (byte) (on ? 0x57 : 0x56)}); }
@@ -210,6 +339,39 @@ public final class OpenFytProtocol {
     }
     public static byte[] cmdGain(int gain) { return frame(new byte[]{0x0B, 5, (byte) Math.max(0, Math.min(3, gain))}); }
     public static byte[] cmdFeatures() { return frame(new byte[]{(byte) 0xF4, 2}); }
+    public static byte[] cmdCanStatus() { return frame(new byte[]{(byte) 0xF5, 0}); }
+    public static byte[] cmdCanTap(int mask) { return frame(new byte[]{(byte) 0xF5, 1, (byte) (mask & 3)}); }
+    public static byte[] cmdCanInject(boolean tx, byte[] data) {
+        byte[] p = new byte[3 + data.length];
+        p[0] = (byte) 0xF5; p[1] = 2; p[2] = (byte) (tx ? 1 : 0);
+        System.arraycopy(data, 0, p, 3, data.length);
+        return frame(p);
+    }
+    public static byte[] cmdCanConfigSet(int profile, int uartMode, int autoAckMs, int flags, int silentS, int stuckKeyDs) {
+        return frame(new byte[]{(byte) 0xF5, 4, (byte) profile, (byte) uartMode, (byte) autoAckMs,
+                (byte) flags, (byte) silentS, (byte) stuckKeyDs, 0, 0});
+    }
+    public static byte[] cmdCanReset() { return frame(new byte[]{(byte) 0xF5, 7}); }
+    public static byte[] cmdCanAutoBaud(boolean start) { return frame(new byte[]{(byte) 0xF5, 8, (byte) (start ? 1 : 0)}); }
+    public static byte[] cmdCanLoopback() { return frame(new byte[]{(byte) 0xF5, 9}); }
+    public static byte[] cmdCanFilterSet(int slot, int type, int action, int intervalDs) {
+        return frame(new byte[]{(byte) 0xF5, 5, (byte) slot, (byte) type, (byte) action, (byte) intervalDs, 0});
+    }
+    public static byte[] cmdCanRuleSet(int slot, int profile, int type, int offset, int mask, int match, int target, int arg, int flags) {
+        return frame(new byte[]{(byte) 0xF5, 6, (byte) slot, (byte) profile, (byte) type,
+                (byte) offset, (byte) mask, (byte) match, (byte) target, (byte) arg, (byte) flags});
+    }
+    public static byte[] cmdCanBaud(int baud) {
+        return frame(new byte[]{0x67, (byte) ((baud >> 16) & 0xFF), (byte) ((baud >> 8) & 0xFF), (byte) (baud & 0xFF)});
+    }
+    public static byte[] cmdCanProtocol(int hi, int lo) { return frame(new byte[]{0x61, (byte) hi, (byte) lo}); }
+    public static byte[] cmdVehicleState(int flags, int speedKmh, int illumPct) {
+        return frame(new byte[]{(byte) 0xF1, 6, (byte) flags, (byte) speedKmh, (byte) illumPct});
+    }
+    public static byte[] cmdMacrosGet() { return frame(new byte[]{(byte) 0xF4, 6}); }
+    public static byte[] cmdMacroSet(int slot, int key, int trigger, int action, int arg) {
+        return frame(new byte[]{(byte) 0xF4, 7, (byte) slot, (byte) key, (byte) trigger, (byte) action, (byte) arg});
+    }
 
     // --- Decoded structures ---
     public static final class HealthReport {
@@ -241,7 +403,8 @@ public final class OpenFytProtocol {
             if (!hasTrial) return "n/a";
             String base = (trialState & 0x7F) == 1
                     ? "confirmed"
-                    : String.format("on trial (%d/%d slices, %d hand-overs)", trialSpent, trialLimit, trialFallbacks);
+                    : String.format("%s (%d/%d slices, %d hand-overs)",
+                            (trialState & 0x7F) == 2 ? "retrying" : "on trial", trialSpent, trialLimit, trialFallbacks);
             return (trialState & 0x80) != 0 ? base + " [not stored]" : base;
         }
     }
@@ -288,6 +451,12 @@ public final class OpenFytProtocol {
         public final long canRx, canQueued, canSent;
         public final int canRxDropped, canTxDropped, canDamaged, gain, muteReason;
 
+        public final boolean extendedAudio;
+        public final int audioFlags, ampState, source, call, ampRemainingMs, pa13RemainingMs, pa13Cause, settingsState;
+        private static final String[] AMP = {"off", "pending", "warming", "on", "stopping", "inhibited"};
+        private static final String[] PA13 = {"clear", "debug", "power/dip", "host", "startup",
+                "temporary", "source", "pulse", "reverse", "dip recovery"};
+
         DiagSnapshot(byte[] p) {
             supply = p[2] & 0xFF;
             light = p[3] & 0xFF;
@@ -319,9 +488,65 @@ public final class OpenFytProtocol {
             hasAudioDiag = p.length >= 58;
             gain = hasAudioDiag ? (p[56] & 0xFF) : 0;
             muteReason = hasAudioDiag ? (p[57] & 0xFF) : 0;
+            extendedAudio = p.length >= 68;
+            audioFlags = extendedAudio ? p[58] & 255 : 0;
+            ampState = extendedAudio ? p[59] & 255 : -1;
+            source = extendedAudio ? p[60] & 255 : -1;
+            call = extendedAudio ? p[61] & 255 : -1;
+            ampRemainingMs = extendedAudio ? u16(p, 62) : -1;
+            pa13RemainingMs = extendedAudio ? u16(p, 64) : -1;
+            pa13Cause = extendedAudio ? p[66] & 255 : -1;
+            settingsState = extendedAudio ? p[67] & 255 : -1;
+        }
+
+        public boolean userMuted() { return (audioFlags & 1) != 0; }
+        public boolean beepEnabled() { return (audioFlags & 16) != 0; }
+        public boolean ampRequested() { return (audioFlags & 32) != 0; }
+
+        public String gates() {
+            String pb6 = unmuted() ? "open" : "muted";
+            if (hasAudioDiag && muteReason != 0) {
+                String reason = decodeMuteReason(muteReason);
+                if (extendedAudio && (muteReason & 1) != 0) {
+                    String intent = userMuted() ? "user" : "";
+                    if ((audioFlags & 2) != 0) intent += (intent.isEmpty() ? "" : " + ") + "waiting for host";
+                    if (!intent.isEmpty()) reason = reason.replace("host-muted", intent);
+                }
+                pb6 += " (" + reason + ")";
+            }
+            String pa13 = secondMute() ? "muted" : "unknown";
+            if (extendedAudio) {
+                if ((audioFlags & 4) != 0) pa13 = "released";
+                else if (!secondMute()) pa13 = "open";
+                if (pa13Cause != 0) pa13 += " (" + (pa13Cause < PA13.length ? PA13[pa13Cause] : pa13Cause) + ")";
+                if ((audioFlags & 8) != 0 && pa13Cause != 3) pa13 += " · host silence";
+                if (pa13RemainingMs > 0) pa13 += " · " + pa13RemainingMs + " ms";
+            }
+            return "PB6 " + pb6 + " · PA13 " + pa13;
+        }
+
+        public String amplifier() {
+            String pin = (audioFlags & 128) != 0 ? "released" : ampOn() ? "high" : extendedAudio ? "low" : "low or released";
+            String text = "PB13 " + pin;
+            if (extendedAudio) {
+                text += " · " + (ampState < AMP.length ? AMP[ampState] : "unknown");
+                if (ampRemainingMs > 0) text += " · " + ampRemainingMs + " ms";
+                if ((audioFlags & 64) != 0) text += " · explicit off";
+            }
+            return text;
+        }
+
+        public String storageStatus() {
+            return settingsState == 2 ? "Save failed" : settingsState == 1 ? "Save pending"
+                    : settingsState == 0 ? "No pending save" : "Flash unverified";
         }
 
         public boolean acc() { return (digIn & 1) != 0; }
+        public boolean handbrake() { return (digIn & 4) != 0; }
+        public boolean supplyHeld() { return (digOut & 1) != 0; }
+        public boolean hostPowered() { return (digOut & 2) != 0; }
+        public boolean panelOn() { return (digOut & 4) != 0; }
+        public boolean accOut() { return (digOut & 8) != 0; }
         public boolean reverse() { return (digIn & 2) != 0; }
         /** The second audio mute (PA13), set by the host or while power is going. */
         public boolean secondMute() { return (digIn & 8) != 0; }
@@ -333,6 +558,8 @@ public final class OpenFytProtocol {
 
     public static DiagSnapshot decodeDiag(byte[] p) {
         if (p == null || p.length < 19 || (p[0] & 0xFF) != 0xF2 || (p[1] & 0xFF) != 1) return null;
+        // Reject partial extensions rather than accidentally offering the legacy toggle.
+        if (p.length != 19 && p.length != 29 && p.length != 56 && p.length != 58 && p.length < 68) return null;
         return new DiagSnapshot(p);
     }
 
@@ -361,15 +588,18 @@ public final class OpenFytProtocol {
     }
 
     public static BlackboxLog decodeBlackbox(byte[] p) {
-        if (p == null || p.length < 13 || (p[0] & 0xFF) != 0xF3 || (p[1] & 0xFF) != 1) return null;
+        if (p == null || p.length < 13 || (p[0] & 0xFF) != 0xF3 || (p[1] != 1 && p[1] != 2)) return null;
         long pc = u32(p, 2);
         long lr = u32(p, 6);
         int busErr = u16(p, 10);
         int count = p[12] & 0xFF;
         List<EventEntry> list = new ArrayList<>();
-        for (int i = 0; i < count && 13 + 4 * i + 3 < p.length; i++) {
-            int off = 13 + 4 * i;
-            list.add(new EventEntry(u16(p, off), p[off + 2] & 0xFF, p[off + 3] & 0xFF));
+        int stride = p[1] == 2 ? 6 : 4;
+        if (p.length != 13 + stride * count) return null;
+        for (int i = 0; i < count; i++) {
+            int off = 13 + stride * i;
+            int seconds = stride == 6 ? (int) u32(p, off) : u16(p, off);
+            list.add(new EventEntry(seconds, p[off + stride - 2] & 255, p[off + stride - 1] & 255));
         }
         return new BlackboxLog(pc, lr, busErr, list);
     }
@@ -388,6 +618,110 @@ public final class OpenFytProtocol {
         long mask = u32(p, 2);
         String ver = new String(Arrays.copyOfRange(p, 6, p.length), StandardCharsets.US_ASCII);
         return new FeatureInfo(mask, ver);
+    }
+
+    public static final class CanStatus {
+        public final int protoHi, protoLo, canOpt, cfgProfile, detProfile, uartMode, autoAckMs, canFlags, statusFlags;
+        public final long hwBaud, reqBaud, rxFrames, txFrames;
+        public final boolean baudHold;
+        public final int autoAcks, rxDroppedBytes, txSwdDropped, dedupDropped, filteredDropped;
+        public final int dmaHwm, txHwm, lastRxAgeMs, lastValidAgeMs, lastFrameLen;
+        public final byte[] lastFrame;
+
+        CanStatus(byte[] p) {
+            protoHi = p[2] & 0xFF; protoLo = p[3] & 0xFF; canOpt = p[4] & 0xFF;
+            hwBaud = u32(p, 5); reqBaud = u32(p, 9); baudHold = p[13] != 0;
+            cfgProfile = p[14] & 0xFF; detProfile = p[15] & 0xFF; uartMode = p[16] & 0xFF;
+            autoAckMs = p[17] & 0xFF; canFlags = p[18] & 0xFF; statusFlags = p[19] & 0xFF;
+            rxFrames = u32(p, 20); txFrames = u32(p, 24);
+            autoAcks = u16(p, 28); rxDroppedBytes = u16(p, 30); txSwdDropped = u16(p, 32);
+            dedupDropped = u16(p, 34); filteredDropped = u16(p, 36);
+            dmaHwm = u16(p, 38); txHwm = u16(p, 40);
+            lastRxAgeMs = u16(p, 42); lastValidAgeMs = u16(p, 44);
+            lastFrameLen = p[46] & 0xFF;
+            lastFrame = Arrays.copyOfRange(p, 47, 55);
+        }
+
+        public boolean baudMismatch() { return (statusFlags & 1) != 0; }
+        public boolean busLost() { return (statusFlags & 2) != 0; }
+        public boolean tapActive() { return (statusFlags & 4) != 0; }
+        public boolean vehValid() { return (statusFlags & 8) != 0; }
+        public boolean vehMoving() { return (statusFlags & 16) != 0; }
+    }
+
+    public static CanStatus decodeCanStatus(byte[] p) {
+        if (p == null || p.length < 56 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 0) return null;
+        return new CanStatus(p);
+    }
+
+    public static final class CanTapFrame {
+        public final boolean tx;
+        public final int tsMs, flags;
+        public final byte[] data;
+        CanTapFrame(boolean tx, int tsMs, int flags, byte[] data) {
+            this.tx = tx; this.tsMs = tsMs; this.flags = flags; this.data = data;
+        }
+    }
+
+    public static CanTapFrame decodeCanTap(byte[] p) {
+        if (p == null || p.length < 7 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 1) return null;
+        return new CanTapFrame(p[2] != 0, u16(p, 3), p[5] & 0xFF, Arrays.copyOfRange(p, 6, p.length));
+    }
+
+    public static final class StatusReport {
+        public final long imageId, faultSp;
+        public final int resetFlags, faultIpsr, uartOre, uartFe, uartOvf, fanMode, saveFailures, saves;
+        public final boolean overtemp, hasSaves;
+        StatusReport(byte[] p) {
+            imageId = u32(p, 2);
+            resetFlags = p[6] & 0xFF;
+            faultIpsr = p[7] & 0xFF;
+            faultSp = u32(p, 8);
+            uartOre = u16(p, 12);
+            uartFe = u16(p, 14);
+            uartOvf = u16(p, 16);
+            fanMode = p[18] & 0xFF;
+            overtemp = p[19] != 0;
+            saveFailures = p[20] & 0xFF;
+            hasSaves = p.length >= 23;
+            saves = hasSaves ? u16(p, 21) : 0;
+        }
+    }
+
+    public static StatusReport decodeStatus(byte[] p) {
+        if (p == null || p.length < 21 || (p[0] & 0xFF) != 0xF4 || (p[1] & 0xFF) != 5) return null;
+        return new StatusReport(p);
+    }
+
+    public static final String[] MACRO_TRIGGERS = {"none", "short", "long", "double"};
+    public static final String[] MACRO_ACTIONS = {"free", "mute", "fan", "backlight", "infrared", "ignore", "remap"};
+
+    public static final class MacroEntry {
+        public final int slot, key, trigger, action, arg;
+        MacroEntry(int slot, int key, int trigger, int action, int arg) {
+            this.slot = slot;
+            this.key = key;
+            this.trigger = trigger;
+            this.action = action;
+            this.arg = arg;
+        }
+        public boolean active() { return action != 0; }
+        public String describe() {
+            if (action == 0) return "Slot " + slot + ": empty";
+            String trig = trigger >= 0 && trigger < MACRO_TRIGGERS.length ? MACRO_TRIGGERS[trigger] : String.valueOf(trigger);
+            String act = action >= 0 && action < MACRO_ACTIONS.length ? MACRO_ACTIONS[action] : String.valueOf(action);
+            return "Slot " + slot + ": Key " + key + " (" + trig + ") -> " + act + " (" + arg + ")";
+        }
+    }
+
+    public static List<MacroEntry> decodeMacros(byte[] p) {
+        if (p == null || p.length < 34 || (p[0] & 0xFF) != 0xF4 || (p[1] & 0xFF) != 6) return null;
+        List<MacroEntry> out = new ArrayList<>(8);
+        for (int i = 0; i < 8; i++) {
+            int off = 2 + i * 4;
+            out.add(new MacroEntry(i, p[off] & 0xFF, p[off + 1] & 0xFF, p[off + 2] & 0xFF, p[off + 3] & 0xFF));
+        }
+        return out;
     }
 
     private static int u16(byte[] b, int off) {

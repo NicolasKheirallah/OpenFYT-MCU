@@ -12,7 +12,7 @@ public final class ThermalReader {
         File dir = new File("/sys/class/thermal");
         File[] zones = dir.listFiles();
         if (zones == null) return -1;
-        int best = -1;
+        int best = -1, other = -1;
         for (File z : zones) {
             if (!z.getName().startsWith("thermal_zone")) continue;
             File tf = new File(z, "temp");
@@ -22,10 +22,22 @@ public final class ThermalReader {
                 if (line == null) continue;
                 int raw = Integer.parseInt(line.trim());
                 int c = raw > 1000 ? raw / 1000 : raw;
-                if (c >= 10 && c <= 130 && c > best) best = c;
+                if (c < 10 || c > 130) continue;
+                String type = type(z);
+                if (type.matches(".*(cpu|soc|gpu|tsens|apss|cluster).*")) best = Math.max(best, c);
+                else if (!type.matches(".*(batt|bms|pmic|modem|charg|usb|skin).*")) other = Math.max(other, c);
             } catch (Exception ignored) {
             }
         }
-        return best;
+        return best >= 0 ? best : other;
+    }
+
+    private static String type(File zone) {
+        try (BufferedReader br = new BufferedReader(new FileReader(new File(zone, "type")))) {
+            String line = br.readLine();
+            return line == null ? "" : line.trim().toLowerCase(java.util.Locale.US);
+        } catch (java.io.IOException e) {
+            return "";
+        }
     }
 }

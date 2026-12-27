@@ -26,25 +26,45 @@ It is designed to work with the stock FYT Android services and the resident boot
 | [N32G031 target guide](target/n32g031/README.md) | Firmware contributors | Target build layout, emulator comparison commands, and source map |
 | [Android companion and Route B updater](android/README.md) | Owners, Android developers | Building and installing `OpenFYT-Companion.apk`, live `0xF0`-`0xF4` UI, and Route B flashing |
 
-## Why OpenFYT MCU
+## Compared with the stock MCU
 
-Stock FYT MCU firmware is closed-source, offers no crash diagnostics, and leaves no safety net if a bad update or silent host link occurs. OpenFYT's defaults follow stock behavior apart from the [documented differences](specifications/head-unit.md#deliberate-differences). You can then opt into extra protection and diagnostic features over the `0xF0`–`0xF4` command range.
+The comparison is with stock build `2026.07.21`, run side by side with OpenFYT in a model of the chip. The full tables are in [docs/comparison.md](docs/comparison.md).
 
-| Area | Stock FYT MCU | OpenFYT MCU |
-|---|---|---|
-| Source and auditability | Closed binary | MIT-licensed C17 source with deterministic unit, sanitizer, and emulator tests |
-| Boot integrity check | Single-byte file sum during upload only | Full-image CRC-32 verified on every boot; hands over to bootloader after 3 failed checks |
-| Trial mode and rollback | None | 5-minute trial on new images (2 minutes on retry); returns to bootloader if the host link is not proven |
-| Crash recovery | None | Tracks consecutive faults and hands over to bootloader after 8 crashes; saves fault `PC` and `LR` |
-| Settings storage | Single proprietary region (`0x0800F000`) | Dedicated power-fail-safe log (`0x0800E000`); imports stock keys once read-only so restoring stock preserves original settings |
-| Crank-dip and battery protection | Fixed low-supply cutoff | Configurable ADC thresholds, crank-dip ride-through window, and optional instant mute during starter voltage sags |
-| Thermal fan control (`PC15`) | Manual on/off command (`0x7C`) | Manual `0x7C` plus optional closed-loop SoC temperature hysteresis with 60-second hot-silence fail-safe |
-| Backlight and button lighting | Linear PWM and fixed cross-fade | Optional gamma curve, smooth fade transitions, headlight night floor, and custom RGB with night dimming |
-| Steering and panel controls | Short and long press | Short, long, optional double-click (`34 k 3`), tunable ADC tolerance, and optional hardware bootloader chord |
-| Variant support | Single locked branch per stock build (`NOR`, `SHTU`, `YIN`, `AYI`) | Build-time `--variant` plus zero-compiler `bench.py stamp-variant --match-stock` for any `L7870` N32G031 branch |
-| Live diagnostics | None | `0xF0` health, `0xF2` live 10-channel ADC/GPIO/UART2 snapshot, `0xF3` crash/event black-box, and `bench.py adb-check` |
+### The same with default settings
 
-See [docs/comparison.md](docs/comparison.md) for the full technical breakdown.
+- Ignition, host power, suspend, sleep and wake, host heartbeat, soft off
+- Sound enable, mute, gain, amplifier, antenna, handbrake report, audio source and calls
+- Panel, reverse camera, backlight, button lights, fan, buzzer
+- Steering keys (18 keys, learning, press, repeat and long press), panel keys, rotary knob, infrared codes, screen position sent as infrared
+- CAN-box data both ways, and updates through the resident bootloader
+
+Small [deliberate differences](specifications/head-unit.md#deliberate-differences) apply. For example, a host that never answers with the ignition off is switched off.
+
+### Missing from OpenFYT
+
+OpenFYT does not yet do everything the stock firmware does:
+
+| Missing | Stock command |
+|---|---|
+| Host key requests with no reproduced effect (about 140 codes) | `01 01`–`01 04`, `01 0A` |
+| Behavior tied to a vehicle protocol or stored mode | Effect not reproduced |
+| Messages `01 07 …`, `01 38 …` and handlers `74`, `E4` | Effect not reproduced |
+| A few replies around the idle audio source | [Smaller differences](docs/comparison.md#smaller-differences) |
+
+It is not known which of these your Android system or car uses. [Details](docs/comparison.md#what-stock-does-that-openfyt-does-not).
+
+### Added by OpenFYT
+
+| Area | Additions |
+|---|---|
+| Recovery | CRC-32 check at every start, trial mode with hand-over to the bootloader, crash-streak fallback, optional key chord |
+| Settings | Power-loss-safe log, one-time import of stock settings, stock settings area left untouched |
+| Car behavior (off by default) | Supply thresholds, crank-dip ride-through, suspend delay, automatic fan, amplifier and unmute delays, mute in reverse |
+| Display and keys (off by default) | Gamma and fading backlight, night floor, button color, double click, tolerance, 8 steering-key macros |
+| Diagnostics | Health report, live inputs, CAN-box counters, fault address and event log (`0xF0`–`0xF4`) |
+| Tools | `control.py`, `bench.py`, Android companion app, variant tags, MIT-licensed source with tests |
+
+Newer features, such as the macros, are not in the `companion-v0.2.0` release.
 
 ## Quick start
 

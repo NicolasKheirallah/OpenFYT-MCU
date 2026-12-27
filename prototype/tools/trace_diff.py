@@ -3,6 +3,7 @@
 Exit 0 when equal within tolerance, 1 on a difference, 2 when a file cannot be compared.
 A tolerance applies to times only. Inputs, phases and counters must match exactly."""
 import argparse
+import trace_check
 import json
 import sys
 from pathlib import Path
@@ -15,7 +16,9 @@ class Unusable(Exception):
 
 def load(path):
     try:
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        text = path.read_text()
+        trace_check.check(text)
+        rows = [json.loads(line) for line in text.splitlines()]
         head, body, tail = rows[0], rows[1:-1], rows[-1]
         if head["schema"] != "openfyt.trace/1":
             raise Unusable(f"{path}: unsupported schema {head['schema']}")

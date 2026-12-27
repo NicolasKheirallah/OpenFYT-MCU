@@ -17,6 +17,7 @@ import java.util.zip.CRC32;
 public final class UpdateValidator {
     public static final int BLOCK = 256;
     public static final int LIMIT = 0xE000;
+    public static final int OPENFYT_LIMIT = 0xC000;
     public static final int CHECK_AT = 0x304;
     public static final int CHECK_END = 0x310;
     public static final byte[] FAMILY = "N32G031.Page0_5K.Flash64K.FYT.".getBytes(StandardCharsets.US_ASCII);
@@ -54,6 +55,21 @@ public final class UpdateValidator {
     }
 
     private UpdateValidator() {}
+
+    public static boolean signed(File file, String key) {
+        File signature = new File(file.getPath() + ".sig");
+        if (key.isEmpty() || signature.length() == 0 || signature.length() > 1024 || file.length() > 49153)
+            return false;
+        try {
+            java.security.Signature verifier = java.security.Signature.getInstance("SHA256withRSA");
+            verifier.initVerify(java.security.KeyFactory.getInstance("RSA").generatePublic(
+                    new java.security.spec.X509EncodedKeySpec(java.util.Base64.getDecoder().decode(key))));
+            verifier.update(java.nio.file.Files.readAllBytes(file.toPath()));
+            return verifier.verify(java.nio.file.Files.readAllBytes(signature.toPath()));
+        } catch (java.security.GeneralSecurityException | java.io.IOException | IllegalArgumentException e) {
+            return false;
+        }
+    }
 
     public static Result validateFile(File file) {
         if (file == null || !file.isFile()) {
@@ -106,6 +122,9 @@ public final class UpdateValidator {
         boolean hasMagic = matchesAt(data, CHECK_AT, MAGIC);
         boolean isOpenFyt = hasMagic || version.startsWith("OpenFYT");
         if (isOpenFyt) {
+            if (appLen > OPENFYT_LIMIT) {
+                return fail("OpenFYT image exceeds its 48 KiB region and would overwrite settings");
+            }
             long storedLen = u32le(data, CHECK_AT + 4);
             long storedCrc = u32le(data, CHECK_END - 4);
             CRC32 crc = new CRC32();
@@ -123,6 +142,41 @@ public final class UpdateValidator {
         int blocks = (appLen + BLOCK - 1) / BLOCK;
         return new Result(hasL7870, hasL7870, isOpenFyt, data.length, appLen, blocks,
                 sha256Hex(data), family, product, version, hasL7870 ? null : "Missing _L7870_ platform tag", warnings);
+    }
+
+    /** Compare installed MCU version string against a candidate update image version string. */
+    public static List<String> compareVersions(String installed, String candidate) {
+        List<String> out = new ArrayList<>();
+        if (installed == null || installed.isEmpty() || candidate == null || candidate.isEmpty()) return out;
+        if (candidate.equals(installed)) {
+            out.add("This version is already installed");
+            return out;
+        }
+        String instBranch = branchOf(installed), candBranch = branchOf(candidate);
+        if (instBranch != null && candBranch != null && !instBranch.equals(candBranch)) {
+            out.add("Variant mismatch: installed " + instBranch + " vs file " + candBranch);
+        }
+        if (installed.contains("E60") && !candidate.contains("E60")) {
+            out.add("Installed MCU has E60 (360° camera) tag, but candidate file lacks E60");
+        }
+        String instDate = dateOf(installed), candDate = dateOf(candidate);
+        if (instDate != null && candDate != null && candDate.compareTo(instDate) < 0) {
+            out.add("Downgrade detected: " + candDate + " is older than installed " + instDate);
+        }
+        return out;
+    }
+
+    private static String branchOf(String ver) {
+        int idx = ver.indexOf("_53_");
+        if (idx <= 0) return null;
+        int start = ver.lastIndexOf(' ', idx);
+        return ver.substring(start + 1, idx).trim();
+    }
+
+    private static String dateOf(String ver) {
+        if (ver.length() < 10) return null;
+        String d = ver.substring(0, 10);
+        return d.matches("\\d{4}\\.\\d{2}\\.\\d{2}") ? d : null;
     }
 
     private static Result fail(String err) {

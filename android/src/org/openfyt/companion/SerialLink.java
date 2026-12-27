@@ -18,6 +18,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Direct USB-Serial link (115200 8N1) for talking OpenFYT 0xF0-0xF4 over a USB-UART adapter.
@@ -46,7 +50,9 @@ public final class SerialLink {
     private volatile Listener listener;
     private volatile boolean running;
     private boolean receiverRegistered;
-    private UsbDeviceConnection conn;
+    private volatile UsbDeviceConnection conn;
+    private final ThreadPoolExecutor writer = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), r -> new Thread(r, "OpenFYT-Write"));
     private UsbInterface iface;
     private UsbEndpoint epIn, epOut;
     private UsbDevice activeDevice;
@@ -93,11 +99,12 @@ public final class SerialLink {
     public void setListener(Listener l) {
         this.listener = l;
         if (l != null) {
+            registerReceiver();
             final String st = lastStatus;
             final boolean ok = lastConnected;
             ui.post(() -> {
                 Listener cur = this.listener;
-                if (cur != null) cur.onSerialStatus(st, ok);
+                if (cur == l) cur.onSerialStatus(st, ok);
             });
         }
     }
@@ -129,7 +136,7 @@ public final class SerialLink {
         Map<String, UsbDevice> devices = mgr.getDeviceList();
         UsbDevice needsPerm = null;
         for (UsbDevice dev : devices.values()) {
-            if (!hasBulkPair(dev)) continue;
+            if (!isSerial(dev)) continue;
             if (mgr.hasPermission(dev)) {
                 if (openDevice(mgr, dev)) return;
             } else if (needsPerm == null) {
@@ -149,20 +156,20 @@ public final class SerialLink {
         postStatus("No USB-UART adapter found (FYT service mode active)", false);
     }
 
-    private static boolean hasBulkPair(UsbDevice dev) {
+    /** Known bridge chips and CDC-ACM only: a USB stick or phone also has a bulk pair. */
+    private static boolean isSerial(UsbDevice dev) {
+        int vid = dev.getVendorId();
+        if (vid == 0x10C4 || vid == 0x1A86 || vid == 0x0403) return true;
+        return cdcControl(dev) >= 0;
+    }
+
+    /** Number of the CDC-ACM control interface, or -1. */
+    private static int cdcControl(UsbDevice dev) {
         for (int i = 0; i < dev.getInterfaceCount(); i++) {
             UsbInterface uif = dev.getInterface(i);
-            boolean hasIn = false, hasOut = false;
-            for (int e = 0; e < uif.getEndpointCount(); e++) {
-                UsbEndpoint ep = uif.getEndpoint(e);
-                if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                    if (ep.getDirection() == UsbConstants.USB_DIR_IN) hasIn = true;
-                    else hasOut = true;
-                }
-            }
-            if (hasIn && hasOut) return true;
+            if (uif.getInterfaceClass() == UsbConstants.USB_CLASS_COMM && uif.getInterfaceSubclass() == 2) return uif.getId();
         }
-        return false;
+        return -1;
     }
 
     private synchronized boolean openDevice(UsbManager mgr, UsbDevice dev) {
@@ -177,7 +184,9 @@ public final class SerialLink {
                     else outEp = ep;
                 }
             }
-            if (inEp != null && outEp != null) {
+            boolean data = dev.getVendorId() == 0x10C4 || dev.getVendorId() == 0x1A86 || dev.getVendorId() == 0x0403
+                    || uif.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA;
+            if (data && inEp != null && outEp != null) {
                 UsbDeviceConnection c = mgr.openDevice(dev);
                 if (c != null && c.claimInterface(uif, true)) {
                     configure115200(c, dev, uif);
@@ -201,11 +210,10 @@ public final class SerialLink {
         if (vid == 0x10C4) return "CP210x 115200";
         if (vid == 0x1A86) return "CH340 115200";
         if (vid == 0x0403) return "FTDI 115200";
-        if (vid == 0x067B) return "PL2303 115200";
         return "CDC-ACM 115200";
     }
 
-    /** Configures 115200 8N1 for CP210x, CH340/CH341, FTDI, and CDC-ACM/PL2303 bridges. */
+    /** Configures 115200 8N1 for CP210x, CH340/CH341, FTDI, and CDC-ACM bridges. */
     private static void configure115200(UsbDeviceConnection c, UsbDevice dev, UsbInterface uif) {
         int vid = dev.getVendorId();
         int ifId = uif.getId();
@@ -230,33 +238,45 @@ public final class SerialLink {
             c.controlTransfer(0x40, 0x03, 0x001A, ifId + 1, null, 0, 200);
             c.controlTransfer(0x40, 0x01, 0x0303, ifId + 1, null, 0, 200);
         } else {
-            // CDC-ACM / PL2303 line coding 115200 8N1
+            // CDC-ACM line coding 115200 8N1, addressed to the control interface
+            ifId = Math.max(0, cdcControl(dev));
             byte[] lineCoding = new byte[]{0x00, (byte) 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08};
             c.controlTransfer(0x21, 0x20, 0, ifId, lineCoding, lineCoding.length, 200);
             c.controlTransfer(0x21, 0x22, 0x03, ifId, null, 0, 200);
         }
     }
 
-    public boolean send(byte[] framed) {
+    /** Returns queue admission only. A matching MCU response is required for confirmation. */
+    public boolean send(byte[] framed) { return send(framed, null); }
+
+    public boolean send(byte[] framed, java.util.function.BooleanSupplier valid) {
         UsbDeviceConnection c = conn;
         UsbEndpoint out = epOut;
         if (!running || c == null || out == null) return false;
-        synchronized (out) {
-            return c.bulkTransfer(out, framed, framed.length, 300) == framed.length;
+        try {
+            writer.execute(() -> {
+                if (running && c == conn && (valid == null || valid.getAsBoolean())) {
+                    // A detached device or a short transfer leaves the command unconfirmed.
+                    // Never automatically replay writes against a replacement connection.
+                    c.bulkTransfer(out, framed, framed.length, 300);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException full) {
+            return false;
         }
     }
 
     private void startReader() {
+        UsbDeviceConnection c = conn;
+        UsbEndpoint in = epIn;
+        UsbDevice dev = activeDevice;
         reader = new Thread(() -> {
             byte[] buf = new byte[512];
             ByteArrayOutputStream acc = new ByteArrayOutputStream();
-            while (running) {
-                UsbDeviceConnection c = conn;
-                UsbEndpoint in = epIn;
-                if (c == null || in == null) break;
+            while (running && c == conn) {
                 int n = c.bulkTransfer(in, buf, buf.length, 150);
                 if (n > 0) {
-                    UsbDevice dev = activeDevice;
                     if (dev != null && dev.getVendorId() == 0x0403) {
                         int pkt = Math.max(64, in.getMaxPacketSize());
                         for (int off = 0; off < n; off += pkt) {
@@ -274,7 +294,7 @@ public final class SerialLink {
                     for (byte[] p : res.payloads) {
                         ui.post(() -> {
                             Listener l = listener;
-                            if (l != null) l.onFrame(p);
+                            if (l != null && running && c == conn) l.onFrame(p);
                         });
                     }
                 }
@@ -286,6 +306,9 @@ public final class SerialLink {
 
     private synchronized void closeConnection() {
         running = false;
+        writer.getQueue().clear();
+        lastConnected = false;
+        lastStatus = "USB-UART: Idle";
         if (reader != null) {
             reader.interrupt();
             reader = null;

@@ -22,6 +22,9 @@ import java.util.Locale;
 public final class UpdaterScreen {
     public interface Actions {
         void onPickFile();
+        void onCheckGitHubReleases();
+        void onDownloadGitHubFirmware(GitHubReleaseChecker.Asset asset);
+        void onOpenUrl(String url);
         String onExecuteRouteBFlash(File validatedFile);
         void onNotify(String message);
     }
@@ -32,6 +35,9 @@ public final class UpdaterScreen {
 
     private final EditText pathInput;
     private final M3Components.StatusChip overallChip;
+    private final M3Components.StatusChip releaseChip;
+    private final TextView releaseSummary;
+    private final LinearLayout checkReleasesBtn, downloadReleaseBtn, openReleaseBtn;
     private final CheckRow chkVehicle, chkChecksum, chkHeader, chkPlatform, chkCrc;
     private final TextView digestFooter;
     private final LinearLayout warningBox;
@@ -41,6 +47,58 @@ public final class UpdaterScreen {
     private final TextView resultBanner;
 
     private File validatedFile;
+    private String validatedHash;
+    private long receivedAt;
+    private final Runnable expire = () -> updateDiag(null);
+    private final java.util.List<String> imageWarnings = new java.util.ArrayList<>();
+    private GitHubReleaseChecker.Asset latestFirmwareAsset;
+    private String latestReleaseUrl = GitHubReleaseChecker.RELEASES_WEB;
+
+    public void close() { root.removeCallbacks(expire); }
+
+    private String mcuVersion, preFlashVersion;
+    private boolean dispatched;
+    public void setMcuVersion(String version) {
+        mcuVersion = version;
+        if (dispatched && version != null && !version.isEmpty()
+                && (preFlashVersion == null || !version.equals(preFlashVersion))) {
+            resultBanner.setVisibility(View.VISIBLE);
+            resultBanner.setTextColor(M3Tokens.SUCCESS);
+            resultBanner.setText("Verified post-flash: MCU now reports " + version);
+        }
+    }
+    /** One update per app run: com.syu.ms reports no result, so a second tap must not follow. */
+    public void lockAfterDispatch() { preFlashVersion = mcuVersion; dispatched = true; updateFlashButtonState(); }
+
+    private boolean fresh() {
+        return lastDiag != null && android.os.SystemClock.elapsedRealtime() - receivedAt < 5000;
+    }
+
+    private boolean vehicleReady() {
+        if (!fytReady) return false;
+        if (fresh()) {
+            return OpenFytProtocol.canFlash(lastDiag, android.os.SystemClock.elapsedRealtime() - receivedAt);
+        }
+        return true;
+    }
+
+    private boolean needsAck() {
+        return !imageWarnings.isEmpty() || !fresh();
+    }
+
+    public boolean stillReady(File file) {
+        if (dispatched || file == null || !file.equals(validatedFile) || !file.getPath().equals(pathInput.getText().toString().trim())
+                || !vehicleReady() || (needsAck() && !warningAck.isChecked())) return false;
+        UpdateValidator.Result now = UpdateValidator.validateFile(file);
+        return now.valid && validatedHash.equals(now.sha256)
+                && (ReleaseKey.RSA.isEmpty() || UpdateValidator.signed(file, ReleaseKey.RSA));
+    }
+
+    public void showResult(String status) {
+        resultBanner.setVisibility(View.VISIBLE);
+        resultBanner.setTextColor(status.startsWith("OK:") ? M3Tokens.PRIMARY : M3Tokens.WARNING);
+        resultBanner.setText(status);
+    }
     private boolean hasWarnings = false;
     private boolean fytReady = false;
     private OpenFytProtocol.DiagSnapshot lastDiag;
@@ -94,10 +152,47 @@ public final class UpdaterScreen {
         LinearLayout cols = new LinearLayout(ctx);
         cols.setOrientation(LinearLayout.HORIZONTAL);
 
-        // --- Left Column (45%): Step 1 Image Selection & Safety Notice ---
+        // --- Left Column (45%): GitHub Releases, Step 1 Image Selection & Safety Notice ---
         LinearLayout left = new LinearLayout(ctx);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(M3Components.weightParams(0.45f, 0));
+
+        LinearLayout releaseCard = M3Components.tonalCard(ctx, M3Tokens.SURFACE_CONTAINER, M3Tokens.R_LG, 16);
+        LinearLayout relHead = new LinearLayout(ctx);
+        relHead.setOrientation(LinearLayout.HORIZONTAL);
+        relHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView relTitle = M3Components.text(ctx, "GitHub Releases", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true);
+        relTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        relHead.addView(relTitle);
+        releaseChip = new M3Components.StatusChip(ctx, R.drawable.ic_refresh, "Not Checked",
+                M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        relHead.addView(releaseChip.root);
+        releaseCard.addView(relHead);
+        M3Components.addGap(ctx, releaseCard, 6);
+        releaseSummary = M3Components.text(ctx,
+                "Check " + GitHubReleaseChecker.REPO + " for new MCU firmware (Stm32ud.bin) or companion releases.",
+                M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        releaseCard.addView(releaseSummary);
+        M3Components.addGap(ctx, releaseCard, 10);
+
+        LinearLayout relBtnRow = new LinearLayout(ctx);
+        relBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        checkReleasesBtn = M3Components.tonalButton(ctx, "Check GitHub", R.drawable.ic_refresh, v -> actions.onCheckGitHubReleases());
+        relBtnRow.addView(checkReleasesBtn);
+        M3Components.addGap(ctx, relBtnRow, 8);
+        downloadReleaseBtn = M3Components.filledButton(ctx, "Download Stm32ud.bin", R.drawable.ic_nav_update, v -> {
+            if (latestFirmwareAsset != null) actions.onDownloadGitHubFirmware(latestFirmwareAsset);
+        });
+        downloadReleaseBtn.setVisibility(View.GONE);
+        relBtnRow.addView(downloadReleaseBtn);
+        M3Components.addGap(ctx, relBtnRow, 8);
+        openReleaseBtn = M3Components.tonalButton(ctx, "Open Release", R.drawable.ic_folder, v -> actions.onOpenUrl(latestReleaseUrl));
+        openReleaseBtn.setVisibility(View.GONE);
+        relBtnRow.addView(openReleaseBtn);
+        releaseCard.addView(relBtnRow);
+        left.addView(releaseCard);
+
+        M3Components.addGap(ctx, left, 12);
 
         LinearLayout selectCard = M3Components.tonalCard(ctx, M3Tokens.SURFACE_CONTAINER, M3Tokens.R_LG, 16);
         selectCard.addView(M3Components.text(ctx, "1. Select Firmware Image", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true));
@@ -108,7 +203,7 @@ public final class UpdaterScreen {
         M3Components.addGap(ctx, selectCard, 12);
 
         pathInput = new EditText(ctx);
-        pathInput.setText("/sdcard/Stm32ud.bin");
+        pathInput.setHint("Choose a file, or type a path Android can read");
         pathInput.setTextColor(M3Tokens.ON_SURFACE);
         pathInput.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
         pathInput.setTextSize(M3Tokens.TYPE_BODY_MD);
@@ -196,7 +291,7 @@ public final class UpdaterScreen {
         warningBox.addView(warningText);
         warningAck = new CheckBox(ctx);
         warningAck.setMinimumHeight(M3Tokens.dp(ctx, 48));
-        warningAck.setText("I confirm this variant tag matches my head-unit hardware");
+        warningAck.setText("I have read these notices and this image is meant for my head unit");
         warningAck.setTextColor(M3Tokens.ON_WARNING_CONTAINER);
         warningAck.setTextSize(M3Tokens.TYPE_BODY_MD);
         warningAck.setOnCheckedChangeListener((b, c) -> updateFlashButtonState());
@@ -221,17 +316,94 @@ public final class UpdaterScreen {
         cols.addView(right);
         root.addView(cols);
         refreshVehicleCheck();
+        updateWarningBox();
+        updateFlashButtonState();
+    }
+
+    public void setReleaseChecking(boolean checking) {
+        M3Components.setPillButtonEnabled(checkReleasesBtn, !checking);
+        M3Components.setPillButtonLabel(checkReleasesBtn, checking ? "Checking…" : "Check GitHub");
+        if (checking) {
+            releaseChip.update(ctx, R.drawable.ic_refresh, "Checking",
+                    M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+            releaseSummary.setText("Contacting GitHub Releases for " + GitHubReleaseChecker.REPO + "…");
+        }
+    }
+
+    public void setDownloadingFirmware(boolean downloading) {
+        M3Components.setPillButtonEnabled(downloadReleaseBtn, !downloading);
+        M3Components.setPillButtonLabel(downloadReleaseBtn, downloading ? "Downloading…" : "Download Stm32ud.bin");
+    }
+
+    public void setReleaseResult(GitHubReleaseChecker.CheckResult res, String currentAppVersion) {
+        setReleaseChecking(false);
+        latestFirmwareAsset = res.firmwareAsset;
+        GitHubReleaseChecker.Release display = res.latestFirmware != null ? res.latestFirmware : res.latestAny;
+        latestReleaseUrl = display != null && !display.htmlUrl.isEmpty()
+                ? display.htmlUrl : GitHubReleaseChecker.RELEASES_WEB;
+        openReleaseBtn.setVisibility(View.VISIBLE);
+
+        if (res.latestAny == null) {
+            releaseChip.update(ctx, R.drawable.ic_warning, "None Found",
+                    M3Tokens.WARNING_CONTAINER, M3Tokens.ON_WARNING_CONTAINER);
+            releaseSummary.setText("No published releases found on GitHub yet.");
+            downloadReleaseBtn.setVisibility(View.GONE);
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        if (res.latestFirmware != null && res.firmwareAsset != null) {
+            sb.append("MCU firmware: ").append(res.latestFirmware.tagName);
+            if (!res.latestFirmware.shortDate().isEmpty()) sb.append(" (").append(res.latestFirmware.shortDate()).append(")");
+            sb.append(" · ").append(res.firmwareAsset.name).append(" (").append(res.firmwareAsset.size).append(" B)");
+            downloadReleaseBtn.setVisibility(View.VISIBLE);
+            M3Components.setPillButtonEnabled(downloadReleaseBtn, true);
+        } else {
+            sb.append("Latest release: ").append(res.latestAny.tagName);
+            if (!res.latestAny.shortDate().isEmpty()) sb.append(" (").append(res.latestAny.shortDate()).append(")");
+            sb.append(" · No Stm32ud.bin asset attached.");
+            downloadReleaseBtn.setVisibility(View.GONE);
+        }
+        if (res.latestCompanion != null) {
+            sb.append("\nCompanion: ").append(res.latestCompanion.tagName)
+                    .append(res.companionUpdateAvailable ? " (newer than v" + currentAppVersion + ")" : " (up to date)");
+        }
+        if (mcuVersion != null && !mcuVersion.isEmpty()) {
+            sb.append("\nInstalled MCU: ").append(mcuVersion);
+        }
+        releaseSummary.setText(sb.toString());
+
+        if (res.firmwareAsset != null || res.companionUpdateAvailable) {
+            releaseChip.update(ctx, R.drawable.ic_check_circle,
+                    res.firmwareAsset != null ? "Firmware Found" : "App Update",
+                    M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
+        } else {
+            releaseChip.update(ctx, R.drawable.ic_check_circle, "Up to Date",
+                    M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        }
+    }
+
+    public void setReleaseError(String error) {
+        setReleaseChecking(false);
+        releaseChip.update(ctx, R.drawable.ic_warning, "Check Failed",
+                M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER);
+        releaseSummary.setText("Could not check GitHub Releases: " + error);
     }
 
     public void updateFytReady(boolean ready) {
         this.fytReady = ready;
         refreshVehicleCheck();
+        updateWarningBox();
         updateFlashButtonState();
     }
 
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
+        root.removeCallbacks(expire);
         this.lastDiag = d;
+        receivedAt = android.os.SystemClock.elapsedRealtime();
+        if (d != null) root.postDelayed(expire, 5000);
         refreshVehicleCheck();
+        updateWarningBox();
         updateFlashButtonState();
     }
 
@@ -240,16 +412,34 @@ public final class UpdaterScreen {
             chkVehicle.setState(ctx, 3, "Offline", "FYT system service unavailable — Route B requires com.syu.ms");
             return;
         }
-        if (lastDiag != null) {
+        if (fresh()) {
             boolean accOk = lastDiag.acc();
-            boolean voltOk = lastDiag.supply >= 115;
+            boolean voltOk = lastDiag.supply >= OpenFytProtocol.FLASH_SUPPLY_MIN;
             boolean ok = accOk && voltOk;
             chkVehicle.setState(ctx, ok ? 1 : 3, ok ? "Ready" : (!accOk ? "ACC OFF" : "Low Power"),
                     String.format(Locale.US, "ACC %s · %s · FYT ready · Confirm vehicle parked",
                             accOk ? "ON" : "OFF", M3Components.formatSupplyVolts(lastDiag.supply)));
         } else {
-            chkVehicle.setState(ctx, 1, "Service OK", "FYT service ready · Confirm vehicle parked & ACC ON");
+            chkVehicle.setState(ctx, 2, "FYT Ready (No UART)",
+                    "com.syu.ms ready · Standalone Route B — confirm vehicle parked, ACC ON, and battery > 11 V");
         }
+    }
+
+    private void updateWarningBox() {
+        if (!needsAck()) {
+            warningBox.setVisibility(View.GONE);
+            return;
+        }
+        StringBuilder wb = new StringBuilder();
+        if (!fresh()) {
+            wb.append("Notice: Live UART telemetry is offline. Confirm the vehicle is parked, ACC is ON, and battery voltage is stable (> 11 V).");
+        }
+        for (String w : imageWarnings) {
+            if (wb.length() > 0) wb.append('\n');
+            wb.append("Notice: ").append(w);
+        }
+        warningText.setText(wb.toString());
+        warningBox.setVisibility(View.VISIBLE);
     }
 
     public void setPathAndValidate(String path) {
@@ -260,24 +450,37 @@ public final class UpdaterScreen {
     public void validateCurrentPath() {
         validatedFile = null;
         hasWarnings = false;
+        imageWarnings.clear();
         warningAck.setChecked(false);
-        warningBox.setVisibility(View.GONE);
         resultBanner.setVisibility(View.GONE);
 
         File f = new File(pathInput.getText().toString().trim());
         UpdateValidator.Result res = UpdateValidator.validateFile(f);
         if (!res.valid) {
             overallChip.update(ctx, R.drawable.ic_warning, "Failed", M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER);
-            chkChecksum.setState(ctx, 3, "Failed", res.error != null ? res.error : "Validation failed");
-            chkHeader.setState(ctx, 0, "Blocked", "Resolve validation error above");
-            chkPlatform.setState(ctx, 0, "Blocked", "—");
-            chkCrc.setState(ctx, 0, "Blocked", "—");
+            String why = res.error != null ? res.error : "Validation failed";
+            CheckRow failed = why.contains("Family") || why.contains("vectors") ? chkHeader
+                    : why.contains("_L7870_") ? chkPlatform
+                    : why.contains("OpenFYT") ? chkCrc : chkChecksum;
+            for (CheckRow row : new CheckRow[]{chkChecksum, chkHeader, chkPlatform, chkCrc}) {
+                if (row == failed) row.setState(ctx, 3, "Failed", why);
+                else row.setState(ctx, 0, "Not run", "Stopped at the failed check");
+            }
             digestFooter.setText("SHA-256: —");
+            updateWarningBox();
             updateFlashButtonState();
             actions.onNotify("Verification failed: " + res.error);
             return;
         }
 
+        if (!ReleaseKey.RSA.isEmpty() && !UpdateValidator.signed(f, ReleaseKey.RSA)) {
+            overallChip.update(ctx, R.drawable.ic_warning, "Signature failed", M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER);
+            digestFooter.setText("Missing or invalid .sig beside the update file");
+            updateWarningBox();
+            updateFlashButtonState();
+            return;
+        }
+        validatedHash = res.sha256;
         validatedFile = f;
         overallChip.update(ctx, R.drawable.ic_check_circle, "File OK", M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
         chkChecksum.setState(ctx, 1, "Pass", String.format(Locale.US, "%d B (%d blocks · 0xFF checksum)", res.totalSize, res.blocks));
@@ -285,43 +488,38 @@ public final class UpdaterScreen {
         chkPlatform.setState(ctx, 1, "Pass", res.version);
         chkCrc.setState(ctx, 1, res.isOpenFyt ? "CRC-32 OK" : "Stock FYT",
                 res.isOpenFyt ? "OpenFYT OFCK CRC-32 verified" : "Stock FYT image (no OFCK block)");
-        digestFooter.setText("SHA-256: " + res.sha256);
+        digestFooter.setText((ReleaseKey.RSA.isEmpty() ? "Publisher unverified · " : "Signature verified · ") + "SHA-256: " + res.sha256);
 
-        if (!res.warnings.isEmpty()) {
-            hasWarnings = true;
-            StringBuilder wb = new StringBuilder();
-            for (int i = 0; i < res.warnings.size(); i++) {
-                if (i > 0) wb.append('\n');
-                wb.append("Variant notice: ").append(res.warnings.get(i));
-            }
-            warningText.setText(wb.toString());
-            warningBox.setVisibility(View.VISIBLE);
-        }
-
+        res.warnings.addAll(UpdateValidator.compareVersions(mcuVersion, res.version));
+        imageWarnings.addAll(res.warnings);
+        hasWarnings = !imageWarnings.isEmpty();
+        updateWarningBox();
         updateFlashButtonState();
-        actions.onNotify(hasWarnings ? "File checks passed — acknowledge variant notice to unlock update"
+        actions.onNotify(needsAck() ? "File checks passed — acknowledge safety notices to unlock update"
                 : "File checks passed — ready for Route B update");
     }
 
     private void updateFlashButtonState() {
-        boolean vehicleOk = fytReady && (lastDiag == null || (lastDiag.acc() && lastDiag.supply >= 115));
-        boolean ready = vehicleOk && validatedFile != null && (!hasWarnings || warningAck.isChecked());
+        boolean ready = !dispatched && vehicleReady() && validatedFile != null && (!needsAck() || warningAck.isChecked());
         M3Components.setPillButtonEnabled(flashBtn, ready);
-        if (!fytReady) {
+        if (dispatched) {
+            M3Components.setPillButtonLabel(flashBtn, "Update sent · Reboot before another");
+        } else if (!fytReady) {
             M3Components.setPillButtonLabel(flashBtn, "FYT Service Offline (Locked)");
-        } else if (lastDiag != null && (!lastDiag.acc() || lastDiag.supply < 115)) {
+        } else if (fresh() && (!lastDiag.acc() || lastDiag.supply < OpenFytProtocol.FLASH_SUPPLY_MIN)) {
             M3Components.setPillButtonLabel(flashBtn, !lastDiag.acc() ? "ACC OFF (Locked)" : "Low Supply Voltage (Locked)");
         } else if (validatedFile == null) {
             M3Components.setPillButtonLabel(flashBtn, "Start MCU Update (Locked)");
-        } else if (hasWarnings && !warningAck.isChecked()) {
-            M3Components.setPillButtonLabel(flashBtn, "Acknowledge Variant Notice to Unlock");
+        } else if (needsAck() && !warningAck.isChecked()) {
+            M3Components.setPillButtonLabel(flashBtn, "Acknowledge Safety Notices to Unlock");
         } else {
             M3Components.setPillButtonLabel(flashBtn, "Start MCU Update (Requires Confirmation)");
         }
     }
 
     private void confirmFlash() {
-        if (validatedFile == null) return;
+        final File selected = validatedFile;
+        if (!stillReady(selected)) { actions.onNotify("Recheck telemetry and image"); return; }
         EditText confirm = new EditText(ctx);
         confirm.setHint("Type FLASH MCU");
         confirm.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
@@ -342,12 +540,8 @@ public final class UpdaterScreen {
                         actions.onNotify("Update cancelled");
                         return;
                     }
-                    String status = actions.onExecuteRouteBFlash(validatedFile);
-                    boolean ok = status.startsWith("OK:");
-                    resultBanner.setVisibility(View.VISIBLE);
-                    resultBanner.setTextColor(ok ? M3Tokens.PRIMARY : M3Tokens.ERROR);
-                    resultBanner.setText(status);
-                    actions.onNotify(ok ? "Route B update started via FYT service" : "Update refused or failed");
+                    if (!stillReady(selected)) { actions.onNotify("Update cancelled. Recheck telemetry and image."); return; }
+                    showResult(actions.onExecuteRouteBFlash(selected));
                 })
                 .show();
     }

@@ -37,6 +37,26 @@ def starts():
     return '%d bytes of stack never used' % free
 
 
+def reset_accounting():
+    m = machine()
+    # Deliberately keep SRAM across power indications.
+    for _ in range(10):
+        m.run(150)
+        m.reset('power')
+    m.run(250)
+    for cause, expected in [('power', 0), ('watchdog', 1)]:
+        if cause == 'watchdog':
+            m.reset(cause)
+            m.run(250)
+        m.take()
+        m.send(0xF0)
+        m.run(100)
+        report = next(p for p in m.take() if p[0] == 0xF0)
+        assert int.from_bytes(report[7:9], 'big') == expected, report.hex()
+        assert int.from_bytes(report[5:7], 'big') == 11 + expected, report.hex()
+        assert bytes(m.flash[0x1E00:0x1E04]) == bytes([255])*4
+
+
 def settings_survive():
     m = ready(machine())
     before = bytes(m.flash)
@@ -55,7 +75,7 @@ def power_cuts():
     m = ready(machine())
     for value in (10, 20, 30, 40):
         m.send(0x0B, 3, value)
-        m.run(2300)
+        m.run(10500)              # Further saves are 10 s apart while driving.
     flash, seen, cut = bytes(m.flash), set(), 0
     while True:
         k = machine(flash)
@@ -137,6 +157,55 @@ def debug_port():
     assert m.regs[DMA + 0x58] & 1
 
 
+def size_budget():
+    assert len(APP_BYTES) <= 40 * 1024, 'app image %d B exceeds 40 KiB soft budget' % len(APP_BYTES)
+    assert len(APP_BYTES) <= 48 * 1024, 'app image %d B exceeds 48 KiB flash limit' % len(APP_BYTES)
+    return '%d B / 48 KiB (%.1f%%)' % (len(APP_BYTES), 100.0 * len(APP_BYTES) / (48 * 1024))
+
+
+def pvd_blocks_flash():
+    m = ready(machine())
+    before = bytes(m.flash)
+    m.pvd_low = True
+    m.send(0x0B, 3, 77)
+    m.run(3000)
+    assert bytes(m.flash) == before, 'flash modified while PVD indicated low VDD'
+    m.take()
+    m.send(0xF4, 5)
+    m.run(100)
+    st = next(p for p in m.take() if p[:2] == b'\xf4\x05')
+    assert len(st) >= 23 and st[20] >= 1, st.hex()
+    m.pvd_low = False
+    m.run(3500)
+    m.take()
+    m.send(0xF4, 5)
+    m.run(100)
+    st = next(p for p in m.take() if p[:2] == b'\xf4\x05')
+    assert st[20] == 0 and int.from_bytes(st[21:23], 'big') >= 1, st.hex()
+    m.power_on()
+    ready(m)
+    assert brightness(m) == 77
+    return 'PVD gated then retried'
+
+
+def erase_latency_rx():
+    m = ready(machine())
+    for value in (10, 20, 30, 40):
+        m.send(0x0B, 3, value)
+        m.run(10500)
+    m.erase_ms = 30.0
+    m.take()
+    m.send(0x0B, 3, 55)
+    m.run(1990)
+    for _ in range(5):
+        m.send(0xF0)
+    m.run(400)
+    replies = [p for p in m.take() if p[:2] == b'\xf0\x01']
+    assert len(replies) == 5, 'lost host frames across 30 ms erase stall: got %d' % len(replies)
+    assert sum(m.erases) >= 1, 'expected page erase during test'
+    return '5/5 replies across 30 ms erase'
+
+
 def sleeps():
     """Asleep on the slow clock, with nothing lost after the ignition returns."""
     m = ready(machine())
@@ -153,6 +222,7 @@ def sleeps():
     assert not m.pin('B', 14), 'supply still on'
     assert not m.regs[RCC] >> 24 & 1 and m.regs[RCC + 4] & 3 == 0 and m.regs[SYSTICK + 4] == 7999, (hex(m.regs[RCC]), hex(m.regs[RCC + 4]), m.regs[SYSTICK + 4])
     assert not m.regs[USART1 + 0xC] and not m.regs[ADC + 8], 'peripherals still on'
+    assert not (m.regs.get(0x40000400, 0) & 1) and not (m.regs.get(0x40013400, 0) & 1), 'PWM timers still on in sleep'
     slept = m.now
     m.set_input('B', 12, 0)
     m.run(6000)
@@ -165,7 +235,7 @@ def sleeps():
     return 'supply off after %d s' % round((slept - end + 170000) / 1000)
 
 
-tests = [sleeps, starts, settings_survive, power_cuts, waveforms, busy_link, handover, debug_port]
+tests = [size_budget, sleeps, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests], limit=4):
     failures += not text.startswith('ok')

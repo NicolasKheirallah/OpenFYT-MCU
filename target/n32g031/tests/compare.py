@@ -7,10 +7,14 @@ Both applications start through the original's own bootloader. A difference is a
 failure unless it is listed in ACCEPTED together with the reason.
 """
 import argparse
+import ast
+import json
 import re
 from pathlib import Path
 
-from rig import Machine, forked, heard, installed, pins, read_hex, ready
+# Keep synthetic trace tests runnable without an emulator.
+AUDIO_PINS = {'A13', 'B6', 'B13', 'F0', 'F1', 'A12'}
+AUDIO_FRAME = re.compile(r'^(?:0100(?:00(?:02|03|04|05|10|11)|(?:04|10|30|56|fd)..)|01011000|01a1025a|0b06..)$')
 
 # Repeated by either firmware without any stimulus. Compared separately by 'idle'.
 PERIODIC = re.compile(r'^(010000(01|20|21|22|31|32)|01001700|01008800|010005f2|0100d1..|0100d2..|'
@@ -49,6 +53,11 @@ COMMANDS = {
     'protocol': (0x61, 1, 2), 'baud': (0x67, 0, 0x4B, 0), 'fan-off': (0x7C, 0), 'fan-on': (0x7C, 1),
     'threshold': (0x7E, 2, 1, 0x40), 'tuple': (0xB6, 0, 1, 2, 3), 'tuple-mode': (0xB6, 2, 9, 9, 9),
     'panel-on': (0xC1, 1), 'panel-off': (0xC1, 2), 'panel-list': (0xC1, 4), 'e7': (0xE7, 1, 0),
+    'infrared-76': (1, 0, 0x76), 'infrared-77': (1, 0, 0x77), 'notice20': (1, 1, 0x20),
+    'echo-a1': (1, 2, 0xA1), 'echo-a3': (1, 2, 0xA3), 'query0a': (1, 0x0A, 0x40),
+    'steer-option': (1, 0x10, 0x51), 'steer-option-off': (1, 0x10, 0x50), 'touch': (0xE6, 0, 200, 0, 100),
+    'touch-corner': (0xE6, 0, 100, 0, 100), 'touch-off-screen': (0xE6, 3, 0x21, 0, 200),
+    'panel-write-short': (0xC6, 1, 2, 3, 4),
     'noop40': (0x40, 1), 'noop42': (0x42, 1), 'unknown': (0x99, 1),
 }
 SCENARIOS = {'cmd ' + name: [send(*payload), wait(700)] for name, payload in COMMANDS.items()}
@@ -206,15 +215,23 @@ SLOW = {
     'deep off and wake': SUSPEND + [wait(130000), level('B', 12, 0), wait(3500)],
     'silent host retry limit': [level('B', 12, 1), wait(3000), level('B', 12, 0), wait(3000), send(1, 0xAA, 0x70), wait(150000)],
 }
-AMP = (r'B13=1 at \d+/\d+ ms', 'on up to 0.5 s later: the original waits 6 to 7 s after the host asks for the state, this 6.5 s')
+AMP_CASES = {'amp after start', 'amp and ignition off', 'amp and low supply', 'amp and soft off',
+             'amp and host power cycle'}
 # Scenario: (pattern that a whole problem line must match, reason).
+# Host commands added after the first set.
+LINES.update({
+    'idle notice': [send(1, 1, 0x11), wait(3500), send(1, 0, 0x12), wait(2000), send(1, 0, 0x10), wait(2500)],
+    'idle notice over a call': [send(1, 0, 0x1C), wait(500), send(1, 0, 0x10), wait(3000), send(1, 0, 0x1C), wait(2000)],
+    'idle notice while suspended': [send(1, 0, 0x10), wait(2500), send(1, 0xAA, 0x61), wait(500), send(1, 0xAA, 0x62), wait(3000)],
+    'steering option ends with a learned key': [send(1, 0x10, 0x51), wait(500), send(1, 0x10, 1), wait(200), analog(6, 0x40), wait(300),
+                                               send(0x35, 4), wait(600), analog(6, 0xFF), wait(200), send(1, 0x10, 0), wait(400)],
+})
+
 ACCEPTED = {
     'antenna and short ignition loss': (r'final pins B6 0/1|C13=1 at .*',
         'the original skips the early return of the sound only just after a start'),
     'mute and low supply': (r'C13=1 at 3111/3000 ms', 'the panel returns 0.1 s earlier'),
     'heartbeat and ignition off': (r'A13=1 at 1511/\d+ ms', 'the ignition loss is recognized within 11 ms of the 10 s mark, so either order can win'),
-    'amp after start': AMP, 'amp and ignition off': AMP, 'amp and low supply': AMP, 'amp and soft off': AMP,
-    'amp and host power cycle': AMP,
     'cmd init': (r'frames only in original: \[\]; only here: .*',
                  'a restarted host gets the full state again instead of silence'),
     'host never answers': (r'final pins .*|frames only in original: .*|.* at \d+/\d+ ms',
@@ -235,6 +252,9 @@ ACCEPTED['host agrees but never finishes'] = (r'final pins A14 None/0',
     'the line to the vehicle adapter rests low while everything is off, so that it does not feed the adapter')
 ACCEPTED['audio mute kept over a restart'] = ACCEPTED['cmd init']
 ACCEPTED['host panel, state request again'] = ACCEPTED['cmd init']
+ACCEPTED.update({name: (r'audio frame sequence differs', 'the original sends the idle and call replies twice')
+                 for name in ('idle notice', 'idle notice over a call', 'idle notice while suspended')})
+ACCEPTED['cmd touch'] = (r'A11 burst at 102/1 ms', 'the code is sent at once; the original waits about 0.1 s')
 
 
 def settled(machine):
@@ -242,6 +262,7 @@ def settled(machine):
 
     The original leaves the mute line high at 10 s until the next sound event, and the scenarios
     for the four lines need it to start from the same level on both sides."""
+    from rig import ready
     ready(machine)
     machine.run(1700)
     machine.send(1, 0, 0xA0)
@@ -252,7 +273,9 @@ def settled(machine):
 
 
 def observe(machine, steps):
+    from rig import heard, pins
     start = machine.now
+    request = machine.state_request
     machine.log.clear()
     for step in steps:
         step(machine)
@@ -266,7 +289,9 @@ def observe(machine, steps):
         else:
             moves.append((at, '%s=%s' % (name, value)))
     pwm = tuple(machine.regs.get(a) for a in (0x40000434, 0x40000438, 0x40013434, 0x40013438))
-    return seen, moves, pwm, bytes(machine.sent2).hex()
+    # Preserve the unfiltered edges, including each buzzer transition before burst grouping.
+    raw = [(at, name, value) for at, name, value in pins(machine, start) if name in AUDIO_PINS]
+    return seen, moves, pwm, bytes(machine.sent2).hex(), raw, None if request is None else round(request - start)
 
 
 def steady(moves):
@@ -289,8 +314,58 @@ def settle(moves):
     return dict(item.split('=') for _, item in moves if '=' in item)
 
 
+def audio_trace(result):
+    frames = [(t, data) for t, data in result[0] if AUDIO_FRAME.fullmatch(data)]
+    return dict(request_ms=result[5], edges=result[4], frames=frames)
+
+
+def audio_differences(name, stock, ours):
+    """Check order, counts, timing and widths before any debounce or compatibility exceptions."""
+    issues = []
+    left, right = audio_trace(stock), audio_trace(ours)
+    if [v for _, v in left['frames']] != [v for _, v in right['frames']]:
+        issues.append('audio frame sequence differs')
+    a, b = left['edges'], right['edges']
+    if [e[1:] for e in a] != [e[1:] for e in b]:
+        return issues + ['audio edge sequence differs (%d/%d edges)' % (len(a), len(b))]
+    previous = {}
+    check_start = name in AMP_CASES
+    for (x, pin, value), (y, _, _) in zip(a, b):
+        startup = check_start and pin == 'B13' and value == 1
+        if startup:
+            check_start = False
+            if left['request_ms'] is None or right['request_ms'] is None:
+                issues.append('missing amplifier state request')
+            else:
+                sx, sy = x - left['request_ms'], y - right['request_ms']
+                if not (6000 <= sx <= 7000 and abs(sy - 6500) <= 60 and abs(sx - sy) <= 500):
+                    issues.append('amp rise after request %d/%d ms' % (sx, sy))
+        elif abs(x - y) > 60:
+            issues.append('audio %s=%s edge %d/%d ms' % (pin, value, x, y))
+        if pin in previous:
+            prev_x, prev_y, prev_startup = previous[pin]
+            # The first PB13 pulse can be shorter by exactly the permitted change in rise time.
+            dx, dy = x - prev_x, y - prev_y
+            tolerance = 5 if pin == 'A12' else 15
+            if not (startup or prev_startup) and abs(dx - dy) > tolerance:
+                issues.append('audio %s width %d/%d ms' % (pin, dx, dy))
+        previous[pin] = x, y, startup
+    if check_start:
+        issues.append('missing amplifier rise')
+    return issues
+
+
+def unique_results(items):
+    results = {}
+    for key, result in items:
+        if key in results:
+            raise ValueError('duplicate comparison: %r' % (key,))
+        results[key] = result
+    return results
+
+
 def describe(name, stock, ours):
-    problems = []
+    problems = audio_differences(name, stock, ours)
     version = re.compile('^e0')
     a = [t for _, t in stock[0] if not version.match(t)]
     b = [t for _, t in ours[0] if not version.match(t)]
@@ -303,6 +378,8 @@ def describe(name, stock, ours):
     if keys:
         problems.append('final pins ' + ', '.join('%s %s/%s' % (k, first.get(k), second.get(k)) for k in keys))
     for item in sorted({i for _, i in before} & {i for _, i in after}):
+        if item == 'B13=1' and name in AMP_CASES:
+            continue  # Checked relative to the request above.
         x = [t for t, i in before if i == item]
         y = [t for t, i in after if i == item]
         if abs(x[0] - y[0]) > max(60, x[0] * 0.03):
@@ -319,36 +396,57 @@ def describe(name, stock, ours):
 
 
 def main():
+    from rig import Machine, forked, installed, read_hex, ready
+
+    class ObservedMachine(Machine):
+        state_request = None
+
+        def send(self, *payload):
+            if payload == (1, 0, 0):
+                self.state_request = self.now
+            super().send(*payload)
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('app', type=Path)
     parser.add_argument('original', type=Path)
     parser.add_argument('--only', default='')
     parser.add_argument('--slow', action='store_true', help='run only the long scenarios')
+    parser.add_argument('--audio-trace', type=Path, help='save raw audio edges and selected replies in JSONL')
     parser.add_argument('--detail', action='store_true')
     args = parser.parse_args()
     original = read_hex(args.original)
-    make = {'original': lambda: Machine(original),
-            'replacement': lambda: Machine(installed(original, args.app.read_bytes()), uart_rate=11.5, tim6_per_slice=8)}
+    make = {'original': lambda: ObservedMachine(original),
+            'replacement': lambda: ObservedMachine(installed(original, args.app.read_bytes()), uart_rate=11.5, tim6_per_slice=8)}
     jobs = []
-    for table, prepare in ((SLOW, ready),) if args.slow else ((COLD, lambda m: m), (SCENARIOS, ready), (LINES, settled)):
+    phases = [('slow', SLOW, ready)] if args.slow else [
+        ('cold', COLD, lambda m: m), ('ready', SCENARIOS, ready), ('settled', LINES, settled)]
+    for phase, table, prepare in phases:
         chosen = {n: s for n, s in table.items() if args.only in n}
         machines = {side: prepare(build()) for side, build in make.items()} if chosen else {}
         for name, steps in chosen.items():
             for side, machine in machines.items():
-                jobs.append(((name, side), lambda m=machine, s=steps: repr(observe(m, s))))
-    results, failures = dict(forked(jobs)), 0
-    for name in dict.fromkeys(key[0] for key in results):
-        pair = [results[name, side] for side in make]
+                jobs.append(((phase, name, side), lambda m=machine, s=steps: repr(observe(m, s))))
+    results, failures = unique_results(forked(jobs)), 0
+    if not results:
+        parser.error('no matching scenarios')
+    if args.audio_trace:
+        with args.audio_trace.open('x') as out:
+            for (phase, name, side), result in results.items():
+                if result.startswith('ok '):
+                    print(json.dumps(dict(phase=phase, scenario=name, side=side,
+                                          **audio_trace(ast.literal_eval(result[3:])))), file=out)
+    for phase, name in dict.fromkeys(key[:2] for key in results):
+        pair = [results[phase, name, side] for side in make]
         if any(not p.startswith('ok ') for p in pair):
             problems = [p[:300] for p in pair if not p.startswith('ok ')]
         else:
-            pair = [eval(p[3:], {}) for p in pair]     # Text written by this script itself.
+            pair = [ast.literal_eval(p[3:]) for p in pair]     # Text written by this script itself.
             problems = describe(name, *pair)
         pattern, reason = ACCEPTED.get(name, ('(?!)', ''))
         accepted = reason if problems and all(re.fullmatch(pattern, p) for p in problems) else None
         verdict = 'same' if not problems else 'accepted' if accepted else 'DIFFERENT'
         failures += verdict == 'DIFFERENT'
-        print('%-9s %s%s' % (verdict, name, ': ' + accepted if verdict == 'accepted' else ''))
+        print('%-9s %s%s' % (verdict, phase + '/' + name, ': ' + accepted if verdict == 'accepted' else ''))
         if problems and (args.detail or not accepted):
             for problem in problems:
                 print('          ' + problem[:700])

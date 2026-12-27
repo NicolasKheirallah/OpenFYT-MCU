@@ -1,0 +1,29 @@
+# End-to-end CAN-box framing, checksum filtering, auto-ACK, baud change, and vehicle bridge.
+0 host on
+0 acc on
+3000 expect power run
+3000 expect baud 38400
+# Switch baud to 57600 and verify echo + output speed.
+3100 send 67 00 e1 00
+3110 expect sent 67 00 e1 00
+3110 expect baud 57600
+# Enable POLICY_BUS_CHECK (flags=8) and immediate Auto-ACK (auto_ack_ms=1).
+3200 send f1 01 10 08
+3210 expect sent f1 01 10 08
+3220 send f5 04 01 00 01 00 00 00 00 00
+3230 expect sent f5 04 00
+# Valid Raise 0x2E key press -> forwarded as E9 and auto-ACKed with 0xFF.
+3300 can 2e 20 02 01 01 db
+3310 expect sent e9 2e 20 02 01 01 db
+3310 expect can_tx ff
+# Truncated Hiworld 5A A5 under POLICY_BUS_CHECK -> dropped and counted.
+3400 send f5 04 00 00 00 00 00 00 00 00
+3410 can 5a a5 05 12 01 02
+3430 expect silent e9 5a a5 05 12 01 02
+3430 expect can_damaged 1
+# Host vehicle bridge F1 06 sets CAN reverse -> camera pin (a8) goes low.
+3500 send f1 06 02 00 00
+3510 expect sent f1 06 02 00 00
+3510 expect a8 off
+3600 send f1 06 00 00 00
+3610 expect a8 on

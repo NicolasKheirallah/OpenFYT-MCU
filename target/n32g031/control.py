@@ -10,6 +10,7 @@ PORT is a 3.3 V serial adapter in place of the head unit's processor, for exampl
 Nothing here has been used on a physical board. Bench use only. See README.md.
 """
 import argparse
+import json
 import os
 import select
 import sys
@@ -27,10 +28,108 @@ KEEP_ALIVE = b'\x01\xaa\x60'
 EVENTS = {
     b'\x01\0\0\x31': 'ignition on', b'\x01\0\0\x32': 'ignition off',
     b'\x01\0\x23\x03': 'reverse on', b'\x01\0\x23\x02': 'reverse off',
-    b'\x01\0\0\x02': 'muted', b'\x01\0\0\x03': 'sound on',
+    b'\x01\0\0\x02': 'user muted', b'\x01\0\0\x03': 'user mute cleared',
     b'\x01\0\x12\0': 'panel line off', b'\x01\0\x89\x53': 'asks the host to suspend',
 }
 STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original')   # StoreStatus in app/store.h
+
+
+MUTE_BITS = ('user_or_host', 'temporary', 'crank', 'reverse', 'amp_warming', 'amp_stopping',
+             'power_or_host_down', 'unmute_lag')
+AUDIO_FLAGS = ('user_muted', 'waiting_host', 'pa13_released', 'host_silent', 'beep_enabled',
+               'amp_saved', 'explicit_off', 'amp_released')
+AMP_PHASES = ('off', 'pending', 'warming', 'on', 'stopping', 'inhibited')
+PA13_CAUSES = ('clear', 'debug', 'power_or_dip', 'host', 'startup', 'temporary', 'source',
+               'pulse', 'reverse', 'dip_recovery')
+CAN_PROFILES = ('auto', '2E(Raise/XP)', '5AA5(Hiworld)', 'AA55[len,type]', 'AA55[type,len]',
+                '55AA[len,type]', '55AA[type,len]', 'FD/FC/FE', 'raw', 'SLCAN',
+                'A55A(RevHiworld)', 'STX..ETX', 'BinCAN-FD')
+CAN_UART_MODES = ('8N1', '8E1', '8O1', '8N2')
+BUS_ERR_CLASSES = ('ovf', 'ore', 'fe', 'ne')
+
+
+def decode_can_frame(data):
+    """Best-effort human-readable decode of any supported FYT CAN-box or SLCAN payload."""
+    if not data:
+        return ''
+    if len(data) == 1 and data[0] in (0xFF, 0xF0, 0xF1, 0xF2, 0xF3, 0xFC):
+        return {0xFF: 'ACK(FF)', 0xF0: 'NACK_CRC(F0)', 0xF1: 'NACK(F1)',
+                0xF2: 'NACK(F2)', 0xF3: 'NACK_BUSY(F3)', 0xFC: 'NACK(FC)'}[data[0]]
+    if len(data) >= 4 and data[0] == 0x2E and data[2] + 4 == len(data):
+        ok = data[-1] == (~sum(data[1:-1]) & 0xFF)
+        return '2E type=0x%02X len=%d data=%s crc=%s' % (
+            data[1], data[2], data[3:-1].hex(' '), 'ok' if ok else 'BAD')
+    if len(data) >= 5 and data[:2] in (b'\x5a\xa5', b'\xa5\x5a', b'\xaa\x55', b'\x55\xaa'):
+        tag = data[:2].hex().upper()
+        s = sum(data[2:-1]) & 0xFF
+        xr = 0
+        for b in data[2:-1]:
+            xr ^= b
+        if data[2] + 5 == len(data):
+            ok = data[-1] in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF)
+            return '%s type=0x%02X len=%d data=%s crc=%s' % (
+                tag, data[3], data[2], data[4:-1].hex(' '), 'ok' if ok else 'BAD')
+        if data[3] + 5 == len(data):
+            ok = data[-1] in ((~s) & 0xFF, s, xr, (s - 1) & 0xFF)
+            return '%s[TL] type=0x%02X len=%d data=%s crc=%s' % (
+                tag, data[2], data[3], data[4:-1].hex(' '), 'ok' if ok else 'BAD')
+    if len(data) >= 4 and data[0] >= 0xFC and data[1] + 1 == len(data):
+        s = sum(data[1:-1]) & 0xFF
+        xr = 0
+        for b in data[1:-1]:
+            xr ^= b
+        ok = data[-1] in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF)
+        return '%02X type=0x%02X len=%d data=%s crc=%s' % (
+            data[0], data[2], len(data) - 4, data[3:-1].hex(' '), 'ok' if ok else 'BAD')
+    if len(data) >= 3 and data[0] == 0x02 and data[-1] == 0x03:
+        return 'STX type=0x%02X data=%s' % (data[1], data[2:-1].hex(' '))
+    if len(data) >= 6 and data[-1] == 0x0D and data[0] in (ord('t'), ord('T'), ord('r'), ord('R')):
+        try:
+            line = data[:-1].decode('ascii')
+            return 'SLCAN ' + line
+        except UnicodeDecodeError:
+            pass
+    return ''
+
+
+def pack_can_frame(fmt, raw):
+    """Wrap raw bytes (type + payload) into a checksummed CAN-box frame."""
+    if fmt == 'raw':
+        return raw
+    if fmt == '2e':
+        if len(raw) < 1:
+            raise ValueError('2e requires at least a type byte')
+        body = bytes([raw[0], len(raw) - 1]) + raw[1:]
+        return bytes([0x2E]) + body + bytes([~sum(body) & 0xFF])
+    if fmt in ('5aa5', 'aa55'):
+        if len(raw) < 1:
+            raise ValueError('%s requires at least a type byte' % fmt)
+        hdr = b'\x5a\xa5' if fmt == '5aa5' else b'\xaa\x55'
+        body = bytes([len(raw) - 1, raw[0]]) + raw[1:]
+        return hdr + body + bytes([(sum(body) - 1) & 0xFF])
+    raise ValueError('unknown format: ' + fmt)
+
+
+def bits(mask, names):
+    return '|'.join(name for i, name in enumerate(names) if mask & (1 << i)) or 'none'
+
+
+def label(value, names):
+    return names[value] if value < len(names) else 'unknown(%d)' % value
+
+
+def audio_diag(payload):
+    flags = payload[58] if len(payload) >= 68 else 0
+    pa13 = 'released' if flags & 4 else 'MUTE' if payload[13] & 8 else 'low'
+    text = ' audio(gain=%d mute_mask=0x%02X causes=%s pa13=%s' % (
+        payload[56], payload[57], bits(payload[57], MUTE_BITS), pa13)
+    if len(payload) >= 68:
+        text += (' flags=%s amp_state=%s source=0x%02X call=%d amp_remaining=%dms '
+                 'pa13_remaining=%dms pa13_cause=%s settings=%s') % (
+            bits(flags, AUDIO_FLAGS), label(payload[59], AMP_PHASES), payload[60], payload[61],
+            int.from_bytes(payload[62:64], 'big'), int.from_bytes(payload[64:66], 'big'),
+            label(payload[66], PA13_CAUSES), label(payload[67], ('clean', 'pending', 'save_failed')))
+    return text + ')'
 
 
 def describe(payload):
@@ -51,16 +150,26 @@ def describe(payload):
         text = 'key %d %s' % (payload[1], kind)
     elif payload[:2] == b'\xf1\x00' and len(payload) >= 26:
         p = payload[2:]
-        text = ('policy low=%d/%d crank=%.1fs grace=%ds fan=%d/%dC mute=%.1f/%.1fs floor=%d%% fade=%dms '
-                'tol=%d dbl=%.1fs rgb=%d,%d,%d(%d%%) flags=0x%02X amp=%.1f/%.1fs tmute=%.1fs beep=%dms') % (
-            p[0], p[1], p[2] / 10, p[3], p[4], p[5], p[6] / 10, p[7] / 10, p[8], p[9] * 10, p[10], p[11] / 10,
-            p[12], p[13], p[14], p[15], p[16], p[17] / 10, p[18] / 10, p[19] / 10, p[20] * 10)
+        bus_sum = ('sum-1', 'unchecked', 'sum')[p[21]] if p[21] < 3 else str(p[21])
+        text = ('policy low=%d/%d crank=%.1fs grace=%ds fan=%d/%dC mute_lead=%s unmute_lag=%s floor=%d%% fade=%dms '
+                'tol=%d dbl=%.1fs rgb=%d,%d,%d(%d%%) flags=0x%02X amp=%.1f/%.1fs tmute_pb6=%dms tmute_pa13=%dms beep=%dms '
+                'bus_sum=%s failsafe=%ds overtemp=%dC') % (
+            p[0] or 64, p[1] or 70, (p[2] or 5) / 10, p[3] or 30, p[4], p[5],
+            '%.1fs' % (p[6] / 10) if p[6] else 'stock',
+            '%.1fs' % (p[7] / 10) if p[7] else 'stock(0.9s,immediate_on_alive)',
+            p[8], p[9] * 10, p[10] or 25, p[11] / 10,
+            p[12], p[13], p[14], p[15], p[16], p[17] / 10, p[18] / 10, (p[19] or 29) * 100,
+            (p[19] or 29) * 100 + 2050, (p[20] or 6) * 10, bus_sum, p[22] or 60, p[23])
+    elif payload[:2] == b'\xf1\x06' and len(payload) == 5:
+        text = 'vehicle flags=0x%02X speed=%dkmh illum=%d%%' % (payload[2], payload[3], payload[4])
     elif payload[:2] == b'\xf1\x01' and len(payload) == 4:
         text = 'policy[%d] = %d' % (payload[2], payload[3])
     elif payload[:2] == b'\xf1\x02' and len(payload) == 4:
         text = 'soc temp %d C, fan %s' % (payload[2], 'ON' if payload[3] else 'OFF')
     elif payload[:2] == b'\xf1\x03' and len(payload) == 6:
         text = 'rgb (%d,%d,%d) night %d%%' % tuple(payload[2:6])
+    elif payload[:2] == b'\xf1\x05' and len(payload) == 3 and payload[2] < 2:
+        text = 'user muted' if payload[2] else 'user mute cleared'
     elif payload[:2] == b'\xf2\x01' and len(payload) >= 19:
         bus_err = int.from_bytes(payload[17:19], 'big')
         dig_out = payload[14]
@@ -68,7 +177,7 @@ def describe(payload):
                 'unmute=%s amp=%s ant=%s bl=%d%% temp=%dC bus_err=%d') % (
             payload[2], payload[3], payload[4], payload[5], payload[6],
             ','.join(str(x) for x in payload[7:13]), payload[13], dig_out,
-            'ON' if dig_out & 32 else 'MUTE', 'ON' if dig_out & 64 else 'OFF', 'ON' if dig_out & 128 else 'OFF',
+            'ON' if dig_out & 32 else 'MUTE', 'released' if len(payload) >= 68 and payload[58] & 128 else 'ON' if dig_out & 64 else 'OFF', 'ON' if dig_out & 128 else 'OFF',
             payload[15], payload[16], bus_err)
         if len(payload) >= 29:
             rx_b = int.from_bytes(payload[19:21], 'big')
@@ -83,21 +192,39 @@ def describe(payload):
                 number(37, 4), number(41, 4), number(45, 4), number(29, 2), number(31, 2), number(33, 2),
                 number(35, 2), number(49, 2), number(51, 2), number(53, 2), 'on' if payload[55] else 'off')
         if len(payload) >= 58:
-            text += ' audio(gain=%d mute_mask=0x%02X pa13=%s)' % (payload[56], payload[57], 'MUTE' if payload[13] & 8 else 'ON')
-    elif payload[:2] == b'\xf3\x01' and len(payload) >= 13:
+            text += audio_diag(payload)
+    elif payload[:2] == bytes([244, 5]) and len(payload) >= 21:
+        text = 'image=%s reset=%02x ipsr=%d sp=%s uart=%d/%d/%d fan=%s hot=%d save_errors=%d' % (
+            payload[2:6].hex(), payload[6], payload[7], payload[8:12].hex(),
+            *(int.from_bytes(payload[i:i+2], 'big') for i in (12, 14, 16)),
+            {0:'manual', 1:'auto', 2:'fail-safe'}.get(payload[18], '?'), payload[19], payload[20])
+        if len(payload) >= 23:
+            text += ' saves=%d' % int.from_bytes(payload[21:23], 'big')
+    elif payload[:2] in (bytes([243, 1]), bytes([243, 2])) and len(payload) >= 13:
         pc = int.from_bytes(payload[2:6], 'big')
         lr = int.from_bytes(payload[6:10], 'big')
         bus_err = int.from_bytes(payload[10:12], 'big')
         count = payload[12]
         names = {1: 'boot', 2: 'acc_on', 3: 'acc_off', 4: 'low_v', 5: 'sleep',
-                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err', 12: 'crank_mute', 13: 'amp', 14: 'mute'}
+                 6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err',
+                 12: 'crank_mute', 13: 'amp', 14: 'mute', 15: 'overtemp', 16: 'bus_lost', 17: 'bus_baud'}
         evts = []
         for i in range(count):
-            off = 13 + 4 * i
-            if off + 4 <= len(payload):
-                up_s = int.from_bytes(payload[off:off + 2], 'big')
+            width = 6 if payload[1] == 2 else 4
+            off = 13 + width * i
+            if off + width <= len(payload):
+                up_s = int.from_bytes(payload[off:off + width - 2], 'big')
+                off += width - 4
                 code = payload[off + 2]
-                evts.append('%ds:%s(%d)' % (up_s, names.get(code, 'e%d' % code), payload[off + 3]))
+                arg = payload[off + 3]
+                detail = str(arg)
+                if code == 11:
+                    detail = '%s:%d' % (label(arg >> 6, BUS_ERR_CLASSES), arg & 0x3F)
+                elif code == 13:
+                    detail = label(arg, ('host_off', 'on', 'power_off'))
+                elif code == 14:
+                    detail = bits(arg, MUTE_BITS) if arg else 'PB6_high'
+                evts.append('%ds:%s(%s)' % (up_s, names.get(code, 'e%d' % code), detail))
         text = 'blackbox fault_pc=0x%08X fault_lr=0x%08X bus_err=%d events=%d [%s]' % (
             pc, lr, bus_err, count, ', '.join(evts))
     elif payload[:2] == b'\xf4\x02' and len(payload) >= 6:
@@ -106,10 +233,30 @@ def describe(payload):
         text = 'features=0x%08X %s' % (mask, ver)
     elif payload == b'\xf4\x03\x00':
         text = 'CAN-box counters cleared'
+    elif payload[:2] == b'\xf5\x00' and len(payload) >= 56:
+        n = lambda at, sz: int.from_bytes(payload[at:at + sz], 'big')
+        text = ('can_status proto=%02X%02X opt=%d hw_baud=%d req_baud=%d hold=%d prof=%s det=%s uart=%s '
+                'auto_ack=%dms flags=0x%02X st=0x%02X frames(rx=%d tx=%d) auto_acks=%d drop_rx_b=%d '
+                'swd_drop=%d dedup=%d filt=%d hwm(dma=%d tx=%d) age(rx=%dms valid=%dms) last(%dB)=%s') % (
+            payload[2], payload[3], payload[4], n(5, 4), n(9, 4), payload[13],
+            label(payload[14], CAN_PROFILES), label(payload[15], CAN_PROFILES), label(payload[16], CAN_UART_MODES),
+            payload[17], payload[18], payload[19], n(20, 4), n(24, 4), n(28, 2), n(30, 2),
+            n(32, 2), n(34, 2), n(36, 2), n(38, 2), n(40, 2), n(42, 2), n(44, 2),
+            payload[46], payload[47:55].hex(' '))
+    elif payload[:2] == b'\xf5\x01' and len(payload) >= 6:
+        d = 'TX' if payload[2] else 'RX'
+        ts = int.from_bytes(payload[3:5], 'big')
+        dec = decode_can_frame(payload[6:])
+        text = 'can_tap %s t=%dms flags=0x%02X %s' % (d, ts, payload[5], dec or payload[6:].hex(' '))
+    elif payload[:2] == b'\xf5\x08' and len(payload) >= 8:
+        st = ('idle', 'probing', 'locked', 'failed')[payload[2]] if payload[2] < 4 else str(payload[2])
+        b = int.from_bytes(payload[3:7], 'big')
+        text = 'can_autobaud state=%s baud=%d det=%s' % (st, b, label(payload[7], CAN_PROFILES))
     elif payload[:1] == b'\xea' and len(payload) == 3:
         text = 'bootloader status %04X' % int.from_bytes(payload[1:], 'big')
     elif payload[:1] == b'\xe9':
-        text = 'vehicle adapter: ' + payload[1:].hex(' ')
+        dec = decode_can_frame(payload[1:])
+        text = 'vehicle adapter: ' + (dec if dec else payload[1:].hex(' '))
     return payload.hex(' ') + ('   ' + text if text else '')
 
 
@@ -175,9 +322,10 @@ class Simulated:
         self.machine.host(data)
         for _ in range(max(1, ms // 5)):
             self.machine.run(5)
-            payloads = self.machine.take()
-            if payloads:
-                return b''.join(map(frame, payloads))
+            if self.machine.sent:
+                out = bytes(self.machine.sent)
+                self.machine.sent.clear()
+                return out
         return b''
 
     def now(self):
@@ -233,17 +381,120 @@ def install(link, update_file, progress=lambda text: None):
 CONFIRM = 'BENCH UNIT'
 
 
+def policy_snapshot(client):
+    reply = client.ask(bytes([241, 0]), bytes([241, 0]))
+    if not reply or len(reply) != 26:
+        raise ValueError('Cannot read 24-byte policy')
+    return list(reply[2:])
+
+
+def save_policy(path, values):
+    with path.open('x') as out:
+        json.dump({'schema': 'openfyt.policy/1', 'bytes': values}, out, indent=2)
+        out.write('\n')
+
+
+def policy_action(client, args):
+    current = policy_snapshot(client)
+    if args.action == 'policy-export':
+        save_policy(args.file, current)
+        return {'file': str(args.file), 'bytes': current}
+    reset = args.action == 'policy-reset'
+    if reset:
+        desired = [0]*12 + [255]*3 + [0]*9
+    else:
+        obj = json.loads(args.file.read_text())
+        if not isinstance(obj, dict) or obj.get('schema') != 'openfyt.policy/1':
+            raise ValueError('Unsupported policy format')
+        desired = obj.get('bytes')
+        if not isinstance(desired, list) or len(desired) != 24 or any(
+                type(x) is not int or not 0 <= x <= 255 for x in desired):
+            raise ValueError('Expected 24 unsigned bytes')
+    changes = [{'offset': i, 'from': a, 'to': b} for i, (a, b) in enumerate(zip(current, desired)) if a != b]
+    result = {'changes': changes, 'applied': False}
+    if args.apply and changes:
+        save_policy(args.backup, current)
+        op, sub = (244, 1) if reset else (241, 4)
+        request = bytes([op, sub]) + (b'' if reset else bytes(desired))
+        if client.ask(request, bytes([op, sub])) != bytes([op, sub, 0]):
+            raise ValueError('No success acknowledgement. Check policy before retrying.')
+        if policy_snapshot(client) != desired:
+            raise ValueError('Policy read-back mismatch')
+        result['applied'] = True
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--json', action='store_true')
     parser.add_argument('port')
     actions = parser.add_subparsers(dest='action', required=True)
     watch = actions.add_parser('watch', help='print everything the controller sends')
     watch.add_argument('--seconds', type=float)
+    watch.add_argument('--jsonl', type=Path, help='write structured JSONL capture to file')
     actions.add_parser('report', help='health of the replacement firmware')
     actions.add_parser('diag', help='live ADC, GPIO and UART2 diagnostics (F2)')
     actions.add_parser('blackbox', help='fault PC/LR and event black-box log (F3)')
     actions.add_parser('features', help='query OpenFYT feature bitmask and version (F4 02)')
     actions.add_parser('can-clear', help='zero the CAN-box counters shown by diag (F4 03)')
+    actions.add_parser('can-status', help='extended CAN-box telemetry and config summary (F5 00)')
+    actions.add_parser('can-reset', help='reset extended CAN configuration to stock defaults (F5 07)')
+    actions.add_parser('can-loopback', help='run USART2 hardware loopback self-test (F5 09)')
+    cf = actions.add_parser('can-filter', help='configure CAN traffic-shaping filter slot (F5 05)')
+    cf.add_argument('slot', type=int)
+    cf.add_argument('type', type=lambda s: int(s, 0))
+    cf.add_argument('action', type=int, help='0=off, 1=priority, 2=dedup, 3=drop')
+    cf.add_argument('--interval', type=int, default=10, help='dedup interval in 0.1 s')
+    cr = actions.add_parser('can-rule', help='configure MCU CAN signal/SWC rule slot (F5 06)')
+    cr.add_argument('slot', type=int)
+    cr.add_argument('profile', type=int)
+    cr.add_argument('type', type=lambda s: int(s, 0))
+    cr.add_argument('offset', type=int)
+    cr.add_argument('mask', type=lambda s: int(s, 0))
+    cr.add_argument('match', type=lambda s: int(s, 0))
+    cr.add_argument('target', type=int)
+    cr.add_argument('--arg', type=int, default=0)
+    cr.add_argument('--flags', type=int, default=0)
+    cre = actions.add_parser('can-replay', help='replay 0xE9 frames from a JSONL capture file')
+    cre.add_argument('file', type=Path)
+    cre.add_argument('--inject', action='store_true', help='inject via F5 02 (RX) instead of sending 0xE9 (TX)')
+    cre.add_argument('--limit', type=int, default=0, help='max frames to replay (0=all)')
+    cb = actions.add_parser('can-baud', help='set CAN-box USART2 baud rate (0x67, 1200..921600)')
+    cb.add_argument('baud', type=int)
+    cp = actions.add_parser('can-protocol', help='set stored CAN protocol bytes (0x61)')
+    cp.add_argument('hi', type=lambda s: int(s, 0))
+    cp.add_argument('lo', type=lambda s: int(s, 0))
+    co = actions.add_parser('can-opt', help='set stored CAN option byte (01 7A)')
+    co.add_argument('value', type=lambda s: int(s, 0))
+    cprof = actions.add_parser('can-profile', help='configure CAN profile, UART mode, auto-ACK and flags (F5 04)')
+    cprof.add_argument('profile', type=int)
+    cprof.add_argument('--uart', type=int, default=0)
+    cprof.add_argument('--auto-ack', type=int, default=0)
+    cprof.add_argument('--flags', type=lambda s: int(s, 0), default=0)
+    cprof.add_argument('--silent', type=int, default=0)
+    cprof.add_argument('--stuck', type=int, default=0)
+    cs = actions.add_parser('can-send', help='send CAN-box payload over 0xE9 with optional framing/checksum')
+    cs.add_argument('--format', choices=('raw', '2e', '5aa5', 'aa55'), default='raw')
+    cs.add_argument('data', type=bytes.fromhex)
+    ci = actions.add_parser('can-inject', help='inject synthetic RX (default) or TX CAN frame (F5 02)')
+    ci.add_argument('--tx', action='store_true')
+    ci.add_argument('data', type=bytes.fromhex)
+    ct = actions.add_parser('can-tap', help='set CAN tap mirror mask (0=off, 1=RX, 2=TX, 3=RX+TX)')
+    ct.add_argument('mask', type=int, choices=(0, 1, 2, 3))
+    cab = actions.add_parser('can-autobaud', help='start or stop passive CAN auto-baud probe (F5 08)')
+    cab.add_argument('--stop', action='store_true')
+    cv = actions.add_parser('can-vehicle', help='send host-reported vehicle state bridge (F1 06)')
+    cv.add_argument('flags', type=lambda s: int(s, 0))
+    cv.add_argument('speed', type=int)
+    cv.add_argument('illum', type=int)
+    actions.add_parser('status', help='image ID, fault, UART and fan status')
+    actions.add_parser('policy-export').add_argument('file', type=Path)
+    for name in ('policy-import', 'policy-reset'):
+        action = actions.add_parser(name, help='preview changes or apply with a backup')
+        if name == 'policy-import':
+            action.add_argument('file', type=Path)
+        action.add_argument('--apply', action='store_true')
+        action.add_argument('--backup', type=Path, help='new file for pre-change policy')
     cfg = actions.add_parser('config', help='read or set an OpenFYT policy byte (F1)')
     cfg.add_argument('offset', type=int, nargs='?')
     cfg.add_argument('value', type=int, nargs='?')
@@ -263,13 +514,17 @@ def main(argv=None):
     put.add_argument('file', type=Path)
     put.add_argument('--original', type=Path, required=True, help='original update file, needed to go back')
     args = parser.parse_args(argv)
+    if getattr(args, 'apply', False) and not args.backup:
+        parser.error('--apply requires --backup FILE')
+    if args.json and args.action == 'install':
+        parser.error('install requires interactive output')
     if args.action == 'watch' and args.seconds is not None and args.seconds < 0:
         parser.error('--seconds must be >= 0')
     if args.action == 'set' and args.value not in SETTINGS[args.name][1]:
         parser.error('value out of range')
     if args.action == 'config' and args.offset is not None:
-        if args.value is None or not (0 <= args.offset < 21 and 0 <= args.value <= 255):
-            parser.error('config requires offset 0..20 and value 0..255')
+        if args.value is None or not (0 <= args.offset < 24 and 0 <= args.value <= 255):
+            parser.error('config requires offset 0..23 and value 0..255')
     if args.action == 'temp' and not 0 <= args.celsius <= 150:
         parser.error('celsius out of range (0..150)')
     if args.action == 'rgb' and not (all(0 <= v <= 255 for v in (args.r, args.g, args.b)) and 0 <= args.night <= 100):
@@ -284,7 +539,7 @@ def main(argv=None):
             new = args.file.read_bytes()
             blocks_of(new)
             blocks_of(args.original.read_bytes())
-        except (OSError, UpdateError) as error:
+        except (OSError, UpdateError, ValueError) as error:
             parser.error(str(error))
         print('This replaces the application in the controller. Continue only with a bench unit whose\n'
               'complete flash you have read out and already restored once with a debug probe.')
@@ -301,11 +556,23 @@ def main(argv=None):
         parser.error(str(error))
     try:
         client = Client(link)
+        if args.action.startswith('policy-'):
+            print(json.dumps(policy_action(client, args), indent=None if args.json else 2))
+            return 0
         if args.action == 'watch':
             end = link.now() + args.seconds if args.seconds is not None else None
-            while end is None or link.now() < end:
-                for payload in client.poll():
-                    print('%10.3f  %s' % (link.now(), describe(payload)), flush=True)
+            log_fh = args.jsonl.open('a', encoding='utf-8') if args.jsonl else None
+            try:
+                while end is None or link.now() < end:
+                    for payload in client.poll():
+                        now = link.now()
+                        if log_fh is not None:
+                            log_fh.write(json.dumps({'time': now, 'hex': payload.hex(), 'payload': list(payload), 'text': describe(payload)}) + '\n')
+                            log_fh.flush()
+                        print(json.dumps({'time': now, 'payload': list(payload)}) if args.json else '%10.3f  %s' % (now, describe(payload)), flush=True)
+            finally:
+                if log_fh is not None:
+                    log_fh.close()
             return 0
         if args.action == 'install':
             install(link, new, print)
@@ -313,18 +580,82 @@ def main(argv=None):
             return 0
         if args.action == 'send':
             for payload in client.poll(frame(args.payload), 500):
-                print(describe(payload))
+                print(json.dumps({'payload': list(payload)}) if args.json else describe(payload))
             return 0
-        if args.action == 'report':
+        if args.action == 'status':
+            reply = client.ask(bytes([244, 5]), bytes([244, 5]))
+        elif args.action == 'report':
             reply = client.ask(b'\xf0', b'\xf0\x01')
         elif args.action == 'diag':
             reply = client.ask(b'\xf2', b'\xf2\x01')
         elif args.action == 'blackbox':
-            reply = client.ask(b'\xf3', b'\xf3\x01')
+            reply = client.ask(bytes([243, 2]), bytes([243]))
         elif args.action == 'features':
             reply = client.ask(b'\xf4\x02', b'\xf4\x02')
         elif args.action == 'can-clear':
             reply = client.ask(b'\xf4\x03', b'\xf4\x03')
+        elif args.action == 'can-status':
+            reply = client.ask(b'\xf5\x00', b'\xf5\x00')
+        elif args.action == 'can-reset':
+            reply = client.ask(b'\xf5\x07', b'\xf5\x07')
+        elif args.action == 'can-loopback':
+            reply = client.ask(b'\xf5\x09', b'\xf5\x09', seconds=0.5)
+        elif args.action == 'can-filter':
+            reply = client.ask(bytes([0xF5, 5, args.slot & 0xFF, args.type & 0xFF, args.action & 0xFF,
+                                      args.interval & 0xFF, 0]), b'\xf5\x05')
+        elif args.action == 'can-rule':
+            reply = client.ask(bytes([0xF5, 6, args.slot & 0xFF, args.profile & 0xFF, args.type & 0xFF,
+                                      args.offset & 0xFF, args.mask & 0xFF, args.match & 0xFF,
+                                      args.target & 0xFF, args.arg & 0xFF, args.flags & 0xFF]), b'\xf5\x06')
+        elif args.action == 'can-replay':
+            sent = 0
+            for line in args.file.read_text(encoding='utf-8').splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                raw_p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
+                if raw_p[:1] == b'\xe9' and len(raw_p) > 1:
+                    body = raw_p[1:]
+                elif raw_p and raw_p[0] in (0x2E, 0x5A, 0xA5, 0xAA, 0x55, 0xFD, 0x02):
+                    body = raw_p
+                else:
+                    continue
+                if args.inject:
+                    client.ask(b'\xf5\x02\x00' + body, b'\xf5\x02', seconds=0.3)
+                else:
+                    client.poll(frame(b'\xe9' + body), 10)
+                sent += 1
+                if args.limit and sent >= args.limit:
+                    break
+            print(json.dumps({'replayed': sent}) if args.json else 'replayed %d CAN frame(s)' % sent)
+            return 0
+        elif args.action == 'can-baud':
+            if not 1200 <= args.baud <= 921600:
+                parser.error('baud out of range (1200..921600)')
+            b = args.baud.to_bytes(3, 'big')
+            reply = client.ask(b'\x67' + b, b'\x67')
+        elif args.action == 'can-protocol':
+            reply = client.ask(bytes([0x61, args.hi & 0xFF, args.lo & 0xFF]), b'\x61')
+        elif args.action == 'can-opt':
+            reply = client.ask(bytes([0x01, 0x7A, args.value & 0xFF]), b'\x01\x00\x7a')
+        elif args.action == 'can-profile':
+            req = bytes([0xF5, 4, args.profile & 0xFF, args.uart & 0xFF, args.auto_ack & 0xFF,
+                         args.flags & 0xFF, args.silent & 0xFF, args.stuck & 0xFF, 0, 0])
+            reply = client.ask(req, b'\xf5\x04')
+        elif args.action == 'can-send':
+            packed = pack_can_frame(args.format, args.data)
+            for payload in client.poll(frame(b'\xe9' + packed), 300):
+                print(json.dumps({'payload': list(payload)}) if args.json else describe(payload))
+            return 0
+        elif args.action == 'can-inject':
+            reply = client.ask(bytes([0xF5, 2, 1 if args.tx else 0]) + args.data, b'\xf5\x02')
+        elif args.action == 'can-tap':
+            reply = client.ask(bytes([0xF5, 1, args.mask]), b'\xf5\x01')
+        elif args.action == 'can-autobaud':
+            reply = client.ask(bytes([0xF5, 8, 0 if args.stop else 1]), b'\xf5\x08')
+        elif args.action == 'can-vehicle':
+            reply = client.ask(bytes([0xF1, 6, args.flags & 0xFF, args.speed & 0xFF, args.illum & 0xFF]), b'\xf1\x06')
         elif args.action == 'config':
             if args.offset is None:
                 reply = client.ask(b'\xf1\x00', b'\xf1\x00')
@@ -337,12 +668,15 @@ def main(argv=None):
         else:
             command, _, prefix = SETTINGS[args.name]
             reply = client.ask(command + bytes([args.value]), prefix + bytes([args.value]))
+        if args.json:
+            print(json.dumps({'ok': bool(reply), 'payload': list(reply or b''), 'description': describe(reply) if reply else None}))
+            return 0 if reply else 1
         print(describe(reply) if reply else 'No answer. The original firmware does not know the report request.'
               if args.action == 'report' else 'Not confirmed.')
         return 0 if reply else 1
     except KeyboardInterrupt:
         return 0
-    except (OSError, UpdateError) as error:
+    except (OSError, UpdateError, ValueError) as error:
         print('Failed: %s' % error, file=sys.stderr)
         return 1
     finally:

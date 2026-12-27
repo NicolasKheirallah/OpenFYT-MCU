@@ -50,7 +50,17 @@ public final class ThermalFeedService extends Service {
         @Override
         public void run() {
             if (!active) return;
-            int temp = ThermalReader.readSocTempC();
+            reader.execute(() -> {
+                int temp = ThermalReader.readSocTempC();
+                handler.post(() -> feed(temp));
+            });
+        }
+    };
+
+    private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private void feed(int temp) {
+            if (!active) return;
             SerialLink link = SerialLink.shared(ThermalFeedService.this);
             if (!link.isConnected()) link.connectFirstUsb();
             if (temp >= 0 && link.isConnected()) {
@@ -62,9 +72,8 @@ public final class ThermalFeedService extends Service {
             } else if (temp >= 0) {
                 updateNotification("SoC " + temp + " °C · Waiting for USB-UART");
             }
-            handler.postDelayed(this, INTERVAL_MS);
-        }
-    };
+            handler.postDelayed(pollTask, INTERVAL_MS);
+    }
 
     @Override
     public void onCreate() {
@@ -90,7 +99,11 @@ public final class ThermalFeedService extends Service {
             // Fallback for Android builds that restrict connectedDevice FGS without runtime grant.
             try {
                 startForeground(NOTIF_ID, n);
-            } catch (RuntimeException ignored2) {
+            } catch (RuntimeException refused) {
+                // Without the foreground state Android kills the app; stop cleanly instead.
+                active = false;
+                stopSelf();
+                return START_NOT_STICKY;
             }
         }
         handler.removeCallbacks(pollTask);
@@ -101,7 +114,10 @@ public final class ThermalFeedService extends Service {
     @Override
     public void onDestroy() {
         active = false;
-        handler.removeCallbacks(pollTask);
+        handler.removeCallbacksAndMessages(null);
+        reader.shutdown();
+        // With no screen open nothing else would release the adapter.
+        if (!MainActivity.alive) SerialLink.shared(this).close();
         super.onDestroy();
     }
 

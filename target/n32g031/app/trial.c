@@ -99,6 +99,13 @@ unsigned trial_tick(Trial *t, bool counting, bool hosted, bool drained, uint8_t 
     if(++t->elapsed==TRIAL_SLICE) t->elapsed=0;
     return verdict;
 }
+bool trial_confirm(Trial *t) {
+    if(t->state==TRIAL_PASSED) return true;
+    append(t,TRIAL_CONFIRMED);
+    if(!t->page || word(t->page,t->next-1u)!=TRIAL_CONFIRMED) return false;
+    t->state=TRIAL_PASSED;
+    return true;
+}
 void trial_report(const Trial *t, uint8_t out[4]) {
     out[0]=(uint8_t)(t->state|(t->claimed && !t->page ? NO_STORAGE : 0));
     out[1]=t->spent; out[2]=t->fallbacks ? TRIAL_RETRY_MARKS : TRIAL_MARKS; out[3]=t->fallbacks;

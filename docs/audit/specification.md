@@ -1,5 +1,6 @@
 # OpenFYT Specification gap audit
 
+> Historical: this reviews f952298, before the N32G031 application existed. See [status](status.md) for the current state.
 Baseline f952298. Scope is the reference project. This review is a planning document. It has no independent approval and must stay on the reference side under [the provenance policy](../provenance.md).
 
 The sole tracked specification, [PWR-001](../../specifications/power.md), describes an ASCII host simulator and its four phases. No separate OpenFYT Specification checkout was found alongside the MCU project. There is no approved board, controller interoperability contract or release baseline. A passing simulator test establishes conformance only within this small synthetic domain.

@@ -7,15 +7,16 @@
 
 enum { LINE=200, SENT=16384, WORDS=48, LIMIT=86400000 };
 static const char *const phases[]={"off","supply","host","run","ask","confirm","settle","suspend","sleep","deep","wake"};
-static const char *const names[]={"supply","host","key","a8","sound","panel","acc","fan","sleep"};
+static const char *const names[]={"supply","host","key","a8","sound","panel","acc","fan","sleep","mute","amp","antenna","beep","gain0","gain1"};
 
 typedef struct {
     Core core;
     Inputs in;
-    bool host;
+    bool host, trace_audio;
+    uint8_t last_audio[7];
     uint32_t alive_at;
-    uint8_t sent[SENT];
-    unsigned length, answered;
+    uint8_t sent[SENT], bus_sent_buf[512];
+    unsigned length, answered, bus_sent_len;
     ScenarioPrint print;
     void *context;
 } Run;
@@ -54,10 +55,28 @@ static void answer(Run *r) {
             deliver(r,(const uint8_t[]){1,0xAA,reply[at[7]-0x53]},3);
     }
 }
+/* Record the delivered levels, including the second mute and changes of cause
+ * while PB6 is already low. The generated expectations can be replayed as-is. */
+static void audio_edges(Run *r, bool initial) {
+    const Outputs *o=&r->core.out;
+    uint8_t state[]={(uint8_t)o->unmute,(uint8_t)o->mute,(uint8_t)o->amp,(uint8_t)o->gain0,(uint8_t)o->gain1,(uint8_t)o->beep,r->core.mute_reason};
+    static const char *const pins[]={"sound","mute","amp","gain0","gain1","beep"};
+    static const char *const levels[]={"off","on","released"};
+    char text[48];
+    for(unsigned i=0;i<sizeof state;++i) {
+        if(!initial && state[i]==r->last_audio[i]) continue;
+        if(i<sizeof pins/sizeof *pins)
+            (void)snprintf(text,sizeof text,"expect %s %s",pins[i],levels[state[i]]);
+        else (void)snprintf(text,sizeof text,"expect mute_mask %u",(unsigned)state[i]);
+        say(r,text);
+    }
+    memcpy(r->last_audio,state,sizeof state);
+}
 static void tick(Run *r) {
     Power before=r->core.power;
     if(r->host) answer(r);
     core_tick(&r->core,&r->in);
+    if(r->trace_audio) audio_edges(r,false);
     r->core.out.save=false; r->core.out.infrared=0;
     for(int v;(v=core_host_tx(&r->core))>=0;) {
         /* Only recent traffic is needed. Keep the newer half. */
@@ -67,7 +86,10 @@ static void tick(Run *r) {
         }
         r->sent[r->length++]=(uint8_t)v;
     }
-    while(core_bus_tx(&r->core)>=0) {}
+    for(int v;(v=core_bus_tx(&r->core))>=0;) {
+        if(r->bus_sent_len<sizeof r->bus_sent_buf) r->bus_sent_buf[r->bus_sent_len++]=(uint8_t)v;
+    }
+    if(r->core.baud_hold && core_baud_due(&r->core)) core_baud_applied(&r->core);
     if(before!=r->core.power) {
         char text[64];
         (void)snprintf(text,sizeof text,"power %s -> %s",phases[before],phases[r->core.power]);
@@ -76,7 +98,7 @@ static void tick(Run *r) {
 }
 static unsigned line_of(const Run *r, const char *name) {
     const Outputs *o=&r->core.out;
-    const unsigned level[]={o->supply,o->host_power,o->power_key,o->camera,o->unmute,o->panel,o->acc_out,o->fan,o->sleep};
+    const unsigned level[]={o->supply,o->host_power,o->power_key,o->camera,o->unmute,o->panel,o->acc_out,o->fan,o->sleep,o->mute,o->amp,o->antenna,o->beep,o->gain0,o->gain1};
     for(unsigned i=0;i<sizeof names/sizeof *names;++i) if(!strcmp(name,names[i])) return level[i];
     return UINT_MAX;
 }
@@ -104,9 +126,63 @@ static const char *execute(Run *r, char **word, unsigned count, bool *held) {
         else *held=(seen(r,payload,size)>0)==!strcmp(word[2],"sent");
         return 0;
     }
+    if(count==4 && !strcmp(what,"trace") && !strcmp(word[2],"audio")) {
+        if(!flag(word[3],&r->trace_audio)) return "on or off";
+        if(r->trace_audio) audio_edges(r,true);
+        return 0;
+    }
+    if(count==4 && !strcmp(what,"expect") && !strcmp(word[2],"mute_mask")) {
+        if(!value(word[3],10,255,&n)) return "0 to 255";
+        *held=r->core.mute_reason==n; return 0;
+    }
     if(!strcmp(what,"acc") && count==3) return flag(word[2],&r->in.acc) ? 0 : "on or off";
     if(!strcmp(what,"reverse") && count==3) return flag(word[2],&r->in.reverse) ? 0 : "on or off";
     if(!strcmp(what,"host") && count==3) { r->alive_at=r->core.now; r->answered=r->length; return flag(word[2],&r->host) ? 0 : "on or off"; }
+    if(!strcmp(what,"can") && count>=3) {
+        for(unsigned i=2;i<count;++i) {
+            if(!value(word[i],16,255,&n)) return "bad CAN byte";
+            core_bus(&r->core,(uint8_t)n);
+        }
+        return 0;
+    }
+    if(!strcmp(what,"can_err") && count==4) {
+        if(!value(word[3],10,65535,&n)) return "0 to 65535";
+        if(!strcmp(word[2],"ore")) r->core.health.bus_ore=(uint16_t)n;
+        else if(!strcmp(word[2],"fe")) r->core.health.bus_fe=(uint16_t)n;
+        else if(!strcmp(word[2],"ne")) r->core.health.bus_ne=(uint16_t)n;
+        else if(!strcmp(word[2],"ovf")) r->core.health.bus_ovf=(uint16_t)n;
+        else return "ore, fe, ne or ovf";
+        return 0;
+    }
+    if(!strcmp(what,"expect") && count>=4 && !strcmp(word[2],"can_tx")) {
+        unsigned size=0;
+        for(unsigned i=3;i<count;++i) { if(!value(word[i],16,255,&n)) return "bad byte"; payload[size++]=(uint8_t)n; }
+        *held=false;
+        for(unsigned i=0;i+size<=r->bus_sent_len;++i) if(!memcmp(r->bus_sent_buf+i,payload,size)) { *held=true; break; }
+        return 0;
+    }
+    if(!strcmp(what,"expect") && count==4 && !strcmp(word[2],"baud")) {
+        if(!value(word[3],10,500000,&n)) return "bad baud";
+        *held=r->core.out.baud==n; return 0;
+    }
+    if(!strcmp(what,"expect") && count==4 && !strcmp(word[2],"can_damaged")) {
+        if(!value(word[3],10,65535,&n)) return "0 to 65535";
+        *held=r->core.bus_bad==n; return 0;
+    }
+    if(!strcmp(what,"panel") && count==4) {
+        if(!value(word[2],10,PANEL_ROWS-1,&k) || !value(word[3],10,255,&n)) return "row and level";
+        r->in.panel[k]=(uint8_t)n; return 0;
+    }
+    if(count==3 && (!strcmp(what,"light") || !strcmp(what,"knob"))) {
+        if(!value(word[2],10,255,&n)) return "0 to 255";
+        if(what[0]=='l') r->in.light=(uint8_t)n;
+        else r->in.knob=(uint8_t)n;
+        return 0;
+    }
+    if(count==4 && !strcmp(what,"expect") && !strcmp(word[2],"backlight")) {
+        if(!value(word[3],10,100,&n)) return "0 to 100";
+        *held=r->core.out.backlight==n; return 0;
+    }
     if(!strcmp(what,"supply") && count==3) { if(!value(word[2],10,255,&n)) return "0 to 255"; r->in.supply=(uint8_t)n; return 0; }
     if(!strcmp(what,"steering") && count==4) {
         if(!value(word[2],10,CHANNELS-1,&k) || !value(word[3],10,255,&n)) return "channel and level";
@@ -171,7 +247,10 @@ bool scenario_run(const char *text, ScenarioPrint print, void *context) {
             reason=execute(r,word,count,&held);
             if(!reason && !held) reason="expectation failed";
             /* Each expectation about traffic looks back to the last thing that was done. */
-            if(!reason && !check) { r->length=r->answered=0; }
+            if(!reason && !check && strcmp(word[1],"trace")) {
+                r->length=r->answered=r->bus_sent_len=0;
+                if(r->trace_audio) audio_edges(r,false);
+            }
         }
         if(reason) {
             (void)snprintf(message,sizeof message,"line %u: %s (power %s)",number,reason,phases[r->core.power]);

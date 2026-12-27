@@ -27,3 +27,14 @@ uint64_t __aeabi_uidivmod(uint32_t n, uint32_t d) {
     return (uint64_t)r<<32|q;
 }
 uint32_t __aeabi_uidiv(uint32_t n, uint32_t d) { return (uint32_t)__aeabi_uidivmod(n,d); }
+/* The M0 cannot load a word directly from an unaligned wire record. */
+uint32_t __aeabi_uread4(const volatile uint8_t *p) {
+    return p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
+}
+uint64_t __aeabi_uread8(const volatile uint8_t *p) {
+    return (uint64_t)__aeabi_uread4(p) | (uint64_t)__aeabi_uread4(p+4)<<32;
+}
+uint64_t __aeabi_uwrite8(uint64_t v, volatile uint8_t *p) {
+    for(unsigned i=0;i<8;++i) p[i]=(uint8_t)(v>>(i*8));
+    return v;
+}

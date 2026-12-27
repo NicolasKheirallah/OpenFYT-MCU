@@ -16,7 +16,7 @@ OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB fl
 | MCU | Nations `N32G031`, 48-pin, 64 KiB flash, 8 KiB SRAM (`N32P48F64`) |
 | Firmware branch | `NOR` (generic `*`), `SHTU`, `YIN`, `AYI`, or any custom `L7870` branch via `--variant` / `stamp-variant` |
 | Host UART | `USART1` (`PA9`/`PA10`), `115200 8N1` |
-| CAN-box UART | `USART2`, configurable `1200`–`230400` bps (default `38400`) |
+| CAN-box UART | `USART2`, configurable `1200`–`921600` bps (`8N1`/`8E1`/`8O1`/`8N2`, default `38400 8N1`) |
 
 > **Display resolution warning:** Public FYT 7870 archives are commonly packaged for `2000x1200` MIPI screens. If your unit uses a `1280x720` LVDS panel, copy only `Stm32ud.bin` and `lsec6318update` to the root of a FAT32 USB stick. Never copy `AllAppUpdateA13.bin`, `config.txt`, or `rebootaftermcuupdate.txt` from a mismatched package.
 
@@ -95,7 +95,7 @@ Verify a passive receive-only `115200 8N1` capture from `PA10` (host to MCU) and
 python3 target/n32g031/bench.py inspect-capture --host host_tx.bin --mcu mcu_tx.bin --frames
 ```
 
-Add `--hex` if your capture files contain whitespace-separated hex bytes instead of raw binary. The summary reports whether Android sent both `01 AA 60`/`56` and `01 00 00` (required for trial mode to confirm), lists all `E0` MCU version replies, counts `EC` update blocks, and flags `EA F0 05` update completion and `F0 01` trial confirmation.
+Add `--hex` if your capture files contain whitespace-separated hex bytes instead of raw binary. The summary reports whether Android sent both `01 AA 60`/`56` and `01 00 00` (required for trial mode to confirm), lists all `E0` MCU version replies, counts `EC` update blocks, flags `EA F0 05` update completion and `F0 01` trial confirmation, and decodes `0xE9` CAN-box traffic (CRC pass/fail, `0xFF` ACKs, stuck key repeats, `0x67` baud changes, and `0x61` protocol selections).
 
 Verify two Stage 3 64 KiB SWD dumps taken with OpenOCD:
 
@@ -107,6 +107,8 @@ python3 target/n32g031/bench.py inspect-dump dump1.bin dump2.bin
 For CMSIS-DAP or DAPLink probes instead of ST-Link, pass `-c "set INTERFACE cmsis-dap"` before `-f`.
 
 ## Controlling and configuring OpenFYT with `control.py`
+
+`status`, `policy-export`, `policy-import` and `policy-reset` cover `F4 05` and whole-policy changes. Macros, image confirmation and the raw settings export have no command of their own; send them with `send` (for example `send f408`), with the formats in [the protocol](protocol.md).
 
 `control.py` speaks to the controller over a 3.3 V USB-UART adapter in place of the SoC, or against a built image in the emulator using `sim:<path-to-openfyt.bin>`. Never connect a USB-UART transmitter in parallel with a running SoC.
 
@@ -167,17 +169,50 @@ python3 target/n32g031/control.py PORT config 11 5
 python3 target/n32g031/control.py PORT send f401
 ```
 
+### CAN-bus tools and `0xF5` commands
+
+```sh
+# Full CAN-box status, high-water marks, auto-ACK and protocol state (F5 00)
+python3 target/n32g031/control.py PORT can-status
+
+# Configure protocol profile (0=auto, 1=2E, 2=5AA5, 3..6=AA55/55AA, 7=FD, 8=raw, 9=SLCAN, 10=A55A, 11=STX..ETX), UART mode, auto-ACK, flags
+python3 target/n32g031/control.py PORT can-profile 1 --uart 8N1 --auto-ack 1 --liveness 10
+
+# Trigger passive auto-baud probe across common CAN-box rates (F5 08) or loopback test (F5 09)
+python3 target/n32g031/control.py PORT can-autobaud
+python3 target/n32g031/control.py PORT can-loopback
+
+# Configure a traffic-shaping filter (F5 05) or MCU signal rule (F5 06), or replay a JSONL capture
+python3 target/n32g031/control.py PORT can-filter 0 0x24 2 --interval 10
+python3 target/n32g031/control.py PORT can-rule 0 1 0x24 0 0x01 0x01 1
+python3 target/n32g031/control.py PORT can-replay capture.jsonl --inject
+
+# Live non-intrusive decoded RX/TX CAN tap sniffer (F5 01)
+python3 target/n32g031/control.py PORT can-tap --rx --tx --duration 10
+
+# Send a framed CAN-box message (0xE9) or inject a synthetic RX frame on a bench (F5 02)
+python3 target/n32g031/control.py PORT can-send 2e 20 01 01
+python3 target/n32g031/control.py PORT can-inject 2e 20 01 01
+
+# Report host vehicle state (F1 06): e.g. reverse + night + moving
+python3 target/n32g031/control.py PORT can-vehicle --night 1 --reverse 1 --moving 0
+
+# Reset CAN configuration to stock all-zero defaults (F5 07)
+python3 target/n32g031/control.py PORT can-reset
+```
+
 See [docs/protocol.md](protocol.md) for the complete `Policy` offset table and wire formats.
 
 ## Android companion app and Route B updater
 
 > **Before you download or flash:** flashing is at your own risk and can leave the unit unusable. Read the [warnings](../README.md#warnings-read-before-flashing) first.
 
-The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.openfyt.companion`), an Android head-unit app with four tabs:
+The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.openfyt.companion`), an Android head-unit app with five tabs:
 
 - **Dashboard:** Shows FYT `com.syu.ms` connection status, MCU version string, `0xF0` health and trial state, `0xF2` live 10-channel ADC/GPIO/UART2 diagnostics, and an optional 5-second SoC temperature feed (`/sys/class/thermal`) for closed-loop fan control.
 - **Policy (F1):** Read, edit, apply, and reset all 24 `Policy` bytes and custom RGB settings.
-- **Black-Box (F3):** Displays the last fault `PC`/`LR`, `USART2` error count, 16-entry event log, and `0xF4 02` feature bitmask.
+- **CAN Bus (F5):** Automated CAN root-cause diagnosis banner, `F5 00` counters & DMA/ring high-water marks, `F5 04` protocol profile/UART/auto-ACK/flags editor, `F5 08` passive auto-baud trigger, `F5 01` live decoded RX/TX tap sniffer, and `F5 02` bench frame injector.
+- **Black-Box (F3):** Displays the last fault `PC`/`LR`, `USART2` error count, 16-entry event log (including decoded `BUS_ERR` classes, `BUS_LOST`, and `BUS_BAUD`), and `0xF4 02` feature bitmask.
 - **Route B Updater:** Picks or opens a `Stm32ud.bin` file, runs the same pre-flight checks as `bench.py` (`UpdateValidator`: additive `0xFF` byte sum, `N32G031` family header, Cortex-M0 vectors, `_L7870_` tag, SHA-256, and `OFCK` CRC-32), requires typed `FLASH MCU` confirmation, and invokes `com.syu.ms` main-module command `27` with fixed arguments `{3, 0, 0}`.
 
 Build and install (requires JDK 21 and Android SDK platform 35, no Gradle needed):

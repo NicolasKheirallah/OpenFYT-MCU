@@ -1,6 +1,7 @@
 /* Conversion of the original firmware's settings, on synthetic pages built from the
  * layout in app/import.h, and the first save into the replacement's own log. */
 #include <stdio.h>
+#include <stddef.h>
 #include <string.h>
 #include "import.h"
 #include "store.h"
@@ -131,6 +132,11 @@ static void partial(void) {
     /* A free id means a free slot whatever the level byte says. */
     sample_table(t); t[161]=0xFF; with(t); CHECK(imports() && got.panel[0][0][0]==0xFF);
 }
+static void steering_option(void) {
+    uint8_t t[248]; sample_table(t);
+    t[6]=1; with(t); CHECK(imports()); CHECK(got.lines&LINE_STEER_OPT);
+    t[6]=0xFF; with(t); CHECK(imports()); CHECK(!(got.lines&LINE_STEER_OPT));
+}
 static void interrupted_stock_save(void) {
     uint8_t t[TABLE], u[TABLE]; sample_table(t); sample_settings(&expect);
     /* The original copies to the next page, erases the old one, then puts the copy in force. */
@@ -197,18 +203,23 @@ static void first_save(void) {
         CHECK(store_load(&got)==STORE_OK && same(&expect) && !store_blank());
         if(saved==STORE_OK) break;
     }
-    CHECK(cut>(int)sizeof(Settings)/4);
+    CHECK(cut>(int)offsetof(Settings,macros)/4);
     /* Later changes stay, although the original data is still there. */
     Settings changed=expect; changed.backlight=5; CHECK(store_save(&changed)==STORE_OK);
     CHECK(!start(&got)); CHECK(store_load(&got)==STORE_OK && got.backlight==5);
     /* Records of another version, or unusable ones, also block the import. */
     with(t); CHECK(store_blank()); CHECK(store_save(&expect)==STORE_OK);
     Settings bad=expect; bad.backlight=200; CHECK(store_save(&bad)==STORE_OK);
+    CHECK(store_load(&got)==STORE_OK && same(&expect) && !store_blank());
+    with(t); CHECK(store_save(&bad)==STORE_OK);
     CHECK(store_load(&got)==STORE_FAILED && !store_blank());
+    changed.macros[0]=(Macro){1,TRIGGER_SHORT,MACRO_MUTE,0};
+    CHECK(store_save(&changed)==STORE_OK && store_load(&got)==STORE_OK);
+    CHECK(!memcmp(&got,&changed,sizeof got));
     with(t); CHECK(store_save(&expect)==STORE_OK);
     uint32_t head, crc=UINT32_MAX; memcpy(&head,flash+4,4); head+=1u<<16; memcpy(flash+4,&head,4);
-    for(unsigned i=4;i<12+sizeof(Settings);++i) crc=crc_byte(crc,flash[i]);
-    crc=~crc; memcpy(flash+12+sizeof(Settings),&crc,4);
+    for(unsigned i=4;i<12+offsetof(Settings,macros);++i) crc=crc_byte(crc,flash[i]);
+    crc=~crc; memcpy(flash+12+offsetof(Settings,macros),&crc,4);
     CHECK(store_load(&got)==STORE_EMPTY && !store_blank());
     /* A record cut short is not a record. */
     with(t); budget=5; (void)store_save(&expect); budget=-1; CHECK(store_blank());
@@ -234,7 +245,7 @@ static void asleep(void) {
 }
 
 int main(void) {
-    conversion(); rejected(); partial(); interrupted_stock_save(); damaged(); first_save(); asleep();
+    conversion(); rejected(); partial(); steering_option(); interrupted_stock_save(); damaged(); first_save(); asleep();
     printf("import: %d failure(s)\n",failures);
     return failures ? 1 : 0;
 }

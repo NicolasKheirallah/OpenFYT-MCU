@@ -10,7 +10,7 @@ Checked against the working tree on top of f952298, 2026-12-26. "Simulated" mean
 | M04, M07, S17 | Done for the replacement controller: timestamped scenarios with ordering rules, run by the desktop and through JNI with identical output. The parking model keeps its single fixture. | [Scenarios](../../target/n32g031/scenarios/README.md) |
 | S01, S03, S06, M11 | Done for traces: published schema, exact 64-bit strings, source and gaps checked, bad examples refused, typed JNI errors. Legacy snapshots keep their unversioned form. | [Schema](../../specifications/trace-1.schema.json), trace_check.py |
 | M03 | Done. A trace is one session. What a controller restart keeps is listed. | [HU specification](../../specifications/head-unit.md#restart) |
-| M08, M09 | Partial. Sanitizer, debug, release and emulator jobs are defined. The workflow has not run yet, and GCC was unavailable locally. | .github/workflows/test.yml |
+| M08, M09 | Partial. Sanitizer, debug, release and emulator jobs are defined. The workflow now also builds the Android app. Its results are on GitHub, not recorded here; GCC was unavailable locally. | .github/workflows/test.yml |
 | M10, M28 | Emulator only. Startup, linker layout and size reporting for a virtual Cortex-M0. | prototype/virtual |
 | M15 | Model revision and source digests are inside the APK. Clean rebuild and device tests are open. | McuDesk/native/build.sh |
 | M17, M18, M20, M22, M23, M25 | Simulated | supervisor, input, link, controller |
@@ -24,7 +24,7 @@ Checked against the working tree on top of f952298, 2026-12-26. "Simulated" mean
 
 ## Replacement application
 
-The [N32G031 application](../../target/n32g031/README.md) covers more of these items in a machine model: startup and linker layout (M10, M28), watchdog, interrupts, UART, flash driver and measured stack (M31, M33, M37, M38, M40), and reset cause and fault counts (M21). It exists in addition to the synthetic runtime and does not use its supervisor or controller. It has never run on a board, so every item marked blocked stays blocked.
+The [N32G031 application](../../target/n32g031/README.md) covers more of these items in a machine model: startup and linker layout (M10, M28), watchdog, interrupts, UART, flash driver and measured stack (M31, M33, M37, M38, M40), and reset cause and fault counts (M21). It exists in addition to the synthetic runtime and does not use its supervisor or controller. It boots on the one unit, but nothing has been measured there, so every item marked blocked stays blocked.
 
 | Check | Result on 2026-12-26 |
 |---|---|
@@ -32,10 +32,10 @@ The [N32G031 application](../../target/n32g031/README.md) covers more of these i
 | Install, use, go back, interrupted installation, failing image | Passed in the model |
 | Start-up CRC-32 integrity check, one-time stock settings import, trial mode | Passed in host C tests (with ASan/UBSan) and machine model |
 | Damaged and random input with sanitizers, power loss while saving | Passed |
-| Android screen, CI workflow, GCC | Not run |
-| Physical board | Not run |
+| Android screen, GCC | Not run. The app builds and its JVM tests pass on macOS |
+| Physical board | Booted over Route A USB on 2026-12-26; CAN volume-key fix, Stage 7 stock restore, Route B, SWD dump and electrical measurements remain open |
 
-No spare board will be used, so every physical step concerns the only unit and follows the [single-unit runbook](../single-unit-runbook.md). The next steps are its read-only stages: collect the matching original files, identify the board and record the serial link.
+No spare board will be used, so every physical step concerns the only unit and follows the [single-unit runbook](../single-unit-runbook.md). The unit has since been flashed with OpenFYT over USB and boots; what has and has not been checked on it is in the runbook. SWD access and measurements are still open.
 
 **Baseline.** On 2026-12-26 the unit was updated through the official USB route to the `2026.07.21` MCU baseline (`NOR_53_L7870_N32P48F64_3G_E60`), and all hardware functions were verified working. The `2026.07.21` USB stick is retained as the stock restore stick.
 

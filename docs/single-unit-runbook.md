@@ -1,12 +1,14 @@
 # Single-unit bring-up and recovery runbook (N32G031 head unit)
 
-**This runbook approves nothing.** There is no spare board, so a failure happens to your only unit. Every step marked **WRITES** needs your own explicit go-ahead at that moment. Nothing here has been run on a physical unit.
+**This runbook approves nothing.** There is no spare board, so a failure happens to your only unit. Every step marked **WRITES** needs your own explicit go-ahead at that moment. Stage 4 has been carried out, and OpenFYT has since been installed over the same USB route and boots. Steps not listed as done under the baseline below have not been run.
 
 Labels: **[static]** read from vendor files or source, **[emulator]** run in the machine model, **[inferred]**, **[unknown]**.
 
 ## Current unit baseline (Stage 4 complete)
 
 The unit has been updated from its original `2023.10.19` build to the official **2026.07.21** MCU (`2026.07.21 17:25:34 NOR_53_L7870_N32P48F64_3G_E60_V:1.0_FYT`), and all core functions (power, sleep/wake, reverse, keys, brightness, sound/mute, amp, radio/DSP, handbrake, and fan) were verified working. That verified `FYTMCU` USB stick is kept untouched as the Stage 7 restore stick.
+
+On 2026-12-26 OpenFYT was installed over USB and boots. A build from that day made CAN volume keys stick; the fix has not been confirmed on the unit. Restoring the stock build afterwards (Stage 7) has not been tried.
 
 - The replacement firmware in `target/n32g031` was modeled and compared against this exact `2026.07.21` build.
 - **Take only the MCU files from any `2000x1200` package** (`Stm32ud.bin` and `lsec6318update`). Never copy `AllAppUpdateA13.bin` or `config.txt` from a `2000x1200` package onto a `1280x720` LVDS unit (`L10P8-LVDS_1280x720`). [inferred]
@@ -25,13 +27,13 @@ The unit has been updated from its original `2023.10.19` build to the official *
 
 | Route | How it writes | Needs | Status |
 |---|---|---|---|
-| A. Vendor USB upgrade (primary) | Recovery-mode updater sends `Stm32ud.bin` over the internal serial line | The official MCU package, a USB stick, a SoC that boots recovery | [static] only |
+| A. Vendor USB upgrade (primary) | Recovery-mode updater sends `Stm32ud.bin` over the internal serial line | The official MCU package, a USB stick, a SoC that boots recovery | Used on the unit for the 2026.07.21 update and for OpenFYT |
 | B. Factory MCU service (second software route) | Running Android service, main-module command 27, sub-command 3, file path | `android/OpenFYT-Companion.apk` (`org.openfyt.companion`, built via `./android/build.sh`) | Protocol [emulator], app built and JVM-tested, IPC path [static] (untested on hardware) |
 | C. Debug probe on SWD (only independent fallback) | Writes flash directly | Probe, board pads, read protection off, a dump from this unit | [unknown]. Writing by SWD has no tested procedure |
 
-A and B share the serial line, the resident bootloader and the SoC. They are not independent of each other. If the resident bootloader is damaged, only C remains. **There is no proven recovery route today.**
+A and B share the serial line, the resident bootloader and the SoC. They are not independent of each other. If the resident bootloader is damaged, only C remains. **Recovery from an image that does not run is still unproven**: route A has only been used from a working one.
 
-Without a spare board, no restore can be rehearsed first. The first write in stage 4 is also the first test of the route. Stopping after stage 3 is a valid result.
+Without a spare board, no restore can be rehearsed first. Each new image is therefore also a test of the way back.
 
 The stock update file holds the application only. It does not hold the resident bootloader (`0x08000000`–`0x08001FFF`), the original settings (from `0x0800F000`), option bytes or anything else specific to your unit. [static]
 
@@ -66,7 +68,7 @@ The stock update file holds the application only. It does not hold the resident 
 
 3. Open the unit with power removed. Photograph both sides of the board and the controller marking.
 
-**Go:** the controller is an N32G031 with 64 KB, the version text contains `_L7870_`, and it matches the 2023.10.19 build named above. **No-go:** a different controller or platform tag. If the unit shows another build, stop and update this runbook first. A dump from stage 3 would hold your exact application, but making an update file from a dump is untested.
+**Go:** the controller is an N32G031 with 64 KB, the version text contains `_L7870_`, and it shows the build named in the baseline above (originally `2023.10.19`). **No-go:** a different controller or platform tag. If the unit shows another build, stop and update this runbook first. A dump from stage 3 would hold your exact application, but making an update file from a dump is untested.
 
 ## Stage 2. Record the serial traffic (read-only)
 

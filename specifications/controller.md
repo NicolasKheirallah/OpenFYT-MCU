@@ -1,5 +1,7 @@
 # CTL-001 · Synthetic controller core
 
+> **Legacy prototype spec:** Applies only to the synthetic `prototype/` runtime. For the N32G031 head-unit firmware, see [head-unit.md](head-unit.md), [protocol.md](../docs/protocol.md), and [storage.md](../docs/storage.md).
+
 Draft, synthetic, unreviewed. This joins the [supervisor](supervisor.md) to filtered input, a bounded queue, a host link and reset evidence. It exercises M20–23, M25 and the portable part of M31 and M33. It drives no output. Every number and message here is invented.
 
 ## Input

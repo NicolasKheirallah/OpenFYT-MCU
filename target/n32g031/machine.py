@@ -23,7 +23,7 @@ RAM, RAM_SIZE = 0x20000000, 0x2000
 RETURN = 0x1FFF0000
 PORTS = {0x40010800: 'A', 0x40010C00: 'B', 0x40011000: 'C', 0x40011C00: 'F'}
 RCC, FMC, USART1, USART2 = 0x40021000, 0x40022000, 0x40013800, 0x40004400
-DMA, ADC, IWDG, TIM1, TIM6 = 0x40020000, 0x40020800, 0x40003000, 0x40012C00, 0x40001000
+DMA, ADC, IWDG, TIM1, TIM6, PWR = 0x40020000, 0x40020800, 0x40003000, 0x40012C00, 0x40001000, 0x40007000
 LPTIM = 0x40000C00
 EXTI, AFIO, REMAP = 0x40010400, 0x40010000, 0x40024C30
 SYSTICK, NVIC, SCB = 0xE000E010, 0xE000E100, 0xE000ED00
@@ -77,6 +77,7 @@ class Machine:
         self.now = 0.0
         self.log, self.sent, self.sent2 = [], bytearray(), bytearray()
         self.flash_ops, self.cut_after = 0, None
+        self.pvd_low, self.erase_ms = False, 0.0
         self.erases = [0] * (FLASH_SIZE // PAGE)
         self.resets, self.reset_cause = [], 'power'
         self.interrupts = {}
@@ -98,6 +99,8 @@ class Machine:
         self.rx, self.rx2 = bytearray(), bytearray()
         self.dma_sts = 0
         self.usart2_err, self.usart2_idle, self.usart2_sts_read = 0, False, False
+        self.usart1_idle, self.usart1_sts_read = False, False
+        self.usart2_rxdne_hold, self.usart2_peer_baud = False, None
         self.watchdog = None
         self.tx_credit, self.tx2_credit = 0.0, 2.0
         self.unlocked, self.key = False, 0
@@ -167,6 +170,10 @@ class Machine:
         self.erases[offset // PAGE] += 1
         self.log.append((self.now, 'erase', offset))
         self.flash_status |= 0x20
+        if self.erase_ms > 0:
+            self.now += self.erase_ms
+            if self.watchdog is not None:
+                self.watchdog += self.erase_ms
         self.uc.ctl_flush_tb()
 
     def pin(self, port, number):
@@ -218,8 +225,15 @@ class Machine:
             value = value & ~0x80 | (0 if self.unlocked else 0x80)
         elif block == USART1:
             value = self._usart_read(reg, value, self.rx)
-            if reg == 0 and self.uart_rate and self.tx_credit < 1:
-                value &= ~0xC0
+            if reg == 0:
+                if self.usart1_idle:
+                    value |= 0x10
+                    self.usart1_sts_read = True
+                if self.uart_rate and self.tx_credit < 1:
+                    value &= ~0xC0
+            elif reg == 4 and self.usart1_sts_read:
+                self.usart1_idle = False
+                self.usart1_sts_read = False
         elif block == USART2:
             value = self._usart2_read(reg, value)
         elif word == DMA:
@@ -240,6 +254,8 @@ class Machine:
             pass
         elif word == IWDG + 0xC:
             value = 0
+        elif word == PWR + 4:
+            value = 4 if (self.pvd_low and (regs.get(PWR, 0) & 0x10)) else 0
         return value >> (address & 3) * 8 & (1 << size * 8) - 1
 
     @staticmethod
@@ -255,12 +271,14 @@ class Machine:
             self.usart2_sts_read = True
             txde = 0x80 if (not self.uart2_rate or self.tx2_credit >= 1.0) else 0
             txc = 0x40 if (not self.uart2_rate or self.tx2_credit >= 2.0) else 0
-            return txde | txc | (0x20 if self.rx2 else 0) | (0x10 if self.usart2_idle else 0) | (self.usart2_err & 0x0E)
+            rxdne = 0x20 if (self.rx2 or self.usart2_rxdne_hold) else 0
+            return txde | txc | rxdne | (0x10 if self.usart2_idle else 0) | (self.usart2_err & 0x0E)
         if reg == 4:
             if self.usart2_sts_read:
                 self.usart2_idle = False
                 self.usart2_err = 0
                 self.usart2_sts_read = False
+            self.usart2_rxdne_hold = False
             return self.rx2.pop(0) if self.rx2 else 0
         return value
 
@@ -396,12 +414,21 @@ class Machine:
                     self.regs[channel + 4] = left
             else:
                 self.rx.append(value)
+        if data:
+            self.usart1_idle = True
+            self.usart1_sts_read = False
 
     def send(self, *payload):
         self.host(frame(bytes(payload)))
 
-    def bus(self, data, err=0, idle=False):
+    def bus(self, data, err=0, idle=False, rxdne_hold=False):
         """Deliver bytes to USART2 (DMA CH4 if enabled, else RX FIFO) and optionally assert error/IDLE."""
+        brcf = self.regs.get(USART2 + 8, 0)
+        if self.usart2_peer_baud and brcf:
+            hw_baud = 48000000.0 / brcf
+            if abs(hw_baud - self.usart2_peer_baud) / self.usart2_peer_baud > 0.05:
+                err |= 0x02
+                data = bytes((b ^ 0x55) for b in data)
         for value in data:
             channel = DMA + 0x44
             if (self.regs.get(channel, 0) & 1 and self.regs.get(channel + 0x10, 0) == 4
@@ -411,12 +438,16 @@ class Machine:
                 if left:
                     self.uc.mem_write(self.regs[channel + 12] + total - left, bytes([value]))
                     left -= 1
+                    if total >= 2 and left == total // 2:
+                        self.dma_sts |= 0x4000
                     if not left and self.regs[channel] & 0x20:
                         left = total
                         self.dma_sts |= 0x2000
                     self.regs[channel + 4] = left
             else:
                 self.rx2.append(value)
+        if rxdne_hold:
+            self.usart2_rxdne_hold = True
         if err:
             self.usart2_err |= err & 0x0E
             self.usart2_sts_read = False
@@ -526,6 +557,11 @@ class Machine:
             self.tim6_due = self.now
         if regs.get(EXTI + 0x14, 0) & regs.get(EXTI, 0) & 0xFFF0:
             irqs |= 1 << 8
+        dma4_cfg = regs.get(DMA + 0x44, 0)
+        if ((dma4_cfg & 2) and (self.dma_sts & 0x2000)) or ((dma4_cfg & 4) and (self.dma_sts & 0x4000)):
+            irqs |= 1 << 10
+        if self.usart1_idle and (regs.get(USART1 + 0xC, 0) & 0x10):
+            irqs |= 1 << 16
         ctrl1 = regs.get(USART2 + 0xC, 0)
         ctrl3 = regs.get(USART2 + 0x14, 0)
         if ((self.rx2 and (ctrl1 & 0x20))
@@ -609,3 +645,40 @@ class Machine:
         self.sent.clear()
         self.junk = junk
         return out
+
+
+class VirtualCanBox:
+    """Behavioral peer emulating a Raise (0x2E) or Hiworld (5A A5) CAN-box with 100 ms ACK retries."""
+
+    def __init__(self, machine, ack_timeout_ms=100.0, max_retries=4):
+        self.machine = machine
+        self.ack_timeout_ms = ack_timeout_ms
+        self.max_retries = max_retries
+        self.pending = None
+        self.sent_at = 0.0
+        self.attempts = 0
+        self.tx_cursor = len(machine.sent2)
+        self.acks_seen = 0
+        self.retransmits = 0
+
+    def send_frame(self, payload):
+        self.pending = bytes(payload)
+        self.sent_at = self.machine.now
+        self.attempts = 1
+        self.machine.bus(self.pending, idle=True)
+
+    def poll(self):
+        if len(self.machine.sent2) > self.tx_cursor:
+            chunk = bytes(self.machine.sent2[self.tx_cursor:])
+            self.tx_cursor = len(self.machine.sent2)
+            if 0xFF in chunk:
+                self.acks_seen += chunk.count(0xFF)
+                self.pending = None
+        if self.pending and (self.machine.now - self.sent_at) >= self.ack_timeout_ms:
+            if self.attempts < self.max_retries:
+                self.attempts += 1
+                self.retransmits += 1
+                self.sent_at = self.machine.now
+                self.machine.bus(self.pending, idle=True)
+            else:
+                self.pending = None

@@ -112,6 +112,18 @@ def test_inspect_capture(tmp):
     code, out, _ = run_cli('inspect-capture', '--host', str(hx), '--hex')
     assert code == 0 and 'Host up (60/56):   yes' in out and 'Trial prereq:      INCOMPLETE' in out, out
 
+    # CAN-box 0xE9 capture decoding, ACK count, and stuck-key repeat detection.
+    can_host = frame(b'\x67\x00\x96\x00') + frame(b'\x61\x12\x34') + frame(b'\xe9\xff')
+    key = bytes([0xE9, 0x2E, 0x20, 0x02, 0x01, 0x01, 0xDB])
+    bad = bytes([0xE9, 0x2E, 0x20, 0x02, 0x01, 0x01, 0x00])
+    can_mcu = frame(key) * 3 + frame(bad)
+    ch, cm = tmp / 'can_host.bin', tmp / 'can_mcu.bin'
+    ch.write_bytes(can_host)
+    cm.write_bytes(can_mcu)
+    code, out, _ = run_cli('inspect-capture', '--host', str(ch), '--mcu', str(cm))
+    assert code == 0 and 'crc_ok=3 bad=1' in out and 'acks=1' in out and 'stuck_repeats=1' in out, out
+    assert '38400' in out and '1234' in out, out
+
 
 def test_inspect_dump(tmp):
     dump = bytearray(b'\xff' * 65536)

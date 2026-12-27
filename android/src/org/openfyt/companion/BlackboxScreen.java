@@ -65,7 +65,7 @@ public final class BlackboxScreen {
         faultCard.addView(faultRegistersView);
 
         M3Components.addGap(ctx, faultCard, 10);
-        uartErrView = M3Components.tabularText(ctx, "UART2 framing errors: —", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        uartErrView = M3Components.tabularText(ctx, "UART2 bus errors (ORE/FE/NE): —", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         faultCard.addView(uartErrView);
         left.addView(faultCard);
 
@@ -173,6 +173,13 @@ public final class BlackboxScreen {
         }
     }
 
+    private OpenFytProtocol.StatusReport lastStatus;
+
+    public void updateStatus(OpenFytProtocol.StatusReport st) {
+        lastStatus = st;
+        if (lastBlackbox != null) updateBlackbox(lastBlackbox);
+    }
+
     public void updateBlackbox(OpenFytProtocol.BlackboxLog bb) {
         lastBlackbox = bb;
         boolean clean = bb.faultPc == 0 && bb.faultLr == 0;
@@ -181,9 +188,15 @@ public final class BlackboxScreen {
                 clean ? "No Faults" : "Fault Captured",
                 clean ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.ERROR_CONTAINER,
                 clean ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_ERROR_CONTAINER);
-        faultRegistersView.setText(String.format(Locale.US,
-                "PC: 0x%08X\nLR: 0x%08X", bb.faultPc, bb.faultLr));
-        uartErrView.setText(String.format(Locale.US, "UART2 framing errors: %d", bb.busErrors));
+        if (lastStatus != null) {
+            faultRegistersView.setText(String.format(Locale.US,
+                    "PC: 0x%08X · LR: 0x%08X\nSP: 0x%08X · IPSR: %d · Saves: %d",
+                    bb.faultPc, bb.faultLr, lastStatus.faultSp, lastStatus.faultIpsr, lastStatus.saves));
+        } else {
+            faultRegistersView.setText(String.format(Locale.US,
+                    "PC: 0x%08X\nLR: 0x%08X", bb.faultPc, bb.faultLr));
+        }
+        uartErrView.setText(String.format(Locale.US, "UART2 bus errors (ORE/FE/NE): %d", bb.busErrors));
 
         timelineHost.removeAllViews();
         timelineCountLabel.setText(String.format(Locale.US, "%d events", bb.events.size()));
@@ -222,10 +235,10 @@ public final class BlackboxScreen {
         } else if ("MUTE".equals(name)) {
             badgeBg = e.arg == 0 ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.SECONDARY_CONTAINER;
             badgeFg = e.arg == 0 ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_SECONDARY_CONTAINER;
-        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name)) {
+        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "BUS_LOST".equals(name) || "BUS_BAUD".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name)) {
             badgeBg = M3Tokens.WARNING_CONTAINER;
             badgeFg = M3Tokens.ON_WARNING_CONTAINER;
-        } else if ("BOOTLOADER".equals(name)) {
+        } else if ("BOOTLOADER".equals(name) || "OVERTEMP".equals(name)) {
             badgeBg = M3Tokens.ERROR_CONTAINER;
             badgeFg = M3Tokens.ON_ERROR_CONTAINER;
         }
@@ -266,29 +279,41 @@ public final class BlackboxScreen {
             if (arg == 1) return "Hardware key chord";
             return "Source " + arg;
         }
-        if ("BUS_ERR".equals(name)) return arg + " UART2 errors";
+        if ("BUS_ERR".equals(name)) return OpenFytProtocol.decodeBusErrArg(arg);
+        if ("BUS_LOST".equals(name)) return "Silent for " + arg + " s";
+        if ("BUS_BAUD".equals(name)) return (arg * 1200) + " bps";
         if ("CRANK_MUTE".equals(name)) return M3Components.formatSupplyVolts(arg) + " dip";
         if ("AMP".equals(name)) return OpenFytProtocol.decodeAmpReason(arg);
         if ("MUTE".equals(name)) return OpenFytProtocol.decodeMuteReason(arg);
+        if ("OVERTEMP".equals(name)) return arg + " °C SoC (overtemp)";
         return "Value " + arg;
     }
 
     private String buildExportText() {
         StringBuilder sb = new StringBuilder();
-        sb.append("OpenFYT Black-Box Report\n");
+        sb.append("{\n  \"schema\": \"openfyt.blackbox/1\",\n");
         if (lastFeatures != null) {
-            sb.append(String.format(Locale.US, "Firmware: %s (mask 0x%08X)\n", lastFeatures.version, lastFeatures.mask));
+            sb.append(String.format(Locale.US, "  \"firmware\": \"%s\",\n  \"feature_mask\": \"0x%08X\",\n",
+                    lastFeatures.version.replace("\"", "\\\""), lastFeatures.mask));
+        }
+        if (lastStatus != null) {
+            sb.append(String.format(Locale.US,
+                    "  \"image_id\": \"0x%08X\",\n  \"reset_flags\": \"0x%02X\",\n  \"fault_ipsr\": %d,\n  \"fault_sp\": \"0x%08X\",\n  \"uart1_errors\": {\"ore\": %d, \"fe\": %d, \"ovf\": %d},\n  \"flash_saves\": %d,\n  \"save_failures\": %d,\n",
+                    lastStatus.imageId, lastStatus.resetFlags, lastStatus.faultIpsr, lastStatus.faultSp,
+                    lastStatus.uartOre, lastStatus.uartFe, lastStatus.uartOvf, lastStatus.saves, lastStatus.saveFailures));
         }
         if (lastBlackbox != null) {
-            sb.append(String.format(Locale.US, "Fault PC: 0x%08X | LR: 0x%08X | UART2 Errors: %d\n",
+            sb.append(String.format(Locale.US, "  \"fault_pc\": \"0x%08X\",\n  \"fault_lr\": \"0x%08X\",\n  \"uart2_errors\": %d,\n  \"events\": [\n",
                     lastBlackbox.faultPc, lastBlackbox.faultLr, lastBlackbox.busErrors));
-            sb.append("Events (").append(lastBlackbox.events.size()).append("):\n");
-            for (OpenFytProtocol.EventEntry e : lastBlackbox.events) {
-                sb.append(String.format(Locale.US, "  %s  %-12s  %s (raw=%d)\n",
-                        formatSeconds(e.uptimeS), e.name(), formatEventDetail(e.name(), e.arg), e.arg));
+            for (int i = 0; i < lastBlackbox.events.size(); i++) {
+                OpenFytProtocol.EventEntry e = lastBlackbox.events.get(i);
+                sb.append(String.format(Locale.US, "    {\"uptime_s\": %d, \"code\": %d, \"name\": \"%s\", \"arg\": %d, \"detail\": \"%s\"}%s\n",
+                        e.uptimeS, e.code, e.name(), e.arg, formatEventDetail(e.name(), e.arg).replace("\"", "\\\""),
+                        i + 1 < lastBlackbox.events.size() ? "," : ""));
             }
+            sb.append("  ]\n}");
         } else {
-            sb.append("No black-box log loaded yet.\n");
+            sb.append("  \"events\": []\n}");
         }
         return sb.toString();
     }

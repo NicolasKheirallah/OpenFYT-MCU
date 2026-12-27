@@ -55,4 +55,6 @@ void trial_init(Trial *trial, uint32_t id);
 unsigned trial_tick(Trial *trial, bool counting, bool hosted, bool drained, uint8_t heard);
 /* State (0x80 added: no record can be kept), slices spent, slices allowed, hand-overs. */
 void trial_report(const Trial *trial, uint8_t out[4]);
+/* Ends the trial on a tool's say. False if that could not be stored. */
+bool trial_confirm(Trial *trial);
 #endif

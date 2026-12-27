@@ -26,6 +26,7 @@ public final class DashboardScreen {
         void onToggleBenchKeepAlive(boolean enabled);
         void onToggleTempFeed(boolean enabled);
         void onAudioMuteChanged(boolean muted);
+        void onLegacyMuteToggle();
         void onAmpChanged(boolean on);
         void onAntennaChanged(boolean on);
         void onFanChanged(boolean on);
@@ -36,6 +37,17 @@ public final class DashboardScreen {
     }
 
     public final LinearLayout root;
+
+    /** Shows switches as they were left; the caller restarts what they stand for. */
+    public void restoreSwitches(boolean autoPoll, boolean keepAlive) {
+        autoPollSwitch.setCheckedQuiet(autoPoll);
+        benchKeepAliveSwitch.setCheckedQuiet(keepAlive);
+    }
+
+    public void stopSwitches() {
+        restoreSwitches(false, false);
+        setTempFeedChecked(false);
+    }
     private final Context ctx;
 
     // Tile 1: Power & Uptime
@@ -47,7 +59,10 @@ public final class DashboardScreen {
     private final M3Components.StatusChip fanChip;
     private final M3Components.SwitchRow autoPollSwitch;
     private final M3Components.SwitchRow benchKeepAliveSwitch;
-    private final M3Components.SwitchRow keyBeepSwitch;
+    private final M3Components.SegmentedToggle keyBeepSwitch;
+    private final LinearLayout legacyMute;
+    private final TextView ampStateView;
+    private boolean audioBusy;
     private final M3Components.SwitchRow tempFeedSwitch;
 
     // Tile 3: Supply & Display
@@ -65,7 +80,6 @@ public final class DashboardScreen {
     private final M3Components.SegmentedToggle antToggle;
     private final M3Components.SegmentedToggle fanToggle;
     private final TextView[] gainButtons = new TextView[4];
-    private int selectedGain = -1;
     private final M3Components.SliderRow brightnessSlider;
 
     // Collapsible Raw Diagnostics with animated vector chevron
@@ -173,10 +187,12 @@ public final class DashboardScreen {
         LinearLayout audioCol = new LinearLayout(ctx);
         audioCol.setOrientation(LinearLayout.VERTICAL);
         audioCol.setLayoutParams(M3Components.weightParams(1f, 0));
-        audioCol.addView(M3Components.text(ctx, "Speaker Output", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
+        audioCol.addView(M3Components.text(ctx, "User mute request", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
         M3Components.addGap(ctx, audioCol, 6);
-        audioToggle = new M3Components.SegmentedToggle(ctx, "Unmuted", "Muted", false, actions::onAudioMuteChanged);
+        audioToggle = new M3Components.SegmentedToggle(ctx, "Off", "On", false, actions::onAudioMuteChanged);
         audioCol.addView(audioToggle.root);
+        legacyMute = M3Components.outlinedButton(ctx, "Toggle user mute", 0, v -> actions.onLegacyMuteToggle());
+        audioCol.addView(legacyMute);
         muteReasonView = M3Components.tabularText(ctx, "Mute state: awaiting diagnostics", M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, false);
         muteReasonView.setPadding(M3Tokens.dp(ctx, 4), M3Tokens.dp(ctx, 6), 0, 0);
         audioCol.addView(muteReasonView);
@@ -186,10 +202,13 @@ public final class DashboardScreen {
         LinearLayout ampCol = new LinearLayout(ctx);
         ampCol.setOrientation(LinearLayout.VERTICAL);
         ampCol.setLayoutParams(M3Components.weightParams(1f, M3Tokens.dp(ctx, 14)));
-        ampCol.addView(M3Components.text(ctx, "External Amplifier", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
+        ampCol.addView(M3Components.text(ctx, "External amplifier request", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
         M3Components.addGap(ctx, ampCol, 6);
         ampToggle = new M3Components.SegmentedToggle(ctx, "AMP ON", "AMP OFF", false, off -> actions.onAmpChanged(!off));
         ampCol.addView(ampToggle.root);
+        ampStateView = M3Components.tabularText(ctx, "", M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, false);
+        ampStateView.setPadding(M3Tokens.dp(ctx, 4), M3Tokens.dp(ctx, 6), 0, 0);
+        ampCol.addView(ampStateView);
         toggleRow.addView(ampCol);
 
         controlCard.addView(toggleRow);
@@ -240,13 +259,13 @@ public final class DashboardScreen {
             btn.setClickable(true);
             btn.setFocusable(true);
             btn.setMinWidth(M3Tokens.dp(ctx, 56));
-            btn.setMinimumHeight(M3Tokens.dp(ctx, 44));
+            btn.setMinimumHeight(M3Tokens.dp(ctx, 56));
             btn.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 6), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 6));
             btn.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                setGainSelected(level);
                 actions.onGainChanged(level);
             });
+            btn.setContentDescription("Audio gain " + g);
             gainButtons[g] = btn;
             gainBar.addView(btn);
         }
@@ -283,12 +302,9 @@ public final class DashboardScreen {
         controlCard.addView(benchKeepAliveSwitch.root);
         M3Components.addGap(ctx, controlCard, 10);
 
-        keyBeepSwitch = new M3Components.SwitchRow(
-                ctx,
-                "Panel Key-Beep Buzzer",
-                "Enables or mutes tactile panel buzzer clicks on the MCU (01 00 53/54)",
-                true,
-                actions::onKeyBeepChanged);
+        controlCard.addView(M3Components.text(ctx, "Panel buzzer · Independent of speaker mute",
+                M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
+        keyBeepSwitch = new M3Components.SegmentedToggle(ctx, "Buzzer off", "Buzzer on", false, actions::onKeyBeepChanged);
         controlCard.addView(keyBeepSwitch.root);
         M3Components.addGap(ctx, controlCard, 10);
 
@@ -308,7 +324,7 @@ public final class DashboardScreen {
         LinearLayout rawHeader = rowBetween();
         rawHeader.setClickable(true);
         rawHeader.setFocusable(true);
-        rawHeader.setMinimumHeight(M3Tokens.dp(ctx, 44));
+        rawHeader.setMinimumHeight(M3Tokens.dp(ctx, 56));
         rawHeader.addView(M3Components.text(ctx, "Raw ADC, GPIO, Health & FYT Diagnostics", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
 
         LinearLayout rawRight = new LinearLayout(ctx);
@@ -341,12 +357,45 @@ public final class DashboardScreen {
 
         rawHeader.setOnClickListener(v -> toggleRawDrawer());
         root.addView(rawCard);
+        clearAudio();
+    }
+
+    public void audioBusy(boolean busy) {
+        audioBusy = busy;
+        boolean enabled = !busy && lastDiag != null;
+        audioToggle.enable(enabled && lastDiag.extendedAudio);
+        legacyMute.setEnabled(enabled);
+        ampToggle.enable(enabled);
+        antToggle.enable(enabled);
+        fanToggle.enable(enabled);
+        keyBeepSwitch.enable(enabled);
+        for (TextView button : gainButtons) button.setEnabled(enabled);
+    }
+
+    public void setBeep(Boolean enabled) {
+        keyBeepSwitch.setRightSelected(enabled);
+    }
+
+    public void clearAudio() {
+        lastDiag = null;
+        audioToggle.root.setVisibility(View.VISIBLE);
+        legacyMute.setVisibility(View.GONE);
+        audioToggle.setRightSelected(null);
+        ampToggle.setRightSelected(null);
+        antToggle.setRightSelected(null);
+        fanToggle.setRightSelected(null);
+        setBeep(null);
+        setGainSelected(-1);
+        muteReasonView.setText("Unknown · Refresh diagnostics");
+        ampStateView.setText("PB13 unknown");
+        audioBusy(audioBusy);
+        rebuildRawDiag();
     }
 
     private void setGainSelected(int gain) {
-        selectedGain = gain;
         for (int i = 0; i < gainButtons.length; i++) {
             boolean sel = (i == gain);
+            gainButtons[i].setSelected(sel);
             gainButtons[i].setBackground(M3Components.rippleSurface(
                     ctx, sel ? M3Tokens.PRIMARY_CONTAINER : Color.TRANSPARENT,
                     M3Tokens.RIPPLE_ON_DARK, M3Tokens.R_PILL, 0, 0));
@@ -407,6 +456,11 @@ public final class DashboardScreen {
         rebuildRawDiag();
     }
 
+    public void updateFanMode(int mode, boolean hot) {
+        String label = mode == 2 ? "Fail-safe · No fresh temperature" : mode == 1 ? "Automatic · Feed active" : "Manual";
+        thermalSub.setText(label + (hot ? " · High temperature" : ""));
+    }
+
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
         lastDiag = d;
         thermalValue.setText(String.format(Locale.US, "%d °C", d.socTemp));
@@ -415,9 +469,7 @@ public final class DashboardScreen {
                 d.fanOn() ? "Fan ON" : "Fan OFF",
                 d.fanOn() ? M3Tokens.TERTIARY_CONTAINER : M3Tokens.SURFACE_CONTAINER_HIGH,
                 d.fanOn() ? M3Tokens.ON_TERTIARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
-        thermalSub.setText(d.fanOn()
-                ? "Active cooling engaged · Closed-loop MCU control"
-                : "Passive cooling · Below fan activation threshold");
+        thermalSub.setText("Waiting for fan mode");
 
         supplyValue.setText(String.format(Locale.US, "%d%% Backlight", d.backlight));
         accChip.update(ctx,
@@ -429,31 +481,30 @@ public final class DashboardScreen {
                 "Supply %s · Light %d ADC · Reverse %s · ANT %s",
                 M3Components.formatSupplyVolts(d.supply), d.light, d.reverse() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF"));
 
-        audioToggle.setRightSelected(!d.unmuted());
-        ampToggle.setRightSelected(!d.ampOn());
+        audioToggle.root.setVisibility(d.extendedAudio ? View.VISIBLE : View.GONE);
+        legacyMute.setVisibility(d.extendedAudio ? View.GONE : View.VISIBLE);
+        audioToggle.setRightSelected(d.extendedAudio ? d.userMuted() : null);
+        ampToggle.setRightSelected(d.extendedAudio ? !d.ampRequested() : null);
         antToggle.setRightSelected(!d.antOn());
         fanToggle.setRightSelected(!d.fanOn());
         brightnessSlider.setValue(d.backlight, false);
-
-        if (d.hasAudioDiag) {
-            if (d.gain != selectedGain) setGainSelected(d.gain);
-            String reason = OpenFytProtocol.decodeMuteReason(d.muteReason);
-            boolean silent = d.muteReason != 0 || d.secondMute();
-            muteReasonView.setText(!silent ? "Mute state: Unmuted"
-                    : d.muteReason == 0 ? "Muted (second mute, PA13)"
-                    : String.format(Locale.US, "Muted (%s · 0x%02X)", reason, d.muteReason));
-            muteReasonView.setTextColor(!silent ? M3Tokens.ON_SURFACE_VARIANT : M3Tokens.WARNING);
-        } else {
-            muteReasonView.setText(d.unmuted() ? "Mute state: Unmuted" : "Mute state: Muted");
-            muteReasonView.setTextColor(M3Tokens.ON_SURFACE_VARIANT);
-        }
+        setGainSelected(d.hasAudioDiag ? d.gain : -1);
+        muteReasonView.setText(d.gates());
+        muteReasonView.setTextColor(!d.unmuted() || d.secondMute() ? M3Tokens.WARNING : M3Tokens.ON_SURFACE_VARIANT);
+        ampStateView.setText(d.amplifier());
+        audioBusy(audioBusy);
 
         if (d.hasCanStats) {
             canValue.setText(String.format(Locale.US, "%d bps", d.baud));
-            boolean ok = d.busErrors == 0 && d.canDamaged == 0;
+            int dropped = d.canRxDropped + d.canTxDropped;
+            boolean ok = d.busErrors == 0 && d.canDamaged == 0 && dropped == 0;
+            String chipLabel = ok ? "0 errors"
+                    : d.busErrors > 0 ? (d.busErrors + " err")
+                    : dropped > 0 ? (dropped + " dropped")
+                    : (d.canDamaged + " bad");
             canChip.update(ctx,
                     ok ? R.drawable.ic_check_circle : R.drawable.ic_warning,
-                    ok ? "0 errors" : (d.busErrors + " err"),
+                    chipLabel,
                     ok ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
                     ok ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
             if (d.hasCanTotals) {
@@ -496,13 +547,16 @@ public final class DashboardScreen {
                     d.supply, d.light, d.panel0, d.panel1, d.knob,
                     d.steering[0], d.steering[1], d.steering[2], d.steering[3], d.steering[4], d.steering[5],
                     d.acc() ? "ON" : "OFF", d.reverse() ? "ON" : "OFF", d.fanOn() ? "ON" : "OFF",
-                    d.unmuted() ? "ON" : "MUTE", d.ampOn() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF",
+                    d.unmuted() ? "ON" : "MUTE", d.ampOn() ? "HIGH" : "NOT HIGH", d.antOn() ? "ON" : "OFF",
                     d.backlight, d.socTemp, d.busErrors));
-            if (d.hasAudioDiag) {
-                raw.append(String.format(Locale.US,
-                        "\nAudio: gain=%d | mute_reason=0x%02X (%s)",
-                        d.gain, d.muteReason, OpenFytProtocol.decodeMuteReason(d.muteReason)));
-            }
+            raw.append(String.format(Locale.US, "\nHandbrake=%s | SUPPLY=%s HOST=%s PANEL=%s ACC_OUT=%s",
+                    d.handbrake() ? "ON" : "OFF", d.supplyHeld() ? "ON" : "OFF", d.hostPowered() ? "ON" : "OFF",
+                    d.panelOn() ? "ON" : "OFF", d.accOut() ? "ON" : "OFF"));
+            raw.append("\nAudio: ").append(d.gates()).append(" | ").append(d.amplifier());
+            if (d.hasAudioDiag) raw.append(String.format(Locale.US, " | gain=%d | mute_reason=0x%02X", d.gain, d.muteReason));
+            if (d.extendedAudio) raw.append(String.format(Locale.US,
+                    "\nUser mute=%s | Buzzer=%s | AMP request=%s | Source=0x%02X | Call=%d | %s",
+                    d.userMuted(), d.beepEnabled(), d.ampRequested(), d.source, d.call, d.storageStatus()));
             if (d.hasCanStats) {
                 raw.append(String.format(Locale.US,
                         "\nCAN UART2: %d bps | RX %d B | TX %d B | ORE %d FE %d NE %d OVF %d",

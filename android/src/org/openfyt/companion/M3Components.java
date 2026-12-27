@@ -272,7 +272,7 @@ public final class M3Components {
             root.setGravity(Gravity.CENTER_VERTICAL);
             root.setClickable(true);
             root.setFocusable(true);
-            root.setMinimumHeight(M3Tokens.dp(ctx, 44));
+            root.setMinimumHeight(M3Tokens.dp(ctx, 56));
             int px = M3Tokens.dp(ctx, 14);
             int py = M3Tokens.dp(ctx, 8);
             root.setPadding(px, py, px, py);
@@ -316,7 +316,7 @@ public final class M3Components {
         private final ImageView leftCheck, rightCheck;
         private final TextView leftLabel, rightLabel;
         private final Context ctx;
-        private boolean rightSelected;
+        private Boolean rightSelected;
 
         public SegmentedToggle(Context ctx, String leftText, String rightText, boolean initialRight, BoolListener onChanged) {
             this.ctx = ctx;
@@ -347,12 +347,10 @@ public final class M3Components {
 
             leftBtn.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                setRightSelected(false);
                 if (onChanged != null) onChanged.onCheckedChanged(false);
             });
             rightBtn.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                setRightSelected(true);
                 if (onChanged != null) onChanged.onCheckedChanged(true);
             });
             applyState();
@@ -364,7 +362,7 @@ public final class M3Components {
             b.setGravity(Gravity.CENTER);
             b.setClickable(true);
             b.setFocusable(true);
-            b.setMinimumHeight(M3Tokens.dp(ctx, 44));
+            b.setMinimumHeight(M3Tokens.dp(ctx, 56));
             b.setPadding(M3Tokens.dp(ctx, 14), M3Tokens.dp(ctx, 8), M3Tokens.dp(ctx, 14), M3Tokens.dp(ctx, 8));
 
             ImageView chk = iconView(ctx, R.drawable.ic_check_circle, 16, M3Tokens.ON_PRIMARY_CONTAINER);
@@ -380,22 +378,32 @@ public final class M3Components {
             return b;
         }
 
-        public void setRightSelected(boolean right) {
+        public void setRightSelected(Boolean right) {
             this.rightSelected = right;
             applyState();
         }
 
-        private void applyState() {
-            leftCheck.setVisibility(!rightSelected ? View.VISIBLE : View.GONE);
-            leftBtn.setBackground(rippleSurface(ctx, !rightSelected ? M3Tokens.PRIMARY_CONTAINER : Color.TRANSPARENT,
-                    M3Tokens.RIPPLE_ON_DARK, M3Tokens.R_PILL, 0, 0));
-            leftLabel.setTextColor(!rightSelected ? M3Tokens.ON_PRIMARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
+        public void enable(boolean enabled) {
+            leftBtn.setEnabled(enabled);
+            rightBtn.setEnabled(enabled);
+            root.setAlpha(enabled ? 1f : .55f);
+        }
 
-            rightCheck.setVisibility(rightSelected ? View.VISIBLE : View.GONE);
-            rightCheck.setImageTintList(ColorStateList.valueOf(M3Tokens.ON_SECONDARY_CONTAINER));
-            rightBtn.setBackground(rippleSurface(ctx, rightSelected ? M3Tokens.SECONDARY_CONTAINER : Color.TRANSPARENT,
+        private void applyState() {
+            boolean left = Boolean.FALSE.equals(rightSelected);
+            boolean right = Boolean.TRUE.equals(rightSelected);
+            leftBtn.setSelected(left);
+            rightBtn.setSelected(right);
+            leftCheck.setVisibility(left ? View.VISIBLE : View.GONE);
+            leftBtn.setBackground(rippleSurface(ctx, left ? M3Tokens.PRIMARY_CONTAINER : Color.TRANSPARENT,
                     M3Tokens.RIPPLE_ON_DARK, M3Tokens.R_PILL, 0, 0));
-            rightLabel.setTextColor(rightSelected ? M3Tokens.ON_SECONDARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
+            leftLabel.setTextColor(left ? M3Tokens.ON_PRIMARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
+
+            rightCheck.setVisibility(right ? View.VISIBLE : View.GONE);
+            rightCheck.setImageTintList(ColorStateList.valueOf(M3Tokens.ON_SECONDARY_CONTAINER));
+            rightBtn.setBackground(rippleSurface(ctx, right ? M3Tokens.SECONDARY_CONTAINER : Color.TRANSPARENT,
+                    M3Tokens.RIPPLE_ON_DARK, M3Tokens.R_PILL, 0, 0));
+            rightLabel.setTextColor(right ? M3Tokens.ON_SECONDARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
         }
     }
 
@@ -513,6 +521,7 @@ public final class M3Components {
             root.addView(texts);
 
             toggle = new Switch(ctx);
+            toggle.setContentDescription(title);
             toggle.setChecked(initial);
             styleSwitch(toggle);
             toggle.setOnCheckedChangeListener((btn, isChecked) -> {
@@ -602,6 +611,7 @@ public final class M3Components {
             controls.addView(minusBtn);
 
             seekBar = new SeekBar(ctx);
+            seekBar.setContentDescription(title);
             int stepsCount = Math.max(1, (max - min) / this.step);
             seekBar.setMax(stepsCount);
             seekBar.setProgress((this.value - min) / this.step);
@@ -671,6 +681,7 @@ public final class M3Components {
         public int getValue() { return value; }
 
         public void setValue(int v, boolean notify) {
+            if (!notify && seekBar.isPressed()) return;   // Do not pull the thumb from under a finger.
             value = clamp(v);
             suppress = true;
             seekBar.setProgress((value - min) / step);

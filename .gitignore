@@ -8,3 +8,4 @@
 *.map
 .env*
 __pycache__/
+*.apk.idsig

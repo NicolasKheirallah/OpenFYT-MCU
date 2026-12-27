@@ -1,5 +1,6 @@
 # OpenFYT MCU engineering audit
 
+> Historical: this reviews f952298, before the N32G031 application existed. See [status](status.md) for the current state.
 Reviewed reference commit f952298 and the local MCU Desk 0.3 integration. This is a review of the available source and synthetic tests. The project produces a host executable and native Android simulation library. It has no controller target. There is no basis yet for a firmware completion percentage, flash headroom claim or deployment date.
 
 ## What to preserve

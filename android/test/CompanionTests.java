@@ -86,7 +86,23 @@ public final class CompanionTests {
         assert OpenFytProtocol.EVENT_NAMES[12].equals("CRANK_MUTE");
         assert OpenFytProtocol.EVENT_NAMES[13].equals("AMP");
         assert OpenFytProtocol.EVENT_NAMES[14].equals("MUTE");
-        assert OpenFytProtocol.FEATURE_NAMES.length == 10;
+        assert OpenFytProtocol.FEATURE_NAMES.length == 22;
+        assert OpenFytProtocol.EVENT_NAMES[16].equals("BUS_LOST");
+        assert OpenFytProtocol.EVENT_NAMES[17].equals("BUS_BAUD");
+        assert OpenFytProtocol.decodeBusErrArg((2 << 6) | 16).equals("FE ×16");
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{0x2E, 0x20, 2, 1, 1, (byte) 0xDB}).contains("CRC OK");
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{0x5A, (byte) 0xA5, 3, 0x12, 1, 2, 3, 0x1A}).contains("CRC OK");
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xFF}).equals("ACK (FF)");
+        byte[] f5s = new byte[56];
+        f5s[0] = (byte) 0xF5; f5s[1] = 0; f5s[2] = 0x12; f5s[3] = 0x34; f5s[4] = 5;
+        f5s[7] = (byte) 0x96; f5s[11] = (byte) 0x96; f5s[14] = 1; f5s[15] = 1; f5s[17] = 1;
+        f5s[23] = 9; f5s[29] = 4; f5s[39] = 42;
+        OpenFytProtocol.CanStatus cs = OpenFytProtocol.decodeCanStatus(f5s);
+        assert cs != null && cs.protoHi == 0x12 && cs.protoLo == 0x34 && cs.hwBaud == 38400
+                && cs.rxFrames == 9 && cs.autoAcks == 4 && cs.dmaHwm == 42;
+        byte[] f5t = new byte[]{(byte) 0xF5, 1, 0, 0, 10, 1, 0x2E, 0x20, 2, 1, 1, (byte) 0xDB};
+        OpenFytProtocol.CanTapFrame tap = OpenFytProtocol.decodeCanTap(f5t);
+        assert tap != null && !tap.tx && tap.tsMs == 10 && tap.data.length == 6;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAmp(true)).payloads.get(0)[2] == 0x57;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAntenna(true)).payloads.get(0)[2] == 0x63;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdAntenna(false)).payloads.get(0)[2] == 0x62;
@@ -137,6 +153,217 @@ public final class CompanionTests {
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(f4Payload);
         assert fi != null && fi.mask == 0x1FFL && fi.version.equals("OF");
 
+        rejectsAndWarnings(goodStock);
+        framing();
+        limits();
+        githubReleases();
         System.out.println("CompanionTests: all assertions passed");
+    }
+
+    /** Puts the additive checksum back after a test has changed an image. */
+    private static byte[] resum(byte[] img) {
+        int sum = 0;
+        for (int i = 0; i < img.length - 1; i++) sum = (sum + (img[i] & 0xFF)) & 0xFF;
+        img[img.length - 1] = (byte) ((0xFF - sum) & 0xFF);
+        return img;
+    }
+
+    private static boolean refused(byte[] img, String why) {
+        UpdateValidator.Result r = UpdateValidator.validateBytes(img);
+        return !r.valid && r.error.contains(why);
+    }
+
+    private static void rejectsAndWarnings(byte[] good) {
+        assert refused(Arrays.copyOf(good, 0x340), "too small");
+        assert refused(resum(Arrays.copyOf(good, 0xE002)), "56 KiB");
+        byte[] bad = good.clone();
+        bad[0x200] ^= 1;
+        assert refused(resum(bad), "Family");
+        for (long sp : new long[]{0x20000000L, 0x20002004L}) {
+            bad = good.clone();
+            putU32Le(bad, 0, sp);
+            assert refused(resum(bad), "vectors");
+        }
+        for (long pc : new long[]{0x08002100L, 0x08001001L, 0x08010001L}) {
+            bad = good.clone();
+            putU32Le(bad, 4, pc);
+            assert refused(resum(bad), "vectors");
+        }
+        UpdateValidator.Result r = UpdateValidator.validateBytes(
+                makeStockImage("2025.06.04 NOR_53_L7870_N32P48F64_3G_V:1.0_FYT"));
+        assert r.valid && r.warnings.size() == 2;
+
+        byte[] own = openFytImage(0x2000);
+        assert UpdateValidator.validateBytes(own).valid && UpdateValidator.validateBytes(own).isOpenFyt;
+        bad = own.clone();
+        bad[0x1000] ^= 1;
+        assert refused(resum(bad), "CRC-32");
+        bad = own.clone();
+        putU32Le(bad, UpdateValidator.CHECK_AT + 4, 0x1000);
+        assert refused(resum(bad), "CRC-32");
+        assert UpdateValidator.validateBytes(openFytImage(0xC000)).valid;
+        assert refused(openFytImage(0xC001), "48 KiB");
+    }
+
+    private static byte[] openFytImage(int appLen) {
+        byte[] stock = makeStockImage("OpenFYT _L7870_ test");
+        byte[] img = new byte[appLen + 1];
+        System.arraycopy(stock, 0, img, 0, stock.length - 1);
+        System.arraycopy(UpdateValidator.MAGIC, 0, img, UpdateValidator.CHECK_AT, 4);
+        putU32Le(img, UpdateValidator.CHECK_AT + 4, appLen);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(img, 0, UpdateValidator.CHECK_END - 4);
+        crc.update(img, UpdateValidator.CHECK_END, appLen - UpdateValidator.CHECK_END);
+        putU32Le(img, UpdateValidator.CHECK_END - 4, crc.getValue());
+        return resum(img);
+    }
+
+    private static void framing() {
+        byte[] one = OpenFytProtocol.cmdBrightness(10), two = OpenFytProtocol.cmdGain(2);
+        byte[] stream = new byte[3 + one.length + two.length];
+        stream[0] = 1; stream[1] = (byte) 0x88; stream[2] = 7;
+        System.arraycopy(one, 0, stream, 3, one.length);
+        System.arraycopy(two, 0, stream, 3 + one.length, two.length);
+        OpenFytProtocol.ParseResult r = OpenFytProtocol.parseFrames(stream);
+        assert r.payloads.size() == 2 && r.leftover.length == 0;
+        for (int cut = 1; cut < one.length; cut++) {
+            // Junk before an unfinished frame is dropped, the frame itself is kept.
+            byte[] part = new byte[2 + cut];
+            System.arraycopy(one, 0, part, 2, cut);
+            r = OpenFytProtocol.parseFrames(part);
+            assert r.payloads.isEmpty() && r.leftover.length == cut : cut;
+        }
+        byte[] damaged = one.clone();
+        damaged[damaged.length - 1] ^= 1;
+        r = OpenFytProtocol.parseFrames(damaged);
+        assert r.payloads.isEmpty() && r.leftover.length == 0;
+        for (int len : new int[]{0, 301}) {
+            r = OpenFytProtocol.parseFrames(new byte[]{(byte) 0x88, 0x55, (byte) (len >> 8), (byte) len, 0, 0});
+            assert r.payloads.isEmpty() && r.leftover.length == 0;
+        }
+    }
+
+    private static void limits() {
+        int[] base = OpenFytProtocol.Policy.defaults().raw;
+        int[][] highest = {{0, 105}, {1, 115}, {8, 100}, {15, 100}, {17, 50}, {18, 50}, {19, 100}, {20, 50}};
+        for (int[] at : highest) {
+            int[] p = base.clone();
+            p[at[0]] = at[1];
+            if (at[0] == 0) p[1] = at[1];
+            assert OpenFytProtocol.validatePolicyValues(p) == null : at[0];
+            p[at[0]] = at[1] + 1;
+            if (at[0] == 0) p[1] = at[1] + 1;
+            assert OpenFytProtocol.validatePolicyValues(p) != null : at[0];
+        }
+        byte[] reply = new byte[26];
+        reply[0] = (byte) 0xF1; reply[2] = 80;
+        assert OpenFytProtocol.Policy.decode(reply).raw[0] == 80;
+        assert OpenFytProtocol.Policy.decode(Arrays.copyOf(reply, 25)) == null;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdRgb(1, 2, 3, 4)).payloads.get(0)[5] == 4;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdSocTemp(999)).payloads.get(0)[2] == (byte) 150;
+        assert new OpenFytProtocol.HealthReport(0, 0, 0, 0, 0, 0, 0, 0, 0, true, 2, 1, 8, 0)
+                .trialSummary().startsWith("retrying");
+        byte[] diag = new byte[58];
+        diag[0] = (byte) 0xF2; diag[1] = 1; diag[2] = (byte) OpenFytProtocol.FLASH_SUPPLY_MIN; diag[13] = 5;
+        OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(diag);
+        assert d.handbrake() && OpenFytProtocol.canFlash(d, 0) && !OpenFytProtocol.canFlash(d, 5000);
+        diag[2]--;
+        assert !OpenFytProtocol.canFlash(OpenFytProtocol.decodeDiag(diag), 0);
+
+        // 68-byte F2 extended audio diagnostics
+        byte[] ext = Arrays.copyOf(diag, 68);
+        ext[58] = 0x31; ext[59] = 3; ext[60] = 0x0E; ext[61] = 0; ext[66] = 4; ext[67] = 1;
+        OpenFytProtocol.DiagSnapshot ed = OpenFytProtocol.decodeDiag(ext);
+        assert ed != null && ed.extendedAudio && ed.userMuted() && ed.beepEnabled() && ed.ampRequested();
+        assert ed.ampState == 3 && ed.pa13Cause == 4 && ed.settingsState == 1;
+
+        // 23-byte F4 05 status with wear-budget saves counter
+        byte[] st23 = new byte[23];
+        st23[0] = (byte) 0xF4; st23[1] = 5; st23[18] = 2; st23[19] = 1; st23[20] = 3; st23[21] = 0; st23[22] = 42;
+        OpenFytProtocol.StatusReport sr = OpenFytProtocol.decodeStatus(st23);
+        assert sr != null && sr.fanMode == 2 && sr.overtemp && sr.saveFailures == 3 && sr.hasSaves && sr.saves == 42;
+
+        // 22-bit F4 02 capability mask
+        byte[] feat = new byte[]{(byte) 0xF4, 2, 0, 0x3F, (byte) 0xFF, (byte) 0xFF, 'O', 'K'};
+        OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(feat);
+        assert fi != null && fi.mask == 0x003FFFFFL && OpenFytProtocol.FEATURE_NAMES.length == 22;
+        assert OpenFytProtocol.CAN_PROFILES.length == 13;
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xA5, 0x5A, 2, 0x20, 1, 1, (byte) 0xDC}).contains("A55A");
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xFD, 5, 0x24, 1, 0, 0x20}).contains("FD");
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{0x02, 0x24, 1, 0x25, 0x03}).contains("STX");
+        assert OpenFytProtocol.decodeCanFrame("t12320102\r".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).contains("SLCAN");
+
+        // Version/downgrade/variant comparison
+        String cur = "2026.07.21 17:25:34 NOR_53_L7870_N32P48F64_3G_E60_V:1.0_FYT";
+        assert UpdateValidator.compareVersions(cur, cur).size() == 1;
+        java.util.List<String> cmp = UpdateValidator.compareVersions(cur, "2025.06.04 SHTU_53_L7870_N32P48F64_3G_V:1.0_FYT");
+        assert cmp.size() == 3;
+
+        // Steering key macros (F4 06 / F4 07)
+        byte[] mset = OpenFytProtocol.parseFrames(OpenFytProtocol.cmdMacroSet(0, 3, 2, 6, 5)).payloads.get(0);
+        assert (mset[0] & 0xFF) == 0xF4 && mset[1] == 7 && mset[2] == 0 && mset[3] == 3 && mset[5] == 6 && mset[6] == 5;
+        byte[] mraw = new byte[34];
+        mraw[0] = (byte) 0xF4; mraw[1] = 6;
+        mraw[2] = 3; mraw[3] = 2; mraw[4] = 6; mraw[5] = 5;
+        java.util.List<OpenFytProtocol.MacroEntry> macros = OpenFytProtocol.decodeMacros(mraw);
+        assert macros != null && macros.size() == 8 && macros.get(0).active() && !macros.get(1).active();
+        assert macros.get(0).describe().contains("remap");
+    }
+
+    private static void githubReleases() {
+        assert GitHubReleaseChecker.isNewerVersion("companion-v0.3.0", "0.2.0");
+        assert GitHubReleaseChecker.isNewerVersion("v0.2.1", "0.2.0");
+        assert !GitHubReleaseChecker.isNewerVersion("companion-v0.2.0", "0.2.0");
+        assert !GitHubReleaseChecker.isNewerVersion("companion-v0.1.9", "0.2.0");
+
+        assert GitHubReleaseChecker.isAllowedUrl("https://api.github.com/repos/NicolasKheirallah/OpenFYT-MCU/releases");
+        assert GitHubReleaseChecker.isAllowedUrl("https://objects.githubusercontent.com/github-production-release-asset/123");
+        assert !GitHubReleaseChecker.isAllowedUrl("http://github.com/NicolasKheirallah/OpenFYT-MCU/releases");
+        assert !GitHubReleaseChecker.isAllowedUrl("https://evil.example.com/Stm32ud.bin");
+
+        String sample = "["
+                + "{\"tag_name\":\"draft-v9.9.9\",\"draft\":true,\"assets\":[]},"
+                + "{\"tag_name\":\"mcu-v0.5.0\",\"name\":\"OpenFYT MCU v0.5.0\",\"draft\":false,\"prerelease\":false,"
+                + "\"html_url\":\"https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/mcu-v0.5.0\","
+                + "\"published_at\":\"2026-12-27T00:00:00Z\",\"assets\":["
+                + "{\"name\":\"Stm32ud.bin\",\"browser_download_url\":\"https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/download/mcu-v0.5.0/Stm32ud.bin\",\"size\":36000},"
+                + "{\"name\":\"Stm32ud_E60.bin\",\"browser_download_url\":\"https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/download/mcu-v0.5.0/Stm32ud_E60.bin\",\"size\":36000}"
+                + "]},"
+                + "{\"tag_name\":\"companion-v0.3.0\",\"name\":\"Companion v0.3.0\",\"draft\":false,\"prerelease\":false,"
+                + "\"html_url\":\"https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.3.0\","
+                + "\"published_at\":\"2026-12-26T12:00:00Z\",\"assets\":["
+                + "{\"name\":\"OpenFYT-Companion.apk\",\"browser_download_url\":\"https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/download/companion-v0.3.0/OpenFYT-Companion.apk\",\"size\":120000}"
+                + "]}"
+                + "]";
+        try {
+            java.util.List<GitHubReleaseChecker.Release> rels = GitHubReleaseChecker.parseReleasesJson(sample);
+            assert rels.size() == 2;
+            GitHubReleaseChecker.CheckResult norm = GitHubReleaseChecker.evaluateReleases(rels, "0.2.0", "NOR_53_L7870_3G");
+            assert norm.latestFirmware != null && norm.latestFirmware.tagName.equals("mcu-v0.5.0");
+            assert norm.firmwareAsset != null && norm.firmwareAsset.name.equals("Stm32ud.bin");
+            assert norm.companionUpdateAvailable && norm.latestCompanion.tagName.equals("companion-v0.3.0");
+
+            GitHubReleaseChecker.CheckResult e60 = GitHubReleaseChecker.evaluateReleases(rels, "0.3.0", "NOR_53_L7870_E60");
+            assert e60.firmwareAsset != null && e60.firmwareAsset.name.equals("Stm32ud_E60.bin");
+            assert !e60.companionUpdateAvailable;
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+
+        // UsbCanBridge SLCAN, ELM327, tap exports, and F5 05/06/09 commands
+        assert OpenFytProtocol.CAN_PROFILES.length == 13;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanLoopback()).payloads.get(0)[1] == 9;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanFilterSet(0, 0x24, 2, 10)).payloads.get(0)[1] == 5;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanRuleSet(0, 1, 0x24, 0, 1, 1, 1, 0, 0)).payloads.get(0)[1] == 6;
+        UsbCanBridge.CanFrame sf = UsbCanBridge.parseSlcan("t12320102\r");
+        assert sf != null && sf.id == 0x123 && !sf.extended && sf.data.length == 2 && sf.data[0] == 1 && sf.data[1] == 2;
+        assert UsbCanBridge.encodeSlcan(sf).equals("t12320102\r");
+        UsbCanBridge.CanFrame ef = UsbCanBridge.parseElm327("7E8 04 41 0C 1A F8");
+        assert ef != null && ef.id == 0x7E8 && ef.data.length == 5 && (ef.data[4] & 0xFF) == 0xF8;
+        java.util.List<OpenFytProtocol.CanTapFrame> taps = java.util.Collections.singletonList(
+                new OpenFytProtocol.CanTapFrame(false, 1234, 1, new byte[]{0x2E, 0x20, 0x02, 0x01, 0x01, (byte) 0xDB}));
+        assert UsbCanBridge.exportJsonl(taps).contains("\"hex\":\"e92e20020101db\"");
+        assert UsbCanBridge.exportCsv(taps).contains("1234,RX,1,6,2e20020101db");
+        assert UsbCanBridge.exportCandump(taps).contains("can0 ");
     }
 }
