@@ -497,9 +497,10 @@ public final class DashboardScreen {
         if (d.hasCanStats) {
             canValue.setText(String.format(Locale.US, "%d bps", d.baud));
             int dropped = d.canRxDropped + d.canTxDropped;
-            boolean ok = d.busErrors == 0 && d.canDamaged == 0 && dropped == 0;
+            boolean ok = d.busErrors == 0 && d.busOvf == 0 && d.canDamaged == 0 && dropped == 0;
             String chipLabel = ok ? "0 errors"
                     : d.busErrors > 0 ? (d.busErrors + " err")
+                    : d.busOvf > 0 ? (d.busOvf + " ovf")
                     : dropped > 0 ? (dropped + " dropped")
                     : (d.canDamaged + " bad");
             canChip.update(ctx,

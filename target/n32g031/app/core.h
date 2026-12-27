@@ -37,6 +37,23 @@ typedef struct { uint8_t key, trigger, action, arg; } Macro;
 enum { TRIGGER_SHORT=1, TRIGGER_LONG=2, TRIGGER_DOUBLE=3 };
 enum { MACRO_NONE, MACRO_MUTE, MACRO_FAN, MACRO_BACKLIGHT, MACRO_INFRARED, MACRO_IGNORE, MACRO_REMAP };
 
+/* Sound options beyond the policy. All zero: as the original. Gains are stored plus one, 0: not used. */
+enum { GAIN_SLOTS=7 };
+typedef struct {
+    uint8_t source_gain[GAIN_SLOTS][2];         /* Source as in 01 00 04, gain + 1. */
+    uint8_t call_gain, reverse_gain;            /* Gain + 1 during a call, and in reverse. */
+    uint8_t gain_mute_10ms;                     /* PB6 mutes this long before and after a gain change. */
+    uint8_t source_mute_10ms;                   /* PB6 mutes this long when the source changes. */
+    uint8_t amp_rest_ds;                        /* The amplifier stays off at least this long (0.1 s). */
+    uint8_t amp_start_ds;                       /* Wait after the state request, host just powered (0 = 6.5 s). */
+    uint8_t amp_warm_ds;                        /* The same when the host kept its power (0 = amp_start_ds). */
+    uint8_t reverse_lag_ds;                     /* The mute in reverse lasts this much longer (0.1 s). */
+    uint8_t flags;                              /* AUDIO_ bits. */
+    uint8_t spare;                              /* 0. */
+} AudioOptions;
+/* AUDIO_BEEP_IS_OFF is the remembered state, the others are options. */
+enum { AUDIO_KEEP_BEEP=1, AUDIO_BEEP_LONG=2, AUDIO_BEEP_WARN=4, AUDIO_BEEP_IS_OFF=8 };
+
 /* CAN-box framing profiles (0 = auto/stock-compatible). */
 enum {
     CAN_PROF_AUTO=0, CAN_PROF_2E=1, CAN_PROF_5AA5=2, CAN_PROF_AA55_LT=3, CAN_PROF_AA55_TL=4,
@@ -80,8 +97,9 @@ typedef struct {
     uint8_t can_opt;
     uint8_t lines;                              /* LINE_ bits. */
     Policy policy;
-    Macro macros[MACROS];                       /* Offset 228: short record ends here. */
-    CanConfig can_cfg;                          /* Offset 260: extended CAN config (88 B, total 348 B). */
+    Macro macros[MACROS];                       /* Offset 228. What is all zero at the end is not stored. */
+    CanConfig can_cfg;                          /* Offset 260, 88 bytes. */
+    AudioOptions audio;                         /* Offset 348, 24 bytes. */
 } Settings;
 /* The original's own bit numbers, so an import copies them. */
 enum { LINE_AMP=1, LINE_ANTENNA=2, LINE_HANDBRAKE=0x10, LINES=LINE_AMP|LINE_ANTENNA|LINE_HANDBRAKE };
@@ -140,6 +158,31 @@ typedef enum {
 typedef struct { uint8_t raw, stable; uint16_t age; } Debounce;
 typedef struct { uint8_t key; bool sent; uint16_t held; uint8_t repeats; } Press;
 
+/* What the sound lines did, by the millisecond. Signals are the TRACE_ numbers. */
+enum { TRACE_MAX=40 };
+enum {
+    TRACE_POWER, TRACE_ACC, TRACE_LOW, TRACE_CRANK, TRACE_REVERSE, TRACE_READY, TRACE_SOURCE, TRACE_CALL,
+    TRACE_USER_MUTE, TRACE_CAUSES, TRACE_MORE, TRACE_PB6, TRACE_PA13, TRACE_PA13_CAUSE, TRACE_AMP_STATE,
+    TRACE_PB13, TRACE_GAIN, TRACE_BUZZER, TRACE_SIGNALS,
+    TRACE_AMP_REQUEST=32, TRACE_AMP_BLOCKED=33  /* Commands, not levels. */
+};
+typedef struct { uint32_t at; uint8_t signal, value; } TraceEntry;
+typedef struct {
+    TraceEntry trace[TRACE_MAX];
+    uint16_t traced;                            /* Entries written so far. See audio_note. */
+    uint8_t level[TRACE_SIGNALS];
+    bool primed;
+    uint16_t amp_starts, amp_stops, amp_blocked, crank_mutes, gain_changes;
+    uint32_t amp_ms, muted_at, longest_mute;    /* Muted while the unit was up. */
+    bool muted_up;
+    uint8_t supply_min, supply_amp;             /* Lowest since the ignition came on; within 2 s of the last amplifier start. */
+} AudioLog;
+/* Why PA13 is silent. */
+enum { QUIET_NONE, QUIET_DEBUG, QUIET_POWER, QUIET_HOST, QUIET_START, QUIET_TEMP, QUIET_SOURCE, QUIET_PULSE, QUIET_REVERSE, QUIET_DIP };
+enum { AMP_IS_OFF, AMP_PENDING, AMP_WARMING, AMP_IS_ON, AMP_STOPPING, AMP_INHIBITED };
+/* Mutes that have no bit of their own in mute_reason, where they count as the unmute lag or reverse. */
+enum { MORE_GAIN=1, MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
+
 typedef struct {
     Settings set;
     Inputs in;
@@ -190,13 +233,14 @@ typedef struct {
     uint8_t soc_temp, bl_shown, last_key;
     bool temp_seen, fan_auto, bus_fe_logged;
     uint32_t bus_last, bus_last_valid, bus_rx_bytes, bus_tx_bytes, bus_sent;
-    uint32_t bus_rx_frames, bus_tx_frames;
+    uint32_t bus_rx_frames, bus_valid_frames, bus_tx_frames;
     uint16_t bus_rx_dropped, bus_rx_dropped_bytes, bus_tx_dropped, bus_tx_swd_dropped, bus_bad;
     uint16_t bus_auto_acks, bus_dedup_dropped, bus_filtered_dropped, bus_tx_hwm;
     uint16_t bus_base[4];                       /* Overflow, overrun, framing and noise counts already reported. */
     /* CAN-box auto-detection, auto-ACK, dedup, tap, vehicle state, and liveness. */
     uint8_t bus_det_profile, bus_tap_mask, bus_last_len, bus_last_frame[8];
-    bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_ack_due;
+    bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_ack_due, bus_probe_queried, bus_has_filters, bus_has_rules;
+    uint8_t bus_ack_dedup_cnt;
     uint32_t bus_ack_at, bus_ack_dedup_until, bus_reinit_at;
     uint8_t bus_probe_state, bus_probe_idx;     /* 0=idle, 1=probing, 2=locked, 3=failed */
     uint32_t bus_probe_at, bus_probe_baud, bus_probe_saved_baud;
@@ -211,9 +255,9 @@ typedef struct {
     /* Host-reported (F1 06) and MCU-extracted CAN vehicle state. */
     uint8_t veh_host_flags, veh_speed_kmh, veh_illum_pct;
     uint32_t veh_host_at;
-    bool veh_host_valid, can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev;
+    bool veh_host_valid, can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev, can_swc_latched;
     uint8_t can_swc_key, can_pdc_level;
-    uint32_t can_swc_at, can_pdc_at;
+    uint32_t can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
     uint32_t temp_at, bl_at, last_key_at, chord_since;
     uint32_t low_at, saved_at;                  /* When the supply was declared low; last flash save. */
     uint16_t rtc_ms;
@@ -227,6 +271,13 @@ typedef struct {
     uint16_t saves;                             /* Successful flash saves since boot (wear telemetry). */
     bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
     uint32_t confirm_id, confirm_arm_at;
+    uint8_t quiet_why, gain_now, mute_more, beep_more;
+    bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
+    bool warm;                                  /* The host kept its power since the amplifier was last on. */
+    uint32_t gain_from, gain_until, source_until, reverse_until, amp_off_at, beep_next, beep_from; /* 0: not running. */
+    AudioLog audio;
+    uint32_t ir_q[4];                           /* Pending NEC infrared words so back-to-back commands do not overwrite. */
+    uint8_t ir_head, ir_tail;
     EventLog events[EVENTS_MAX];
     uint8_t event_head, event_count;
 } Core;

@@ -86,7 +86,7 @@ public final class CompanionTests {
         assert OpenFytProtocol.EVENT_NAMES[12].equals("CRANK_MUTE");
         assert OpenFytProtocol.EVENT_NAMES[13].equals("AMP");
         assert OpenFytProtocol.EVENT_NAMES[14].equals("MUTE");
-        assert OpenFytProtocol.FEATURE_NAMES.length == 22;
+        assert OpenFytProtocol.FEATURE_NAMES.length == 23;
         assert OpenFytProtocol.EVENT_NAMES[16].equals("BUS_LOST");
         assert OpenFytProtocol.EVENT_NAMES[17].equals("BUS_BAUD");
         assert OpenFytProtocol.decodeBusErrArg((2 << 6) | 16).equals("FE ×16");
@@ -153,11 +153,113 @@ public final class CompanionTests {
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(f4Payload);
         assert fi != null && fi.mask == 0x1FFL && fi.version.equals("OF");
 
+        audioData();
+        audioControl();
         rejectsAndWarnings(goodStock);
         framing();
         limits();
         githubReleases();
         System.out.println("CompanionTests: all assertions passed");
+    }
+
+    private static byte[] diag(int length, int flags, int causes) {
+        byte[] p = new byte[length];
+        p[0] = (byte) 0xF2; p[1] = 1; p[13] = 1; p[14] = 0x7F;
+        p[57] = (byte) causes;
+        if (length >= 68) { p[58] = (byte) flags; p[59] = 3; }
+        return p;
+    }
+
+    private static void audioData() {
+        assert OpenFytProtocol.decodeDiag(diag(70, 0, 0)).gainNow == 0 && OpenFytProtocol.decodeDiag(diag(68, 0, 0)).gainNow == -1;
+        assert OpenFytProtocol.decodeDiag(new byte[60]) == null;
+        assert AudioData.why(null).size() == 1;
+        assert AudioData.why(OpenFytProtocol.decodeDiag(diag(70, 0, 0))).get(0).contains("nothing muted");
+        java.util.List<String> why = AudioData.why(OpenFytProtocol.decodeDiag(diag(70, 3, 0x49)));
+        assert why.size() == 4 && why.get(0).contains("user mute") && why.get(1).contains("Waiting for Android") : why;
+
+        int[] v = new int[AudioData.SIZE];
+        for (int s = 0; s < AudioData.SLOTS; s++) assert AudioData.setSourceGain(v, s, s % 4);
+        assert !AudioData.setSourceGain(v, 9, 1) && AudioData.setSourceGain(v, 3, 0) && v[7] == 1;
+        assert AudioData.setSourceGain(v, 3, -1) && v[7] == 0 && AudioData.setSourceGain(v, 9, 1) && v[6] == 9;
+        assert AudioData.check(v) == null;
+        byte[] sent = OpenFytProtocol.parseFrames(AudioData.cmdSetOptions(v)).payloads.get(0);
+        assert sent.length == 26 && sent[1] == 12;
+        sent[1] = 11;
+        assert Arrays.equals(AudioData.options(sent), v);
+        v[AudioData.SPARE] = 1;
+        assert AudioData.check(v) != null;
+
+        assert Arrays.equals(AudioData.merge(new int[]{1, 2, 3}, new int[]{1, 9, 3}, new int[]{5, 2, 7}), new int[]{5, 9, 7});
+        int[] policy = OpenFytProtocol.Policy.defaults().raw;
+        policy[4] = 65;
+        for (String name : new String[]{"No amplifier", "Factory amplifier", "External amplifier"}) {
+            int[] p = AudioData.profilePolicy(name, policy);
+            assert p[4] == 65 && OpenFytProtocol.validatePolicyValues(p) == null && AudioData.check(AudioData.profileOptions(name)) == null;
+            int[][] back = AudioData.restore(AudioData.backup(p, AudioData.profileOptions(name)));
+            assert Arrays.equals(back[0], p) && Arrays.equals(back[1], AudioData.profileOptions(name));
+        }
+        for (String bad : new String[]{null, "", "{}", AudioData.backup(new int[24], new int[23]), AudioData.backup(policy, v),
+                AudioData.backup(policy, new int[24]).replace("65", "x")}) assert AudioData.restore(bad) == null;
+
+        byte[] trace = {(byte) 0xF4, 9, 1, 0, 0, 16, 0, 0, 2, 2, 0, 0, 1, 0, 15, 1, 0, 0, 1, 10, 9, 0x10};
+        java.util.List<AudioData.Entry> list = AudioData.trace(trace);
+        assert list.size() == 2 && list.get(1).ms == 266 && AudioData.text(list.get(0)).equals("PB13 amplifier: high");
+        assert AudioData.timeline(list).contains("amp-warming") && AudioData.trace(Arrays.copyOf(trace, 21)) == null;
+        assert AudioData.stats(new byte[35]) == null;
+        byte[] stats = new byte[35];
+        stats[0] = (byte) 0xF4; stats[1] = 10; stats[2] = 1; stats[4] = 3; stats[25] = 100; stats[26] = -1;
+        assert AudioData.stats(stats).contains("3 starts") && AudioData.stats(stats).contains("ADC 100") && AudioData.stats(stats).contains("none at");
+        policy[6] = 40;
+        assert AudioData.warnings(policy, new int[24]).size() == 1;
+    }
+
+    /** Commands wait for the controller's answer, are never repeated, and end in a known state. */
+    private static void audioControl() {
+        java.util.List<byte[]> sent = new java.util.ArrayList<>();
+        java.util.List<Runnable> timers = new java.util.ArrayList<>();
+        String[] shown = new String[1];
+        boolean[] up = {true};
+        int[] cleared = {0};
+        AudioControl a = new AudioControl(new AudioControl.Port() {
+            public boolean send(byte[] f) { if (up[0]) sent.add(OpenFytProtocol.parseFrames(f).payloads.get(0)); return up[0]; }
+            public void later(Runnable r, int ms) { timers.add(r); }
+            public void status(String m, boolean busy) { if (m != null) shown[0] = m; }
+            public void beep(Boolean on) {}
+            public void invalidate() { cleared[0]++; }
+        });
+        a.mute(true);
+        assert sent.isEmpty();                                    // Nothing is known about the controller yet.
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
+        a.mute(true);
+        a.mute(true);
+        assert sent.size() == 1 && a.busy() && sent.get(0)[2] == 1;
+        a.frame(new byte[]{(byte) 0xF1, 5, 0});
+        assert a.busy();                                          // Someone else's answer.
+        a.frame(new byte[]{(byte) 0xF1, 5, 1});
+        assert !a.busy() && shown[0].contains("acknowledged");
+        timers.clear();
+        a.gain(2);
+        timers.get(0).run();
+        assert !a.busy() && shown[0].contains("timeout");
+        a.mute(false);
+        a.frame(new byte[]{(byte) 0xF1, -1, 5, 0});
+        assert !a.busy() && shown[0].contains("rejected");
+        up[0] = false;
+        a.line(true, true);
+        assert !a.busy() && shown[0].contains("unavailable");
+        up[0] = true;
+        int before = cleared[0];
+        a.reset();
+        assert cleared[0] == before + 1 && !a.extended();
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(58, 0, 0)));
+        sent.clear();
+        a.mute(true);
+        assert sent.isEmpty();                                    // Older firmware only knows the toggle.
+        a.toggle();
+        assert sent.get(0)[2] == 5;
+        a.frame(new byte[]{1, 0, 0, 2});
+        assert !a.busy() && shown[0].contains("User mute on");
     }
 
     /** Puts the additive checksum back after a test has changed an image. */
@@ -249,10 +351,14 @@ public final class CompanionTests {
         for (int[] at : highest) {
             int[] p = base.clone();
             p[at[0]] = at[1];
-            if (at[0] == 0) p[1] = at[1];
-            assert OpenFytProtocol.validatePolicyValues(p) == null : at[0];
-            p[at[0]] = at[1] + 1;
             if (at[0] == 0) p[1] = at[1] + 1;
+            assert OpenFytProtocol.validatePolicyValues(p) == null : at[0];
+            if (at[0] == 0) {
+                p[1] = at[1];
+                assert OpenFytProtocol.validatePolicyValues(p) != null : "equal low_off/low_on must fail";
+            }
+            p[at[0]] = at[1] + 1;
+            if (at[0] == 0) p[1] = at[1] + 2;
             assert OpenFytProtocol.validatePolicyValues(p) != null : at[0];
         }
         byte[] reply = new byte[26];
@@ -283,10 +389,10 @@ public final class CompanionTests {
         OpenFytProtocol.StatusReport sr = OpenFytProtocol.decodeStatus(st23);
         assert sr != null && sr.fanMode == 2 && sr.overtemp && sr.saveFailures == 3 && sr.hasSaves && sr.saves == 42;
 
-        // 22-bit F4 02 capability mask
-        byte[] feat = new byte[]{(byte) 0xF4, 2, 0, 0x3F, (byte) 0xFF, (byte) 0xFF, 'O', 'K'};
+        // 23-bit F4 02 capability mask
+        byte[] feat = new byte[]{(byte) 0xF4, 2, 0, 0x7F, (byte) 0xFF, (byte) 0xFF, 'O', 'K'};
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(feat);
-        assert fi != null && fi.mask == 0x003FFFFFL && OpenFytProtocol.FEATURE_NAMES.length == 22;
+        assert fi != null && fi.mask == 0x007FFFFFL && OpenFytProtocol.FEATURE_NAMES.length == 23;
         assert OpenFytProtocol.CAN_PROFILES.length == 13;
         assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xA5, 0x5A, 2, 0x20, 1, 1, (byte) 0xDC}).contains("A55A");
         assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xFD, 5, 0x24, 1, 0, 0x20}).contains("FD");

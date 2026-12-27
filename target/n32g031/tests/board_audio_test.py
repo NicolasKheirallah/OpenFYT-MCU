@@ -110,7 +110,8 @@ def buzzer():
     m.send(1, 0, 0x52)
     m.run(80)
     buzz = edges('A12')
-    assert 97 <= buzz[-1] - buzz[0] <= 102 and not m.pin('A', 12)
+    # As in the original, a beep within 0.1 s of the last one does not lengthen it.
+    assert 57 <= buzz[-1] - buzz[0] <= 62 and not m.pin('A', 12)
     m.log.clear()
     m.send(0xF1, 1, 20, 20)
     m.send(1, 0, 0x52)

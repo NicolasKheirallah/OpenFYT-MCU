@@ -147,7 +147,7 @@ The companion app uses a dark interface based on Material 3, designed for 1280×
 | Path | Role |
 |---|---|
 | `android/` | OpenFYT Companion and Route B in-Android MCU updater (`org.openfyt.companion`, JVM tests, and `build.sh`) |
-| `target/n32g031/app/` | Freestanding C17 firmware for the N32G031 (`board.c`, `core.c`, `store.c`, `import.c`, `integrity.c`, `trial.c`, `image.c`, `start.S`) |
+| `target/n32g031/app/` | Freestanding C17 firmware for the N32G031 (`board.c`, `core.c`, `audio.c`, `store.c`, `import.c`, `integrity.c`, `trial.c`, `image.c`, `start.S`) |
 | `target/n32g031/bench.py` | Read-only verifier for `Stm32ud.bin`, USB roots, UART captures, SWD dumps, ADB/APK checks, and `stamp-variant` retargeting |
 | `target/n32g031/control.py` | Host CLI for watching, querying, configuring, and updating the controller over serial or the emulator |
 | `target/n32g031/bench/` | Read-only OpenOCD SWD backup scripts (`n32g031-swd.cfg`, `g1-backup.tcl`) |

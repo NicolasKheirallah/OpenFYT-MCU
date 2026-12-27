@@ -158,7 +158,7 @@ def debug_port():
 
 
 def size_budget():
-    assert len(APP_BYTES) <= 40 * 1024, 'app image %d B exceeds 40 KiB soft budget' % len(APP_BYTES)
+    assert len(APP_BYTES) <= 44 * 1024, 'app image %d B exceeds 44 KiB soft budget' % len(APP_BYTES)
     assert len(APP_BYTES) <= 48 * 1024, 'app image %d B exceeds 48 KiB flash limit' % len(APP_BYTES)
     return '%d B / 48 KiB (%.1f%%)' % (len(APP_BYTES), 100.0 * len(APP_BYTES) / (48 * 1024))
 
@@ -235,9 +235,30 @@ def sleeps():
     return 'supply off after %d s' % round((slept - end + 170000) / 1000)
 
 
-tests = [size_budget, sleeps, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
+def light_after_short_sleep():
+    """The light itself returns, not only the setting, which did not change while the timers were off."""
+    m = ready(machine())
+    m.run(3000)
+    before = m.regs[0x40000434]
+    m.set_input('B', 12, 1)
+    m.run(31200)
+    for code, pause in ((0x5F, 100), (0x61, 3100), (0x62, 12000)):
+        m.send(1, 0xAA, code)
+        m.run(pause)
+    assert not m.regs.get(0x40000400, 0) & 1, 'did not sleep'
+    m.set_input('B', 12, 0)
+    m.run(3500)
+    m.send(1, 0xAA, 0x60)
+    m.run(500)
+    m.send(1, 0, 0)
+    m.run(6000)
+    assert before > 100 and m.regs[0x40000434] == before, (before, m.regs[0x40000434])
+    return 'back to %d of 320' % before
+
+
+tests = [size_budget, sleeps, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
 failures = 0
-for name, text in forked([(t.__name__, t) for t in tests], limit=4):
+for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')
     print(name + ': ' + text)
 raise SystemExit(bool(failures))

@@ -63,7 +63,8 @@ public final class OpenFytProtocol {
         "CAN Profiles & Hardening",
         "CAN Auto-ACK & Shaping",
         "Vehicle Bridge & Rules",
-        "CAN Telemetry & Tap (F5)"
+        "CAN Telemetry & Tap (F5)",
+        "Audio Options & Trace"
     };
     public static final String[] MUTE_REASON_NAMES = {
         "host-muted", "temp-mute", "crank-mute", "reverse-mute",
@@ -178,8 +179,8 @@ public final class OpenFytProtocol {
                 || (raw.length >= 24 && (raw[21] > 4 || raw[23] > 150))) return "Value outside firmware limits";
         int lo = raw[0] != 0 ? raw[0] : 64;
         int hi = raw[1] != 0 ? raw[1] : 70;
-        if (hi < lo) {
-            return "Low-voltage recovery (" + hi + ") must be >= shutoff (" + lo + ")";
+        if (hi <= lo) {
+            return "Low-voltage recovery (" + hi + ") must be > shutoff (" + lo + ")";
         }
         if (raw[4] != 0 && raw[5] > raw[4]) {
             return "Fan OFF (" + raw[5] + " °C) must be <= Fan ON (" + raw[4] + " °C)";
@@ -453,8 +454,10 @@ public final class OpenFytProtocol {
 
         public final boolean extendedAudio;
         public final int audioFlags, ampState, source, call, ampRemainingMs, pa13RemainingMs, pa13Cause, settingsState;
-        private static final String[] AMP = {"off", "pending", "warming", "on", "stopping", "inhibited"};
-        private static final String[] PA13 = {"clear", "debug", "power/dip", "host", "startup",
+        /** The gain in use, which can differ from the one set, or -1. Bits: gain, source, after reverse, buzzer. */
+        public final int gainNow, muteMore;
+        static final String[] AMP = {"off", "pending", "warming", "on", "stopping", "inhibited"};
+        static final String[] PA13 = {"clear", "debug", "power/dip", "host", "startup",
                 "temporary", "source", "pulse", "reverse", "dip recovery"};
 
         DiagSnapshot(byte[] p) {
@@ -497,6 +500,8 @@ public final class OpenFytProtocol {
             pa13RemainingMs = extendedAudio ? u16(p, 64) : -1;
             pa13Cause = extendedAudio ? p[66] & 255 : -1;
             settingsState = extendedAudio ? p[67] & 255 : -1;
+            gainNow = p.length >= 70 ? p[68] & 255 : -1;
+            muteMore = p.length >= 70 ? p[69] & 255 : 0;
         }
 
         public boolean userMuted() { return (audioFlags & 1) != 0; }

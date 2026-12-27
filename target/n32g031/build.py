@@ -69,7 +69,7 @@ def wrap(image):
 def build(out, define=()):
     out.mkdir(parents=True, exist_ok=True)
     objects = []
-    for source in [APP / 'start.S', *(APP / (n + '.c') for n in ('board', 'core', 'store', 'image', 'integrity', 'trial', 'import', 'lib')),
+    for source in [APP / 'start.S', *(APP / (n + '.c') for n in ('board', 'core', 'audio', 'store', 'image', 'integrity', 'trial', 'import', 'lib')),
                    RUNTIME / 'crc.c']:
         target = out / (source.stem + '.o')
         flags = [] if source.suffix == '.S' else [

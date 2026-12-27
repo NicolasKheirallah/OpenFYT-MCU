@@ -3,11 +3,12 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
-#include "core.h"
+#include "audio.h"
 #include "store.h"
 
 static int failures;
 #define CHECK(x) do { if(!(x)) { ++failures; printf("%s:%d: %s\n",__FILE__,__LINE__,#x); } } while(0)
+#define FAIL(text) do { ++failures; printf("%s:%d: %s\n",__FILE__,__LINE__,text); } while(0)
 static Core c;
 static Inputs quiet={.supply=0xFF,.light=0xFF,.panel={0xFF,0xFF},.knob=0xFF,.steering={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}};
 static uint8_t out[TX_SIZE*2];
@@ -190,6 +191,16 @@ static void storage(void) {
         CHECK(store_load(&got)==STORE_OK); fell|=got.backlight==18; CHECK(got.backlight==18 || got.backlight==19);
     }
     CHECK(fell);
+    /* The four record lengths, and what an unset tail costs. */
+    for(unsigned form=0;form<4;++form) {
+        memset(flash,0xFF,sizeof flash); Settings t; settings_default(&t);
+        if(form) t.macros[7]=(Macro){1,1,1,0};
+        if(form==2) t.can_cfg.stuck_key_ds=9;
+        if(form==3) t.audio.reverse_lag_ds=9;
+        CHECK(store_save(&t)==STORE_OK && store_load(&got)==STORE_OK && !memcmp(&t,&got,sizeof t));
+        static const unsigned size[]={offsetof(Settings,macros),offsetof(Settings,can_cfg),offsetof(Settings,audio),sizeof(Settings)};
+        CHECK(flash[4]==(uint8_t)size[form] && flash[5]==size[form]>>8);
+    }
     /* Complete records of another version are never erased. */
     memset(flash,0xFF,sizeof flash);
     for(unsigned i=0;i<STORE_PAGES;++i) store_save(&a);
@@ -248,10 +259,10 @@ static void extensions(void) {
     run(5001);
     SEND(0xF4,4,1,2,3,4); drain(); CHECK(SAID(0xF4,4,2) && !c.confirm_request);
     SEND(0xF4,4,1,2,3,4); CHECK(c.confirm_request && c.confirm_id==0x01020304u);
-    /* M4: F4 02 advertises bits 0..21 (0x003FFFFF). */
-    SEND(0xF4,2); drain(); CHECK(out_length>=11 && out[4]==0xF4 && out[5]==2 && out[6]==0 && out[7]==0x3F && out[8]==0xFF && out[9]==0xFF);
-    /* M6+S4: F2 returns 68-byte payload with extended audio state (bytes 58..67). */
-    SEND(0xF2); drain(); CHECK(out_length==73 && out[4]==0xF2 && out[5]==1);
+    /* M4: F4 02 advertises bits 0..22 (0x007FFFFF). */
+    SEND(0xF4,2); drain(); CHECK(out_length>=11 && out[4]==0xF4 && out[5]==2 && out[6]==0 && out[7]==0x7F && out[8]==0xFF && out[9]==0xFF);
+    /* M6+S4: F2 returns 70 bytes with the audio state (bytes 58..69). */
+    SEND(0xF2); drain(); CHECK(out_length==75 && out[4]==0xF2 && out[5]==1);
     SEND(0xF1,1,4,65); SEND(0xF1,1,22,1); SEND(0xF1,2,40);
     run(1001); CHECK(c.out.fan==PIN_HIGH);
     SEND(0x7C,0); CHECK(c.out.fan==PIN_HIGH);
@@ -335,7 +346,7 @@ static void extensions(void) {
     drain();
     CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,9,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
         0,0,0,0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, 0,0, 0,0, 0, 0,0,
-        0x10,0,0x0E,0, 0,0, 0,0, 9, 1));
+        0x10,0,0x0E,0,0,0,0,0,4,1,0,8));
     CHECK(out_length>40);
     /* mute_lead_ds extends reboot mute lead time past T_SHUTDOWN (1.0 s -> 1.5 s). */
     SEND(0xF1,1,6,15);
@@ -873,6 +884,200 @@ static void more_host_commands(void) {
     CHECK(c.set.panel[0][0][0]==1 && c.set.panel[0][1][1]==4 && !c.set.panel[1][13][1] && settings_valid(&c.set));
 }
 
+/* -- Sound options, state and record ---------------------------------- */
+static AudioOptions options;
+static void set_options(void) {
+    uint8_t p[2+sizeof options]={0xF4,12};
+    memcpy(p+2,&options,sizeof options); send(p,sizeof p); drain();
+    CHECK(SAID(0xF4,12,0));
+}
+static const uint8_t *reply(uint8_t op, uint8_t sub) {
+    for(unsigned i=0;i+6<=out_length;++i) if(out[i]==0x88 && out[i+1]==0x55 && out[i+4]==op && out[i+5]==sub) return out+i+4;
+    static const uint8_t none[400]; FAIL("no reply"); return none;
+}
+static const uint8_t *diag(void) { drain(); SEND(0xF2); drain(); return reply(0xF2,1); }
+static const uint8_t *stats(void) { drain(); SEND(0xF4,10); drain(); return reply(0xF4,10); }
+static unsigned be(const uint8_t *p) { return (unsigned)p[0]<<8|p[1]; }
+static void audio_state(void) {
+    Inputs saved=quiet;
+    const uint8_t *d;
+    /* Waiting for the start delay, on, stopping, off, and inhibited. */
+    playing(0); d=diag(); CHECK(d[59]==AMP_IS_ON && d[58]&32 && !(d[58]&2) && d[60]==0x0E && !be(d+62) && d[66]==QUIET_NONE && d[68]==c.set.gain);
+    start(); c.set.lines=LINE_AMP; SEND(1,0,0); run(500); d=diag();
+    CHECK(d[59]==AMP_PENDING && be(d+62)>=5900 && be(d+62)<=6010);
+    run(6100); CHECK(c.out.amp==PIN_HIGH);
+    SEND(0xF1,1,18,20); SEND(1,0,0x56); run(500); d=diag(); CHECK(d[59]==AMP_STOPPING && be(d+62)>1400 && be(d+62)<=1510 && d[58]&64);
+    run(1600); d=diag(); CHECK(d[59]==AMP_IS_OFF);
+    playing(0); quiet.acc=false; run(1000); d=diag(); CHECK(d[59]==AMP_INHIBITED && d[66]==QUIET_POWER);
+    quiet.acc=true;
+    /* Why PA13 is silent, and for how long. */
+    playing(0); run(12000); SEND(1,0,0xA0); run(2);
+    SEND(1,0,0xA2); run(1); d=diag(); CHECK(d[66]==QUIET_HOST && d[58]&8 && !be(d+64));
+    SEND(1,0,0xA0); run(1); SEND(0x76,5,0); run(10); d=diag(); CHECK(d[66]==QUIET_PULSE && be(d+64)>380 && be(d+64)<=410);
+    run(500); SEND(1,0xAA,0x71); run(1); d=diag(); CHECK(d[66]==QUIET_TEMP && be(d+64)>4900);
+    run(6000); SEND(1,0,0x12); SEND(1,0,0x10); run(1); d=diag(); CHECK(d[66]==QUIET_SOURCE);
+    run(3000); quiet.acc=false; run(200); quiet.acc=true; run(100); d=diag(); CHECK(d[66]==QUIET_DIP && c.acc);
+    quiet=saved;
+}
+static void amp_gate(void) {
+    Inputs saved=quiet;
+    /* The host asks for the full state and the amplifier while the unit goes down. */
+    for(unsigned at=0;at<40000;at+=733) {
+        playing(0); quiet.acc=false; run(600+at); CHECK(c.out.amp!=PIN_HIGH);
+        SEND(1,0,0); SEND(1,0,0x57);
+        for(unsigned i=0;i<300;++i) { run(1); if(c.out.amp==PIN_HIGH) { FAIL("amplifier on without ignition"); break; } }
+        CHECK(c.audio.amp_blocked==1 || !c.ready);
+        quiet.acc=true;
+    }
+    /* A state request during a soft off must not take back the stop. */
+    playing(0); SEND(0xF1,1,6,100); SEND(1,0,1); run(100); SEND(1,0,0); run(9000); CHECK(c.out.amp==PIN_HIGH);
+    run(1100); CHECK(c.out.amp==PIN_LOW); run(9000); CHECK(c.out.amp==PIN_LOW);
+    playing(0); quiet.supply=40; run(800); SEND(1,0,0); SEND(1,0,0x57); run(100); CHECK(c.low && c.out.amp==PIN_LOW);
+    quiet=saved;
+}
+static void sound_options(void) {
+    Inputs saved=quiet;
+    /* Bad values change nothing. */
+    playing(0); uint8_t bad[26]={0xF4,12}; bad[3]=5; send(bad,26); drain(); CHECK(SAID(0xF4,12,1) && !c.set.audio.source_gain[0][1]);
+    SEND(0xF4,12,0); drain(); CHECK(SAID(0xF4,12,1));
+    /* Gain by source, call and reverse. */
+    options=(AudioOptions){.source_gain={{1,4},{7,2}}, .call_gain=3, .reverse_gain=1};
+    set_options(); SEND(0xF4,11); drain(); { const uint8_t *p=reply(0xF4,11); CHECK(!memcmp(p+2,&options,sizeof options)); }
+    SEND(0x0B,5,2); run(1); CHECK(c.gain_now==2);
+    SEND(1,0,0x12); run(1); CHECK(c.gain_now==3 && c.out.gain0==PIN_HIGH && c.out.gain1==PIN_HIGH && c.out.unmute==PIN_HIGH);
+    SEND(1,0,0x1C); run(1); CHECK(c.gain_now==2); quiet.reverse=true; run(20); CHECK(c.gain_now==0);
+    quiet.reverse=false; run(20); SEND(1,0,0x17); run(1); CHECK(c.gain_now==1 && c.set.gain==2);
+    /* Behind a mute: silent before, during and after the change. */
+    options=(AudioOptions){.gain_mute_10ms=5}; set_options(); run(200); CHECK(c.gain_now==2 && c.out.unmute==PIN_HIGH);
+    SEND(0x0B,5,1); run(1); CHECK(c.out.unmute==PIN_LOW && c.gain_now==2 && c.mute_reason==128 && c.mute_more==MORE_GAIN);
+    run(45); CHECK(c.gain_now==2); run(10); CHECK(c.gain_now==1 && c.out.unmute==PIN_LOW); run(55); CHECK(c.out.unmute==PIN_HIGH);
+    SEND(0xF1,5,1); run(5); SEND(0x0B,5,3); run(1); CHECK(c.gain_now==3); SEND(0xF1,5,0); run(1000); CHECK(c.out.unmute==PIN_HIGH);
+    options=(AudioOptions){.source_mute_10ms=20}; set_options(); SEND(1,0,0x12); run(1);
+    CHECK(c.out.unmute==PIN_LOW && c.mute_more==MORE_SOURCE); run(190); CHECK(c.out.unmute==PIN_LOW); run(15); CHECK(c.out.unmute==PIN_HIGH);
+    SEND(1,0,0x12); run(2); CHECK(c.out.unmute==PIN_HIGH);
+    /* The mute in reverse lasts a little longer, and only with that mute on. */
+    options=(AudioOptions){.reverse_lag_ds=5}; set_options();
+    quiet.reverse=true; run(50); quiet.reverse=false; run(20); CHECK(c.out.unmute==PIN_HIGH);
+    SEND(0xF1,1,16,POLICY_REV_MUTE); quiet.reverse=true; run(50); CHECK(c.out.unmute==PIN_LOW);
+    quiet.reverse=false; run(480); CHECK(c.out.unmute==PIN_LOW && c.mute_reason==8 && c.mute_more==MORE_REVERSE_LAG); run(40); CHECK(c.out.unmute==PIN_HIGH);
+    /* The amplifier rests after it stopped, also when asked at once. */
+    playing(0); options=(AudioOptions){.amp_rest_ds=20}; set_options();
+    SEND(1,0,0x56); run(5); SEND(1,0,0x57); run(1900); CHECK(c.out.amp==PIN_LOW); CHECK(diag()[59]==AMP_PENDING);
+    run(150); CHECK(c.out.amp==PIN_HIGH);
+    /* Start delay after a host start, and a shorter one while the host kept its power. */
+    start(); options=(AudioOptions){.amp_start_ds=90,.amp_warm_ds=20}; set_options(); SEND(1,0,0); SEND(1,0,0x57);
+    run(8900); CHECK(c.out.amp==PIN_LOW); run(150); CHECK(c.out.amp==PIN_HIGH);
+    quiet.acc=false; run(3000); CHECK(c.out.amp==PIN_LOW); quiet.acc=true; run(200); SEND(1,0xAA,0x60); SEND(1,0,0);
+    run(1900); CHECK(c.out.amp==PIN_LOW); run(150); CHECK(c.out.amp==PIN_HIGH);
+    /* Beeps: kept over a restart only when asked to, twice for a long press, three times for heat. */
+    playing(0); SEND(1,0,0x53); drain(); CHECK(!c.set.audio.flags);
+    options=(AudioOptions){.flags=AUDIO_KEEP_BEEP}; set_options(); CHECK(c.set.audio.flags==(AUDIO_KEEP_BEEP|AUDIO_BEEP_IS_OFF));
+    { Settings kept=c.set; core_init(&c,&kept,"test"); CHECK(c.beep_off); }
+    playing(0); options=(AudioOptions){.flags=AUDIO_BEEP_LONG|AUDIO_BEEP_WARN}; set_options();
+    SEND(0xF1,1,23,90); SEND(0xF1,2,95); unsigned tones=0; bool was=false;
+    for(unsigned i=0;i<1000;++i) { run(1); tones+=c.out.beep && !was; was=c.out.beep; }
+    CHECK(tones==3);
+    SEND(0xF1,2,50); SEND(0xF1,2,95); run(1); SEND(1,0,0x53); for(unsigned i=0;i<500;++i) { run(1); CHECK(!c.out.beep); }
+    quiet=saved;
+}
+static void audio_history(void) {
+    Inputs saved=quiet;
+    playing(0); SEND(0xF4,10,1); drain(); const uint8_t *d=stats(); CHECK(!be(d+3) && !be(d+5) && !be(d+7));
+    quiet.supply=150; SEND(1,0,0x56); run(5); SEND(1,0,0x57); run(100); quiet.supply=120; run(500); quiet.supply=200; run(4400);
+    d=stats(); CHECK(be(d+3)==1 && be(d+5)==1 && be(d+15)>=4 && be(d+15)<=5 && d[25]==120 && d[26]==120);
+    SEND(1,0,1); run(1); SEND(1,0,0x57); d=stats(); CHECK(be(d+7)==1);
+    /* In order, by the millisecond, and the newest entries survive any number of changes. */
+    playing(0); uint32_t from=c.now; SEND(1,0,5); run(1); SEND(1,0,5); run(1); drain(); SEND(0xF4,9); drain();
+    d=reply(0xF4,9); CHECK(d[9]>20 && (d[9]==TRACE_MAX || d[9]==c.audio.traced));
+    uint32_t last=0; bool low=false;
+    for(unsigned i=0;i<d[9];++i) {
+        const uint8_t *e=d+10+i*6; uint32_t t=(uint32_t)be(e)<<16|be(e+2);
+        CHECK(t>=last && t<=c.now); last=t; low|=t==from+1 && e[4]==TRACE_PB6 && e[5]==PIN_LOW;
+    }
+    CHECK(low);
+    c.audio.traced=59995;
+    for(uint8_t i=0;i<60;++i) audio_note(&c,40,i);
+    drain(); SEND(0xF4,9); drain(); d=reply(0xF4,9);
+    for(unsigned i=0;i<TRACE_MAX;++i) CHECK(d[10+i*6+4]==40 && d[10+i*6+5]==20+i);
+    quiet=saved;
+}
+/* Any sequence of commands and faults: the amplifier never starts without ignition and supply,
+ * never outlives the longest hold, and PB6 is on only while no cause is set. */
+static void audio_soak(void) {
+    Inputs saved=quiet;
+    uint32_t seed=7; unsigned down=0, rises=0;
+    playing(0);
+    for(unsigned i=0;i<400000;++i) {
+        seed=seed*1103515245u+12345u; unsigned v=seed>>16;
+        if(!(v%97)) switch(v/97%16) {
+        case 0: quiet.acc=seed%8!=0; break;
+        case 1: quiet.supply=seed%8 ? 200 : 40; break;
+        case 2: quiet.reverse=!quiet.reverse; break;
+        case 3: SEND(1,0,0x57); break; case 4: SEND(1,0,0x56); break;
+        case 5: SEND(1,0,0); break; case 6: SEND(1,0,5); break;
+        case 7: if(!(i%40)) SEND(1,0xAA,0x70); break;
+        case 8: if(!(i%40)) SEND(1,0,1); break;
+        case 9: SEND(1,0xAA,0x71); break; case 10: SEND(0x0B,5,(uint8_t)(i&3)); break;
+        case 11: SEND(1,0,(uint8_t)(0x10+i%16)); break;
+        case 12: SEND(0xF1,1,(uint8_t)(17+(i&1)),(uint8_t)(i%30)); break;
+        case 13: SEND(0xF1,1,16,(uint8_t)(i&(POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE|POLICY_CRANK_MUTE))); break;
+        case 14: options=(AudioOptions){.gain_mute_10ms=(uint8_t)(i%10),.source_mute_10ms=(uint8_t)(i%7),.amp_rest_ds=(uint8_t)(i%9),
+            .amp_start_ds=(uint8_t)(i%20),.reverse_gain=(uint8_t)(i%5),.call_gain=(uint8_t)(i%4),.reverse_lag_ds=(uint8_t)(i%6)}; set_options(); break;
+        default: SEND(1,0xAA,0x60);
+        }
+        bool was=c.out.amp==PIN_HIGH; run(1); bool on=c.out.amp==PIN_HIGH, up=c.acc && !c.low && !c.soft && !c.soft_at && !c.reboot && c.power==PWR_RUN;
+        rises+=on && !was;
+        if(on && !was && !up) { FAIL("amplifier started while down"); break; }
+        down=up ? 0 : down+1;
+        if(on && down>5100) { FAIL("amplifier outlives the hold"); break; }
+        if(c.power==PWR_RUN && (c.out.unmute==PIN_HIGH)!=(c.mute_reason==0)) { FAIL("mute without a cause"); break; }
+        if(!settings_valid(&c.set)) { CHECK(false); break; }
+    }
+    CHECK(rises>20);
+    /* Hundreds of ignition cycles end as they began. */
+    playing(0); for(unsigned i=0;i<300;++i) { quiet.acc=false; run(700); quiet.acc=true; run(100); SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH && !c.mute_reason); }
+    CHECK(c.audio.amp_starts>=300);
+    quiet=saved;
+}
+/* Every source command: what is reported, and that a call and a mute survive the right ones. */
+static void source_map(void) {
+    static const uint8_t map[][2]={{0x10,0},{0x11,2},{0x12,1},{0x14,4},{0x15,5},{0x17,7},{0x18,8},{0x19,9},{0x1F,9},{0x1A,0x15},{0x1B,0x0E},
+        {0x1E,7},{0x23,0x20},{0x24,0x21},{0x25,0x22},{0x26,0x23},{0x28,0x41},{0x29,0x42},{0x2A,0x43},{0x2B,0x44},{0x2C,0x45}};
+    Inputs saved=quiet;
+    for(unsigned i=0;i<sizeof map/sizeof *map;++i) {
+        uint8_t before=map[i][1]==1 ? 0x12 : 0x11;
+        playing(0); SEND(1,0,before==0x12 ? 0x11 : 0x12); SEND(1,0,5); run(5); drain();
+        SEND(1,0,map[i][0]); drain();
+        if(c.source!=map[i][1]) { printf("source command %02X\n",map[i][0]); ++failures; }
+        CHECK(c.user_muted);
+        SEND(1,0,map[i][0]); drain(); CHECK(!SAID(1,0,4,map[i][1]));      /* Repeated: silent. */
+        /* During a call 18 and 1B are ignored, the others end it. */
+        SEND(1,0,0x1C); drain(); CHECK(c.call); SEND(1,0,map[i][0]); drain();
+        CHECK(c.call==(map[i][0]==0x18 || map[i][0]==0x1B));
+    }
+    /* Reverse: sources, calls and a soft off are ignored, and the real source or call is reported after it. */
+    playing(0); SEND(1,0,0x12); quiet.reverse=true; run(50); SEND(1,0,0x11); SEND(1,0,0x1C); SEND(1,0,1); run(3000);
+    CHECK(c.source==1 && !c.call && !c.soft_at && !c.soft); drain();
+    quiet.reverse=false; run(2400); drain(); CHECK(!SAID(1,0,4,1)); ticks(150); drain(); CHECK(SAID(1,0,4,1) && !SAID(1,0,4,14));
+    playing(0); SEND(1,0,0x1C); quiet.reverse=true; run(3000); quiet.reverse=false; run(2450); ticks(100); drain(); CHECK(SAID(1,0,0,0x10) && c.call);
+    /* The user's mute is lifted for reverse and returns, unless the host drops it or the mute in reverse is on. */
+    playing(0); SEND(1,0,5); run(10); drain(); quiet.reverse=true; ticks(20); drain(); CHECK(SAID(1,0,0,3)); run(950); CHECK(c.out.unmute==PIN_HIGH);
+    drain(); quiet.reverse=false; ticks(20); drain(); CHECK(SAID(1,0,0,2) && c.out.unmute==PIN_LOW);
+    quiet.reverse=true; run(20); SEND(1,0,5); quiet.reverse=false; run(1000); CHECK(!c.user_muted && c.out.unmute==PIN_HIGH);
+    quiet.reverse=true; run(20); SEND(1,0,5); run(5); CHECK(!c.user_muted); quiet.reverse=false; run(20);
+    SEND(1,0,5); quiet.reverse=true; run(20); quiet.acc=false; run(600); quiet.acc=true; quiet.reverse=false; run(20); CHECK(!c.user_muted);
+    playing(POLICY_REV_MUTE); SEND(1,0,5); quiet.reverse=true; run(1500); CHECK(c.mute_reason==9 && c.user_muted);
+    quiet.reverse=false; run(20); CHECK(c.mute_reason==1);
+    /* The silence of the idle source covers later changes. A state request ends the short mute. */
+    playing(0); run(11000); SEND(1,0,0x12); SEND(1,0,0x10); run(1200); SEND(1,0,0x12); run(890); CHECK(c.out.mute==PIN_HIGH); run(30); CHECK(c.out.mute==PIN_LOW);
+    SEND(1,0xAA,0x71); run(300); CHECK(c.out.unmute==PIN_LOW); SEND(1,0,0); run(2); CHECK(c.out.unmute==PIN_HIGH && c.out.mute==PIN_HIGH);
+    /* A short dip still counts as low for 1.1 s. A glitch under 5 ms does nothing. */
+    playing(0); run(11000); quiet.supply=40; run(4); quiet.supply=200; run(5); CHECK(c.out.mute==PIN_LOW);
+    quiet.supply=40; run(530); quiet.supply=200; CHECK(c.low); run(2270); CHECK(c.low); run(30); CHECK(!c.low);
+    /* A beep within 0.1 s of the last is ignored without an answer. */
+    playing(0); SEND(1,0,0x52); run(80); drain(); SEND(1,0,0x52); drain(); CHECK(!SAID(1,0,0x31,0)); run(30); SEND(1,0,0x52); drain(); CHECK(SAID(1,0,0x31,0));
+    quiet=saved;
+}
 static void adapter_extended(void) {
     /* CAN-01: Truncated and overlong 5A A5 / AA 55 dropped under POLICY_BUS_CHECK. */
     fresh(); SEND(0xF1,1,16,POLICY_BUS_CHECK); host_takes(UINT32_MAX); got_length=0;
@@ -1034,9 +1239,119 @@ static void adapter_extended(void) {
     quiet.bus_wake=true; run(5); quiet.bus_wake=false;
     CHECK(c.power==PWR_WAKE || c.power==PWR_RUN);
     quiet=saved_q;
+
+    /* Review regression tests (#2-#8, #11-#13): */
+    /* #2 & #3: CAN handbrake & reverse expire after 5 s, clear on ACC off, and handbrake is fail-closed with wire. */
+    fresh();
+    SEND(0xF5,6,0,CAN_PROF_2E,0x24,0,0x01,0x01,CAN_SIG_REVERSE,0,0);
+    SEND(0xF5,6,1,CAN_PROF_2E,0x24,1,0x01,0x01,CAN_SIG_HANDBRAKE,0,0);
+    uint8_t hb_rev[]={0x2E,0x24,2,1,1,(uint8_t)~(0x24+2+1+1)};
+    feed(hb_rev,sizeof hb_rev); run(10);
+    CHECK(c.can_reverse && c.can_handbrake_valid && c.can_handbrake);
+    quiet.handbrake=false; run(100); /* Wire released -> must NOT report parked even when CAN says parked! */
+    CHECK(!c.handbrake);
+    run(5100); /* 5 s silence -> both reverse and handbrake expire! */
+    CHECK(!c.can_reverse && !c.can_handbrake_valid && !c.can_handbrake);
+    quiet=saved_q;
+    /* #4 & #5: CAN SWC release-as-code-0 works, and stuck-key guard latches without repeating. */
+    fresh();
+    SEND(0xF5,4,CAN_PROF_2E,0,0,CAN_FLAG_STUCK_KEY,0,5,0,0); /* 0.5 s stuck guard */
+    SEND(0xF5,6,0,CAN_PROF_2E,0x20,0,0x00,0x01,CAN_SIG_SWC,2,1);
+    SEND(0xF4,7,0,2,TRIGGER_SHORT,MACRO_MUTE,0);
+    uint8_t swc_k1_dn[]={0x2E,0x20,2,1,1,0xDB};
+    uint8_t swc_rel0[] ={0x2E,0x20,2,0,0,0xDD};
+    feed(swc_k1_dn,6); ms(2); CHECK(c.user_muted);
+    /* Held for 1.2 s with repeated down frames: guard latches, must NOT toggle mute again! */
+    for(int i=0;i<12;++i) { feed(swc_k1_dn,6); run(100); }
+    CHECK(c.user_muted && c.can_swc_latched);
+    /* Release sent as key code 0 clears latch so next press toggles mute off! */
+    feed(swc_rel0,6); ms(2); CHECK(c.can_swc_key==0xFF && !c.can_swc_latched);
+    feed(swc_k1_dn,6); ms(2); CHECK(!c.user_muted);
+    /* #6 & #11: Auto-baud ignores bad-CRC frames and CAN_FLAG_AUTO_BAUD auto-starts on FE mismatch. */
+    fresh(); SEND(0xF5,4,CAN_PROF_2E,0,0,CAN_FLAG_AUTO_BAUD,0,0,0,0);
+    c.health.bus_fe=20; run(2);
+    CHECK(c.bus_baud_mismatch && c.bus_probe_state==1);
+    uint8_t bad2e[]={0x2E,0x20,2,1,1,0x00}; /* Bad CRC! */
+    feed(bad2e,6); run(10);
+    CHECK(c.bus_probe_state==1); /* Must NOT lock on bad CRC! */
+    /* #8: Immediate Auto-ACK burst dedup suppresses 2 host 0xFFs for 2 rapid frames. */
+    fresh(); SEND(0xF5,4,CAN_PROF_2E,0,1,0,0,0,0,0);
+    feed(swc_k1_dn,6); feed(swc_k1_dn,6);
+    CHECK(core_bus_tx(&c)==0xFF && core_bus_tx(&c)==0xFF && core_bus_tx(&c)==-1);
+    SEND(0xE9,0xFF); SEND(0xE9,0xFF);
+    CHECK(core_bus_tx(&c)==-1); /* Both host ACKs deduped -> only 2 ACKs on wire, not 3! */
+    /* #12 & #13: 1200 baud (8.3 ms/byte) & 40 ms flash save stall do not falsely drop frames under filter. */
+    fresh(); SEND(0xF1,1,16,POLICY_BUS_CHECK);
+    SEND(0x67,0x00,0x04,0xB0); run(2); core_baud_applied(&c);
+    host_takes(UINT32_MAX); got_length=0;
+    for(unsigned i=0;i<6;++i) { core_bus(&c,swc_k1_dn[i]); ms(9); }
+    ms(25); host_takes(UINT32_MAX);
+    CHECK(got_length==6 && c.bus_bad==0);
+    fresh(); SEND(0xF1,1,16,POLICY_BUS_CHECK); host_takes(UINT32_MAX); got_length=0;
+    feed(swc_k1_dn,3);
+    c.now+=40; core_saved(&c,true); /* Simulate 40 ms flash stall */
+    feed(swc_k1_dn+3,3); ms(8); host_takes(UINT32_MAX);
+    CHECK(got_length==6 && c.bus_bad==0);
+
+    /* Core review fixes (#5, #6, #8, #9) & coverage (#20: macros, panel keys, key repeat, long press): */
+    /* #5: Equal low_off == low_on is rejected. */
+    fresh(); SEND(0xF1,1,0,70); CHECK(c.set.policy.low_off==0);
+    SEND(0xF1,1,1,64); CHECK(c.set.policy.low_on==0);
+    /* #8: Settings save is blocked during a < 0.5 s supply dip before core.low trips. */
+    fresh(); SEND(0x0B,3,40); run(1999);
+    quiet.supply=50; run(50); CHECK(!c.low && !c.out.save && c.dirty);
+    quiet.supply=160; run(50); CHECK(!c.dirty); /* Saves once supply recovers. */
+    quiet=saved_q;
+    /* #9: Back-to-back IR commands queue instead of overwriting c.out.infrared. */
+    fresh(); SEND(1,0,0x76); SEND(1,0,0x77);
+    CHECK(c.out.infrared==0xFB02FF00u);
+    c.out.infrared=0; ticks(1);
+    CHECK(c.out.infrared==0xFB03FF00u);
+    c.out.infrared=0; ticks(1); CHECK(c.out.infrared==0);
+    /* #6 & #20: Macros (backlight notifies Android with 0B 04, mute notifies with 01 00 00 02/03, remap, fan). */
+    fresh();
+    SEND(0xF4,7,0,0,TRIGGER_SHORT,MACRO_BACKLIGHT,75);
+    SEND(0xF4,7,1,1,TRIGGER_SHORT,MACRO_MUTE,0);
+    SEND(0xF4,7,2,2,TRIGGER_SHORT,MACRO_REMAP,5);
+    SEND(0xF4,7,3,3,TRIGGER_SHORT,MACRO_FAN,0);
+    /* Learn steering keys 0..3 on channel 0 at distinct ADC levels (01 10 01 enters learn, 35 k learns). */
+    SEND(1,0x10,1); run(50);
+    for(uint8_t k=0;k<4;++k) { quiet.steering[0]=(uint8_t)(20+k*30); run(50); SEND(0x35,k); run(50); }
+    quiet.steering[0]=0xFF; SEND(1,0x10,0); run(250);
+    /* Trigger key 0 (MACRO_BACKLIGHT -> 75 + 0B 04 4B). */
+    drain(); quiet.steering[0]=20; ticks(80); quiet.steering[0]=0xFF; ticks(80); drain();
+    CHECK(c.set.backlight==75 && SAID(0x0B,4,75));
+    /* Trigger key 1 (MACRO_MUTE -> user_muted + 01 00 00 02). */
+    drain(); quiet.steering[0]=50; ticks(80); quiet.steering[0]=0xFF; ticks(80); drain();
+    CHECK(c.user_muted && SAID(1,0,0,2));
+    /* Trigger key 2 (MACRO_REMAP -> 34 05 01). */
+    drain(); quiet.steering[0]=80; ticks(80); quiet.steering[0]=0xFF; ticks(80); drain();
+    CHECK(SAID(0x34,5,1));
+    /* Trigger key 3 (MACRO_FAN 0 -> fan PIN_LOW). */
+    quiet.steering[0]=110; ticks(80); quiet.steering[0]=0xFF; ticks(80);
+    CHECK(c.out.fan==PIN_LOW);
+    /* #20: Steering key repeat (mode 1: repeats after 500 ms) and long press (mode 2: fires at 2000 ms). */
+    fresh(); SEND(1,0x10,1); run(50);
+    quiet.steering[0]=30; run(50); SEND(0x35,0); run(50);
+    quiet.steering[0]=80; run(50); SEND(0x35,1); run(50);
+    quiet.steering[0]=0xFF; SEND(1,0x10,0); run(250);
+    c.set.mode[0]=1; c.set.mode[1]=2;
+    drain(); quiet.steering[0]=30; ticks(80); drain(); CHECK(SAID(0x34,0,1));
+    drain(); ticks(550); drain(); CHECK(SAID(0x34,0,2)); /* repeats while held */
+    quiet.steering[0]=0xFF; run(100);
+    drain(); quiet.steering[0]=80; ticks(2100); drain(); CHECK(SAID(0x34,1,2)); /* long press */
+    quiet.steering[0]=0xFF; run(100);
+    /* #20: Panel keys (learn 0xC1/0xC2 + press/release 0xC4). */
+    fresh(); SEND(0xC1,1); SEND(0xC2,7);
+    quiet.panel[0]=0x40; run(40); quiet.panel[0]=0xFF; run(40);
+    SEND(0xC1,2); drain();
+    quiet.panel[0]=0x40; ticks(40); drain(); CHECK(SAID(0xC4,7,1));
+    quiet.panel[0]=0xFF; ticks(40); drain(); CHECK(SAID(0xC4,7,0));
+    quiet=saved_q;
 }
 
 int main(void) {
+    audio_state(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
     audio_regressions(); hardening();
     link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
     adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands();

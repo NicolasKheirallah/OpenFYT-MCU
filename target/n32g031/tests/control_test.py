@@ -5,8 +5,10 @@
 import builtins
 import contextlib
 import io
+import json
 import os
 import sys
+import tempfile
 import tty
 from pathlib import Path
 
@@ -39,7 +41,7 @@ assert code == 0 and 'diag supply=' in text and 'bus_err=0' in text, text
 code, text = run(sim, 'blackbox')
 assert code == 0 and 'blackbox fault_pc=0x00000000' in text and 'events=' in text, text
 code, text = run(sim, 'features')
-assert code == 0 and 'features=0x003FFFFF' in text, text
+assert code == 0 and 'features=0x007FFFFF' in text, text
 code, text = run(sim, 'diag')
 assert code == 0 and 'can_total(rx=0 queued=0 sent=0 ' in text and 'damaged=0 tx_pin=' in text, text
 code, text = run(sim, 'can-status')
@@ -74,6 +76,26 @@ with tempfile.TemporaryDirectory() as tmp:
 assert control.describe(b'\x01\0\0\x32').endswith('ignition off')
 assert control.describe(b'\x34\x05\x02').endswith('key 5 long')
 assert control.describe(b'\x34\x05\x03').endswith('key 5 double-click')
+code, text = run(sim, 'why')
+assert code == 0 and 'PA13 is not driven yet' in text, text
+code, text = run(sim, 'audio-trace')
+assert code == 0 and 'PB13 low' in text and 'power run' in text, text
+code, text = run(sim, 'audio-stats', '--clear')
+assert code == 0 and 'amp_starts=0' in text, text
+with tempfile.TemporaryDirectory() as folder:
+    saved = str(Path(folder, 'audio.json'))
+    code, text = run(sim, 'audio-config', '--export', saved, 'amp_rest_ds=20', 'source_gain:1=2', 'reverse_gain=0')
+    assert code == 0 and json.loads(text)['options']['source_gain'] == [{'source': 1, 'gain': 2}] and json.loads(text)['changed'], text
+    assert json.loads(text)['options']['reverse_gain'] == 0 and json.loads(text)['options']['call_gain'] is None, text
+    assert run(sim, 'audio-config', '--load', saved)[0] == 0
+    assert run(sim, 'audio-config', '--export', saved)[0] == 1          # Never overwrites a backup.
+assert run(sim, 'audio-config', 'amp_rest_ds=101')[0] == 1 and run(sim, 'audio-config', 'nonsense=1')[0] == 1
+code, text = run(sim, '--json', 'audio-test')
+steps = [json.loads(line) for line in text.splitlines()]
+assert code == 0 and len(steps) == len(control.SELF_TEST), text
+assert [step['gain'] for step in steps[6:10]] == [0, 1, 2, 3], text
+for values in (bytes(24), bytes([1, 4, 7, 1]) + bytes(10) + bytes([3, 1, 5, 20, 20, 90, 20, 5, 7, 0])):
+    assert control.audio_bytes(control.audio_fields(values)) == values
 for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', ''),
             ('config', '24', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
     assert run(sim, *bad)[0] == 2, bad

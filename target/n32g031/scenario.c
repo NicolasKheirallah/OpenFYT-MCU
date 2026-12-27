@@ -22,7 +22,7 @@ typedef struct {
 } Run;
 
 static void say(Run *r, const char *text) {
-    char line[LINE*2];
+    char line[LINE*2+32];
     (void)snprintf(line,sizeof line,"%lu %s",(unsigned long)r->core.now,text);
     r->print(r->context,line);
 }

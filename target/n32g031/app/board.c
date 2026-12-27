@@ -251,7 +251,8 @@ static _Noreturn void handover(bool save_pending, bool restore_host) {
     stop_wave();
     pin(B,13,PIN_LOW);
     if(restore_host) { pin(B,14,PIN_HIGH); pin(B,3,PIN_HIGH); }
-    if((core.dirty || save_pending) && !core.low) (void)store_save(&core.set);
+    uint8_t s_low=core.set.policy.low_off ? core.set.policy.low_off : 64u;
+    if((core.dirty || save_pending) && !core.low && core.in.supply>s_low) (void)store_save(&core.set);
     enter_bootloader();
 }
 
@@ -435,7 +436,6 @@ static void bus_tx_pin_enable(void) {
     pa14_tx=true;
 }
 static void apply(Outputs *out) {
-    static uint8_t level=0xFF;
     static bool asleep, quiet;
     pin(B,14,out->supply); pin(B,3,out->host_power); pin(B,15,out->power_key);
     pin(A,8,out->camera); pin(B,6,out->unmute); pin(C,13,out->panel); pin(C,14,out->acc_out);
@@ -475,12 +475,8 @@ static void apply(Outputs *out) {
     if(out->sleep) {
         /* No light and no leakage through the drivers while everything is off. */
         TIM3(0x34)=0; TIM3(0x38)=0; TIM8(0x34)=0; TIM8(0x38)=0;
-        level=0xFF;
     } else {
-        if(level!=out->backlight) {
-            level=out->backlight;
-            TIM3(0x34)=duty_of((uint32_t)level*256/101);
-        }
+        TIM3(0x34)=duty_of((uint32_t)out->backlight*256/101);       /* Each time: speed_up() resets it. */
         TIM3(0x38)=duty_of(out->color[0]); TIM8(0x34)=duty_of(out->color[1]); TIM8(0x38)=duty_of(out->color[2]);
     }
     bool drained=!slow && core_baud_due(&core) && !(UART2(0xC)&0x80u) && (UART2(0)&0x40u);
@@ -536,13 +532,12 @@ static uint8_t reset_evidence(void) {
     retained_seal();
     return cause;
 }
-/* Stack-local during cold start so Settings (348 B) is not pinned in .bss forever. */
+/* Loaded in place: the import needs most of the stack for itself. */
 static uint8_t init_core_settings(void) {
-    Settings loaded;
-    uint8_t storage=(uint8_t)store_load(&loaded);
+    uint8_t storage=(uint8_t)store_load(&core.set);
     /* Once, while there is no record of its own: take over the original's settings. */
-    if(storage==STORE_EMPTY && store_blank() && import_stock(&loaded)) storage=STORE_IMPORTED;
-    core_init(&core,storage==STORE_OK || storage==STORE_IMPORTED ? &loaded : 0,image_version);
+    if(storage==STORE_EMPTY && store_blank() && import_stock(&core.set)) storage=STORE_IMPORTED;
+    core_init(&core,storage==STORE_OK || storage==STORE_IMPORTED ? &core.set : 0,image_version);
     return storage;
 }
 _Noreturn void board_main(void) {
@@ -668,7 +663,7 @@ _Noreturn void board_main(void) {
             } else {
                 if(unread>bus_dma_hwm) bus_dma_hwm=(uint16_t)unread;
                 if(!core.out.sleep && core.power>=PWR_RUN && core.power<=PWR_SUSPEND) {
-                    while(bus_consumed!=produced) {
+                    for(unsigned n=0;n<64 && bus_consumed!=produced;++n) {
                         core_bus(&core,bus[bus_out]);
                         bus_out=(uint16_t)((bus_out+1)&(BUS_RING-1));
                         ++bus_consumed;
@@ -712,7 +707,8 @@ _Noreturn void board_main(void) {
              * frame is being timed, and it does not share a tick with the trial's own writes. */
             /* Repeated beeps cannot hold a save indefinitely. At the limit or on
              * shutdown truncate the tone before flash can stretch a high pulse. */
-            if(save_pending && !wave.active && writes==flash_writes && !core.low &&
+            uint8_t s_low=core.set.policy.low_off ? core.set.policy.low_off : 64u;
+            if(save_pending && !wave.active && writes==flash_writes && !core.low && in.supply>s_low &&
                (!wave.beep || done-save_since>=MAX_BEEP_WAIT_MS || core.power!=PWR_RUN)) {
                 if(wave.beep) { core.out.beep=false; stop_wave(); }
                 save_pending=false;
@@ -722,8 +718,11 @@ _Noreturn void board_main(void) {
                 if(saved!=STORE_OK || core.health.storage!=STORE_IMPORTED) core.health.storage=(uint8_t)saved;
             }
         }
-        if(host<0) host=core_host_tx(&core);
-        if(host>=0 && UART1(0)&0x80) { UART1(4)=(uint32_t)host; host=-1; }
+        while(UART1(0)&0x80) {
+            if(host<0) host=core_host_tx(&core);
+            if(host<0) break;
+            UART1(4)=(uint32_t)host; host=-1;
+        }
         if(!slow && core.bus_head!=core.bus_tail && (trial.state==TRIAL_PASSED || core.now>=PROBE_MS)) {
             bus_tx_pin_enable();
         }

@@ -41,6 +41,20 @@ AUDIO_FLAGS = ('user_muted', 'waiting_host', 'pa13_released', 'host_silent', 'be
 AMP_PHASES = ('off', 'pending', 'warming', 'on', 'stopping', 'inhibited')
 PA13_CAUSES = ('clear', 'debug', 'power_or_dip', 'host', 'startup', 'temporary', 'source',
                'pulse', 'reverse', 'dip_recovery')
+MUTE_MORE = ('gain_change', 'source_change', 'reverse_lag', 'buzzer_active')
+PINS = ('low', 'high', 'released')
+POWER = ('off', 'supply', 'host', 'run', 'ask', 'confirm', 'settle', 'suspend', 'sleep', 'deep', 'wake')
+SAVES = ('clean', 'pending', 'save_failed')
+TRACE = {0: ('power', POWER), 1: ('acc', None), 2: ('low_supply', None), 3: ('crank', None), 4: ('reverse', None),
+         5: ('host_ready', None), 6: ('source', hex), 7: ('call', None), 8: ('user_mute', None),
+         9: ('mute_causes', MUTE_BITS), 10: ('more_causes', MUTE_MORE), 11: ('PB6', PINS), 12: ('PA13', PINS),
+         13: ('PA13_cause', PA13_CAUSES), 14: ('amp_state', AMP_PHASES), 15: ('PB13', PINS), 16: ('gain', None),
+         17: ('buzzer', None), 32: ('amp_request', None), 33: ('amp_request_refused', None)}
+# AudioOptions in app/core.h: name, highest value, unit. The seven source slots come first.
+SOURCE_SLOTS = 7
+AUDIO_FIELDS = (('call_gain', 4), ('reverse_gain', 4), ('gain_mute_10ms', 50), ('source_mute_10ms', 100),
+                ('amp_rest_ds', 100), ('amp_start_ds', 150), ('amp_warm_ds', 150), ('reverse_lag_ds', 50), ('flags', 7))
+AUDIO_SIZE = 2 * SOURCE_SLOTS + len(AUDIO_FIELDS) + 1
 CAN_PROFILES = ('auto', '2E(Raise/XP)', '5AA5(Hiworld)', 'AA55[len,type]', 'AA55[type,len]',
                 '55AA[len,type]', '55AA[type,len]', 'FD/FC/FE', 'raw', 'SLCAN',
                 'A55A(RevHiworld)', 'STX..ETX', 'BinCAN-FD')
@@ -128,8 +142,105 @@ def audio_diag(payload):
                  'pa13_remaining=%dms pa13_cause=%s settings=%s') % (
             bits(flags, AUDIO_FLAGS), label(payload[59], AMP_PHASES), payload[60], payload[61],
             int.from_bytes(payload[62:64], 'big'), int.from_bytes(payload[64:66], 'big'),
-            label(payload[66], PA13_CAUSES), label(payload[67], ('clean', 'pending', 'save_failed')))
+            label(payload[66], PA13_CAUSES), label(payload[67], SAVES))
+    if len(payload) >= 70:
+        text += ' gain_now=%d more=%s' % (payload[68], bits(payload[69], MUTE_MORE))
     return text + ')'
+
+
+def trace_entries(payload):
+    """The entries of an F4 09 reply as (milliseconds, signal, value)."""
+    if payload[:3] != b'\xf4\x09\x01' or len(payload) < 10 or len(payload) != 10 + 6 * payload[9]:
+        raise ValueError('Unexpected audio trace')
+    return [(int.from_bytes(payload[i:i + 4], 'big'), payload[i + 4], payload[i + 5]) for i in range(10, len(payload), 6)]
+
+
+def trace_text(signal, value):
+    name, meaning = TRACE.get(signal, ('signal_%d' % signal, None))
+    if signal in (9, 10):
+        return '%s %s' % (name, bits(value, meaning))
+    if meaning is hex:
+        return '%s 0x%02X' % (name, value)
+    return '%s %s' % (name, label(value, meaning) if meaning else value)
+
+
+def audio_stats(payload):
+    number = lambda at, size: int.from_bytes(payload[at:at + size], 'big')  # noqa: E731
+    return {'amp_starts': number(3, 2), 'amp_stops': number(5, 2), 'amp_requests_refused': number(7, 2),
+            'crank_mutes': number(9, 2), 'gain_changes': number(11, 2), 'amp_on_seconds': number(13, 4),
+            'muted_now_ms': number(17, 4), 'longest_mute_ms': number(21, 4), 'lowest_supply_adc': payload[25],
+            'lowest_supply_at_amp_start_adc': payload[26], 'gain_set': payload[27], 'gain_now': payload[28],
+            'amp_on_for_ms': number(29, 4), 'source': payload[33], 'call': payload[34]}
+
+
+def audio_fields(values):
+    slots = [{'source': values[2 * i], 'gain': values[2 * i + 1] - 1} for i in range(SOURCE_SLOTS) if values[2 * i + 1]]
+    fields = {name: values[2 * SOURCE_SLOTS + i] for i, (name, _) in enumerate(AUDIO_FIELDS)}
+    for name in ('call_gain', 'reverse_gain'):
+        fields[name] = fields[name] - 1 if fields[name] else None
+    fields['flags'] &= 7
+    return {'source_gain': slots, **fields}
+
+
+def audio_bytes(fields):
+    """The opposite of audio_fields. Missing names are as the original."""
+    unknown = set(fields) - {'source_gain', *(name for name, _ in AUDIO_FIELDS)}
+    if unknown:
+        raise ValueError('Unknown audio option: ' + ', '.join(sorted(unknown)))
+    slots = fields.get('source_gain', [])
+    if len(slots) > SOURCE_SLOTS:
+        raise ValueError('At most %d sources can have their own gain' % SOURCE_SLOTS)
+    values = []
+    for slot in slots:
+        if not 0 <= slot['source'] <= 255 or not 0 <= slot['gain'] <= 3:
+            raise ValueError('Source 0..255 and gain 0..3')
+        values += [slot['source'], slot['gain'] + 1]
+    values += [0] * (2 * SOURCE_SLOTS - len(values))
+    for name, limit in AUDIO_FIELDS:
+        value = fields.get(name)
+        if name in ('call_gain', 'reverse_gain'):
+            value = 0 if value is None else value + 1
+            if fields.get(name) is not None and value < 1:
+                raise ValueError('%s: 0..3' % name)
+        value = value or 0
+        if type(value) is not int or not 0 <= value <= limit:
+            raise ValueError('%s: 0..%d' % (name, limit))
+        values.append(value)
+    return bytes(values + [0])
+
+
+def why_silent(payload):
+    """Plain sentences for everything that keeps the sound off, from an F2 reply."""
+    if len(payload) < 68:
+        return ['This firmware does not report the audio state.']
+    cause, flags = payload[57], payload[58]
+    more = payload[69] if len(payload) >= 70 else 0
+    text = []
+    if flags & 1:
+        text.append('The user mute is on.')
+    if flags & 2:
+        text.append('Waiting for Android after a start or an ignition return.')
+    for bit, words in ((2, 'Android asked for a short mute (01 AA 71).'), (4, 'The supply dipped, as when cranking.'),
+                       (16, 'The amplifier is warming up.'), (32, 'The amplifier is about to be switched off.'),
+                       (64, 'The ignition, the supply or Android is not up.')):
+        if cause & bit:
+            text.append(words)
+    if cause & 8:
+        text.append('The mute after reverse still runs.' if more & 4 else 'Reverse is engaged and set to mute.')
+    if more & 1:
+        text.append('The gain is changing.')
+    if more & 2:
+        text.append('The source just changed.')
+    if cause & 128 and not more & 3:
+        text.append('The unmute delay still runs.')
+    if payload[13] & 8:
+        text.append('The second mute, PA13, is on. Cause: %s.' % label(payload[66], PA13_CAUSES).replace('_', ' '))
+    elif flags & 4:
+        text.append('PA13 is not driven yet, so its level depends on the board.')
+    if payload[59] != 3:
+        text.append('The amplifier output is %s. That matters only if an amplifier is wired to it.' % label(payload[59], AMP_PHASES))
+    return text or ['The controller has nothing muted and the amplifier output is on. Look at the Android volume, '
+                    'the source, the wiring and the amplifier.']
 
 
 def describe(payload):
@@ -231,6 +342,14 @@ def describe(payload):
         mask = int.from_bytes(payload[2:6], 'big')
         ver = payload[6:].decode('ascii', 'replace')
         text = 'features=0x%08X %s' % (mask, ver)
+    elif payload[:3] == b'\xf4\x09\x01' and len(payload) >= 10 and len(payload) == 10 + 6 * payload[9]:
+        text = 'audio trace, %d entries' % payload[9]
+    elif payload[:3] == b'\xf4\x0a\x01' and len(payload) == 35:
+        text = 'audio statistics ' + ' '.join('%s=%s' % item for item in audio_stats(payload).items())
+    elif payload[:2] == b'\xf4\x0b' and len(payload) == 2 + AUDIO_SIZE:
+        text = 'audio options ' + json.dumps(audio_fields(payload[2:]))
+    elif payload[:2] == b'\xf4\x0c' and len(payload) == 3:
+        text = 'audio options ' + ('refused' if payload[2] else 'accepted')
     elif payload == b'\xf4\x03\x00':
         text = 'CAN-box counters cleared'
     elif payload[:2] == b'\xf5\x00' and len(payload) >= 56:
@@ -322,10 +441,10 @@ class Simulated:
         self.machine.host(data)
         for _ in range(max(1, ms // 5)):
             self.machine.run(5)
-            if self.machine.sent:
-                out = bytes(self.machine.sent)
+            data = bytes(self.machine.sent)
+            if frames(data)[0]:                  # A frame that is still arriving goes along. Client joins it.
                 self.machine.sent.clear()
-                return out
+                return data
         return b''
 
     def now(self):
@@ -424,6 +543,79 @@ def policy_action(client, args):
     return result
 
 
+def audio_options(client):
+    reply = client.ask(b'\xf4\x0b', b'\xf4\x0b')
+    if not reply or len(reply) != 2 + AUDIO_SIZE:
+        raise ValueError('This firmware has no audio options')
+    return reply[2:]
+
+
+def audio_config(client, args):
+    """Show, back up or change the audio options. Changes are read back."""
+    before = audio_fields(audio_options(client))
+    if args.export:
+        with args.export.open('x') as out:
+            json.dump({'schema': 'openfyt.audio/1', 'options': before}, out, indent=2)
+            out.write('\n')
+    wanted = dict(before)
+    if args.load:
+        data = json.loads(args.load.read_text())
+        if not isinstance(data, dict) or data.get('schema') != 'openfyt.audio/1' or not isinstance(data.get('options'), dict):
+            raise ValueError('Unsupported audio options file')
+        wanted = data['options']
+    if args.reset:
+        wanted = {}
+    for item in args.change:
+        name, _, value = item.partition('=')
+        if name.startswith('source_gain:'):
+            source = int(name[12:], 0)
+            slots = [s for s in wanted.get('source_gain', []) if s['source'] != source]
+            wanted['source_gain'] = slots + ([] if value == 'off' else [{'source': source, 'gain': int(value)}])
+        else:
+            wanted[name] = None if value == 'off' else int(value, 0)
+    data = audio_bytes(wanted)
+    if audio_fields(data) == before:
+        return {'options': before, 'changed': False}
+    if client.ask(b'\xf4\x0c' + data, b'\xf4\x0c') != b'\xf4\x0c\0':
+        raise ValueError('The controller refused the audio options')
+    after = audio_fields(audio_options(client))
+    if after != audio_fields(data):
+        raise ValueError('Audio options read back differently')
+    return {'options': after, 'changed': True}
+
+
+SELF_TEST = (('user mute on', b'\xf1\x05\x01', 'PB6 goes low'), ('user mute off', b'\xf1\x05\x00', 'PB6 goes high after the unmute delay'),
+             ('host silence', b'\x01\0\xa2', 'PA13 goes high'), ('host silence ends', b'\x01\0\xa0', 'PA13 goes low'),
+             ('amplifier off', b'\x01\0\x56', 'PB13 goes low'), ('amplifier on', b'\x01\0\x57', 'PB13 goes high'),
+             ('gain 0', b'\x0b\x05\0', 'PF0 low, PF1 low'), ('gain 1', b'\x0b\x05\x01', 'PF0 high, PF1 low'),
+             ('gain 2', b'\x0b\x05\x02', 'PF0 low, PF1 high'), ('gain 3', b'\x0b\x05\x03', 'PF0 high, PF1 high'),
+             ('beep', b'\x01\0\x52', 'one short tone'))
+
+
+def self_test(client, pause):
+    """Switch each sound line in turn, then put back what was set."""
+    start = client.ask(b'\xf2', b'\xf2\x01')
+    if not start or len(start) < 68:
+        raise ValueError('This firmware does not report the audio state')
+    try:
+        for name, command, expected in SELF_TEST:
+            client.poll(frame(command))
+            end = client.link.now() + 1.2
+            while client.link.now() < end:
+                client.poll()
+            state = client.ask(b'\xf2', b'\xf2\x01')
+            if not state:
+                raise ValueError('No answer after "%s"' % name)
+            yield {'step': name, 'expected': expected, 'PB6': bool(state[14] & 32), 'PA13': bool(state[13] & 8),
+                   'PB13': bool(state[14] & 64), 'gain': state[68] if len(state) >= 70 else state[56]}
+            pause(name)
+    finally:
+        client.poll(frame(b'\x0b\x05' + start[56:57]))
+        client.poll(frame(bytes([1, 0, 0x57 if start[58] & 32 else 0x56])))
+        client.poll(frame(bytes([1, 0, 0xA2 if start[58] & 8 else 0xA0])))
+        client.poll(frame(bytes([0xF1, 5, start[58] & 1])))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--json', action='store_true')
@@ -495,6 +687,17 @@ def main(argv=None):
             action.add_argument('file', type=Path)
         action.add_argument('--apply', action='store_true')
         action.add_argument('--backup', type=Path, help='new file for pre-change policy')
+    actions.add_parser('why', help='explain in words what keeps the sound off')
+    actions.add_parser('audio-trace', help='recent changes of the sound lines, by the millisecond (F4 09)')
+    count = actions.add_parser('audio-stats', help='amplifier and mute counters (F4 0A)')
+    count.add_argument('--clear', action='store_true')
+    sound = actions.add_parser('audio-config', help='show or change the audio options (F4 0B, F4 0C)')
+    sound.add_argument('change', nargs='*', help='NAME=VALUE, for example amp_rest_ds=20 or source_gain:1=2. off unsets')
+    sound.add_argument('--export', type=Path, help='save the present options to a new file')
+    sound.add_argument('--load', type=Path, help='start from a saved file')
+    sound.add_argument('--reset', action='store_true', help='start from the defaults, which follow the original')
+    test = actions.add_parser('audio-test', help='switch each sound line in turn. Bench only')
+    test.add_argument('--step', action='store_true', help='wait for Enter after each step')
     cfg = actions.add_parser('config', help='read or set an OpenFYT policy byte (F1)')
     cfg.add_argument('offset', type=int, nargs='?')
     cfg.add_argument('value', type=int, nargs='?')
@@ -559,6 +762,28 @@ def main(argv=None):
         if args.action.startswith('policy-'):
             print(json.dumps(policy_action(client, args), indent=None if args.json else 2))
             return 0
+        if args.action == 'audio-config':
+            print(json.dumps(audio_config(client, args), indent=None if args.json else 2))
+            return 0
+        if args.action == 'why':
+            reply = client.ask(b'\xf2', b'\xf2\x01')
+            if not reply:
+                raise ValueError('No answer')
+            print(json.dumps(why_silent(reply)) if args.json else '\n'.join(why_silent(reply)))
+            return 0
+        if args.action == 'audio-trace':
+            reply = client.ask(b'\xf4\x09', b'\xf4\x09')
+            if not reply:
+                raise ValueError('This firmware has no audio trace')
+            for at, signal, value in trace_entries(reply):
+                print(json.dumps({'ms': at, 'signal': signal, 'value': value, 'text': trace_text(signal, value)})
+                      if args.json else '%10d ms  %s' % (at, trace_text(signal, value)))
+            return 0
+        if args.action == 'audio-test':
+            wait = (lambda name: input('Measured. Enter for the next step: ')) if args.step else (lambda name: None)
+            for step in self_test(client, wait):
+                print(json.dumps(step) if args.json else '%(step)-18s expected: %(expected)-38s PB6=%(PB6)d PA13=%(PA13)d PB13=%(PB13)d gain=%(gain)d' % step, flush=True)
+            return 0
         if args.action == 'watch':
             end = link.now() + args.seconds if args.seconds is not None else None
             log_fh = args.jsonl.open('a', encoding='utf-8') if args.jsonl else None
@@ -592,6 +817,8 @@ def main(argv=None):
             reply = client.ask(bytes([243, 2]), bytes([243]))
         elif args.action == 'features':
             reply = client.ask(b'\xf4\x02', b'\xf4\x02')
+        elif args.action == 'audio-stats':
+            reply = client.ask(b'\xf4\x0a\x01' if args.clear else b'\xf4\x0a', b'\xf4\x0a')
         elif args.action == 'can-clear':
             reply = client.ask(b'\xf4\x03', b'\xf4\x03')
         elif args.action == 'can-status':

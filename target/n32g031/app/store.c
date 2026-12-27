@@ -3,10 +3,11 @@
 #include <stddef.h>
 
 /* Words: magic, version and size, sequence, data, CRC-32 of the words after the magic.
- * Without macros a record is written in the short form, which older builds also read. */
-enum { MAGIC=0x31535946, SHORT=offsetof(Settings,macros), MED=offsetof(Settings,can_cfg), WORDS=(sizeof(Settings)+3)/4 };
+ * What is all zero at the end is left out: a record ends after the policy, the macros, the
+ * adapter options or the sound options. Older builds also read the first form. */
+enum { MAGIC=0x31535946, SHORT=offsetof(Settings,macros), MIDDLE=offsetof(Settings,can_cfg), LONG=offsetof(Settings,audio), WORDS=(sizeof(Settings)+3)/4 };
 #define HEAD_OF(size) (((uint32_t)STORE_VERSION<<16)|(uint32_t)(size))
-_Static_assert(sizeof(Settings)%4==0 && SHORT%4==0 && MED%4==0,"Settings must fill whole words");
+_Static_assert(sizeof(Settings)%4==0 && SHORT%4==0 && MIDDLE%4==0 && LONG%4==0,"Settings must fill whole words");
 _Static_assert((WORDS+4)*4<=STORE_PAGE,"Settings must fit one page");
 typedef enum { PAGE_FREE, PAGE_GOOD, PAGE_OTHER } PageState;
 
@@ -21,7 +22,7 @@ static PageState inspect(unsigned page, uint32_t *sequence) {
     for(unsigned i=1;i<3+size/4;++i) crc=crc_word(crc,page_word(page,i));
     if(~crc!=page_word(page,3+size/4)) return PAGE_FREE;
     *sequence=page_word(page,2);
-    return head==HEAD_OF(SHORT) || head==HEAD_OF(MED) || head==HEAD_OF(sizeof(Settings)) ? PAGE_GOOD : PAGE_OTHER;
+    return head==HEAD_OF(SHORT) || head==HEAD_OF(MIDDLE) || head==HEAD_OF(LONG) || head==HEAD_OF(sizeof(Settings)) ? PAGE_GOOD : PAGE_OTHER;
 }
 /* The newest complete record, among those of one size if size is not 0. */
 static int newest(uint32_t *sequence, unsigned size) {
@@ -63,6 +64,7 @@ StoreStatus store_load(Settings *settings) {
         policy_default(&settings->policy);
         for(unsigned i=0;i<MACROS;++i) settings->macros[i]=(Macro){0};
         can_config_default(&settings->can_cfg);
+        settings->audio=(AudioOptions){0};
         if(settings_valid(settings)) return STORE_OK;
     }
 }
@@ -72,7 +74,7 @@ StoreStatus store_save(const Settings *settings) {
     uint32_t sequence=0, oldest=0;
     int current=newest(&sequence,0), target=-1, keep=-1;
     unsigned size=SHORT;
-    for(unsigned i=SHORT;i<sizeof(Settings);++i) if(from[i]) size=sizeof(Settings);
+    for(unsigned i=SHORT;i<sizeof(Settings);++i) if(from[i]) size=i<MIDDLE ? MIDDLE : i<LONG ? LONG : sizeof(Settings);
     /* Before long records replace them, the newest short one is kept for an older build. */
     uint32_t kept=0;
     if(size!=SHORT) keep=newest(&kept,SHORT);

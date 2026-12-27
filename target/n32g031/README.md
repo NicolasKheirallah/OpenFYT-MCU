@@ -24,7 +24,7 @@ You can also retarget a prebuilt `Stm32ud.bin` to another FYT branch (`SHTU`, `Y
 python3 bench.py stamp-variant out/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o out-matched/Stm32ud.bin
 ```
 
-`out/Stm32ud.bin` is the update file. With `-DOPENFYT_EMULATE=ON`, CTest runs everything. If you have an original image, pass it to compare both firmwares in about 90 scenarios and to test installing and going back:
+`out/Stm32ud.bin` is the update file. With `-DOPENFYT_EMULATE=ON`, CTest runs everything. If you have an original image, pass it to compare both firmwares in about 200 scenarios and to test installing and going back:
 
 ```sh
 cmake -S ../.. -B ../../build-m0 -DOPENFYT_EMULATE=ON \
@@ -50,6 +50,7 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 |---|---|
 | app/core.c | All behavior, without hardware access. Also runs inside MCU Desk (companion Android simulator app) |
 | app/board.c | Registers, interrupts, watchdog, recovery |
+| app/audio.c | Audio options, gain, amplifier state, timeline and counters |
 | app/store.c | Settings log in four flash pages (`0x0800E000`–`0x0800E7FF`) |
 | app/import.c | One-time, read-only import of original settings from `0x0800F000` |
 | app/integrity.c | Start-up CRC-32 image check; hands over to the bootloader on mismatch |

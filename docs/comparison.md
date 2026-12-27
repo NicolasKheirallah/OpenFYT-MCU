@@ -196,6 +196,6 @@ Macros, image confirmation, `F4 05`–`08`, whole-policy writes and the settings
 | Command coverage | Complete | Misses the code whose effect was not reproduced |
 | Vendor support | Vendor updates | None |
 | Source | Closed | Open |
-| Application size | About 43 KiB | About 31 KiB of the 48 KiB limit |
+| Application size | About 43 KiB | About 42 KiB of the 48 KiB limit |
 
 OpenFYT is smaller partly because it does less; the size is not a measure of quality.

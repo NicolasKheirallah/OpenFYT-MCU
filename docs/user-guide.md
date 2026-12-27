@@ -128,6 +128,27 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 ```
 
+### Sound and amplifier
+
+```sh
+# Why there is no sound, in words
+python3 target/n32g031/control.py PORT why
+
+# The last 40 changes of the sound lines, by the millisecond, and the counters
+python3 target/n32g031/control.py PORT audio-trace
+python3 target/n32g031/control.py PORT audio-stats
+
+# Save the options first, then change some. NAME=off goes back to the original behavior
+python3 target/n32g031/control.py PORT audio-config --export audio-backup.json
+python3 target/n32g031/control.py PORT audio-config amp_rest_ds=20 gain_mute_10ms=5 source_gain:1=2
+python3 target/n32g031/control.py PORT audio-config --reset
+
+# Bench only: switch each line in turn and wait for a measurement
+python3 target/n32g031/control.py PORT audio-test --step
+```
+
+The options are listed in [the protocol](protocol.md#audio-options). They are off by default. Their effect has been checked in the model only, and nobody has measured which gain code is louder, so try them at low volume. The app's Audio screen offers the same options, three starting points for common installations, a timeline and a backup of the sound settings.
+
 ### Common feature recipes (`0xF1`)
 
 Settings changed via `config` or `rgb` are saved automatically to OpenFYT's flash log 2 seconds after the last edit (as long as supply voltage is normal).
@@ -165,7 +186,7 @@ python3 target/n32g031/control.py PORT rgb 255 255 255 --night 100
 # Enable steering-key double-click within 500 ms (offset 11 = 5 tenths)
 python3 target/n32g031/control.py PORT config 11 5
 
-# Reset all OpenFYT policy fields to their defaults (0xF4 01)
+# Reset all OpenFYT policy fields to their defaults (0xF4 01). The audio options are separate, see above
 python3 target/n32g031/control.py PORT send f401
 ```
 

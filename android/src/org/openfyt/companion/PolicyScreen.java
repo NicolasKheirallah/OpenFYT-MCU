@@ -83,7 +83,7 @@ public final class PolicyScreen {
         });
         topBar.addView(readRevertBtn);
         M3Components.addGap(ctx, topBar, 8);
-        applyBtn = M3Components.filledButton(ctx, "Apply Policy", R.drawable.ic_check_circle, v -> emitApply());
+        applyBtn = M3Components.filledButton(ctx, "Apply Policy", R.drawable.ic_check_circle, v -> { if (synced != null) emitApply(); });
         M3Components.setPillButtonEnabled(applyBtn, false);
         topBar.addView(applyBtn);
         root.addView(topBar);
@@ -150,9 +150,9 @@ public final class PolicyScreen {
         LinearLayout pAudio = new LinearLayout(ctx);
         pAudio.setOrientation(LinearLayout.VERTICAL);
         sMuteLead = addSlider(pAudio, "Amplifier hold at power-off", "Keep the amplifier on this long after the mute when the ignition goes off",
-                0, 100, 1, 0, v -> v == 0 ? "Stock (0.1 s)" : String.format(Locale.US, "%.1f s", v / 10f));
-        sUnmuteLag = addSlider(pAudio, "Pop-free unmute lag", "Delay before releasing hardware mute after boot or wake",
-                0, 100, 1, 0, v -> v == 0 ? "Stock (0.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, 255, 1, 0, v -> v == 0 ? "Stock (0.1 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+        sUnmuteLag = addSlider(pAudio, "Unmute delay", "Any set value also applies when Android comes up. Stock then unmutes at once",
+                0, 255, 1, 0, v -> v == 0 ? "Stock (0.9 s, none at Android start)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOnDs = addSlider(pAudio, "AMP ON → unmute delay", "Settle time after enabling external amplifier before unmuting",
                 0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOffDs = addSlider(pAudio, "Mute → AMP OFF delay", "Hold mute before cutting external amplifier power",
@@ -315,9 +315,9 @@ public final class PolicyScreen {
     private void markDirty() {
         if (!dirty) {
             dirty = true;
-            M3Components.setPillButtonEnabled(applyBtn, true);
-            M3Components.setPillButtonLabel(readRevertBtn, "Revert");
-            dirtyChip.update(ctx, R.drawable.ic_warning, "Unsaved changes",
+            M3Components.setPillButtonEnabled(applyBtn, synced != null);
+            M3Components.setPillButtonLabel(readRevertBtn, synced != null ? "Revert" : "Read");
+            dirtyChip.update(ctx, R.drawable.ic_warning, synced != null ? "Unsaved changes" : "Read the MCU before editing",
                     M3Tokens.WARNING_CONTAINER, M3Tokens.ON_WARNING_CONTAINER);
         }
     }
@@ -370,6 +370,15 @@ public final class PolicyScreen {
     }
 
     private OpenFytProtocol.Policy synced;
+
+    /** What the edits started from, or null before the first read. */
+    public int[] baseline() { return synced == null ? null : synced.raw; }
+
+    /** Another controller may answer next, so nothing read before counts any more. */
+    public void disconnected() {
+        synced = null;
+        markSynced("Read MCU to sync");
+    }
 
     public void loadPolicy(OpenFytProtocol.Policy pol) {
         synced = pol;

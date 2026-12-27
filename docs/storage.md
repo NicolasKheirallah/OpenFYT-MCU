@@ -23,7 +23,7 @@ Read from the source in `target/n32g031/app`. Sizes are bytes; words are 32 bit,
 | `3..` | The `Settings` struct |
 | last | CRC-32 of words `1` to the end of the data |
 
-The data is 228 bytes when no macro or extended CAN config is set (which older builds also read), 260 bytes when macros are set without `CanConfig`, and 348 bytes when `CanConfig` is configured. Before long records replace short ones, the newest short record is kept. A save uses a free page, else the oldest one that is neither the newest nor the kept one; pages of another version are left alone. A record with a bad CRC is ignored. If the newest record holds values this build refuses, its policy, macros, and `CanConfig` are reset and the rest, including learned keys, is kept; failing that, the next older record is tried.
+The data ends after the last part that is set: 228 bytes without macros and options, which older builds also read, 260 with macros, 348 with CAN options, 372 with audio options. Before long records replace short ones, the newest short record is kept. A save uses a free page, else the oldest one that is neither the newest nor the kept one; pages of another version are left alone. A record with a bad CRC is ignored. If the newest record holds values this build refuses, its policy, macros, CAN and audio options are reset and the rest, including learned keys, is kept; failing that, the next older record is tried.
 
 ## Stock import (`import.c`)
 

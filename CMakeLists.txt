@@ -41,15 +41,15 @@ endforeach()
 
 # Replacement application for the N32G031 head-unit controller. See target/n32g031/README.md.
 set(N32_DIR ${CMAKE_CURRENT_SOURCE_DIR}/target/n32g031)
-add_executable(n32g031-core-tests ${N32_DIR}/tests/core_test.c ${N32_DIR}/app/core.c
+add_executable(n32g031-core-tests ${N32_DIR}/tests/core_test.c ${N32_DIR}/app/core.c ${N32_DIR}/app/audio.c
   ${N32_DIR}/app/store.c prototype/runtime/crc.c)
 target_include_directories(n32g031-core-tests PRIVATE ${N32_DIR}/app prototype/runtime)
 add_executable(n32g031-import-tests ${N32_DIR}/tests/import_test.c ${N32_DIR}/app/import.c
-  ${N32_DIR}/app/store.c ${N32_DIR}/app/core.c prototype/runtime/crc.c)
+  ${N32_DIR}/app/store.c ${N32_DIR}/app/core.c ${N32_DIR}/app/audio.c prototype/runtime/crc.c)
 target_include_directories(n32g031-import-tests PRIVATE ${N32_DIR}/app prototype/runtime)
 add_executable(n32g031-trial-tests ${N32_DIR}/tests/trial_test.c ${N32_DIR}/app/trial.c)
 target_include_directories(n32g031-trial-tests PRIVATE ${N32_DIR}/app)
-add_executable(openfyt-scenario ${N32_DIR}/scenario.c ${N32_DIR}/scenario_main.c ${N32_DIR}/app/core.c)
+add_executable(openfyt-scenario ${N32_DIR}/scenario.c ${N32_DIR}/scenario_main.c ${N32_DIR}/app/core.c ${N32_DIR}/app/audio.c)
 target_include_directories(openfyt-scenario PRIVATE ${N32_DIR}/app)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   # GCC reports every sum of bytes that is stored in a byte.

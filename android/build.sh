@@ -18,6 +18,8 @@ javac --release 8 -d "$out/test" \
   src/org/openfyt/companion/OpenFytProtocol.java \
   src/org/openfyt/companion/UsbCanBridge.java \
   src/org/openfyt/companion/GitHubReleaseChecker.java \
+  src/org/openfyt/companion/AudioData.java \
+  src/org/openfyt/companion/AudioControl.java \
   test/CompanionTests.java
 stm32="../build-m0/n32g031/Stm32ud.bin"
 if [ -f "$stm32" ]; then

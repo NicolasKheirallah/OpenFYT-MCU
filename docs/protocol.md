@@ -88,16 +88,16 @@ A valid change is saved 2 seconds after the last edit. While the ignition is on 
 
 **Response (4 bytes):** `F1 06 <flags> <speed_kmh> <illum_pct>`.
 
-Values reported via `F1 06` expire after 5 s without refresh. While valid, they act as a logical OR with physical GPIO/ADC inputs (and CAN-extracted signals):
-- Bit `0` (`VEH_NIGHT`): activates night backlight floor and RGB night dimming.
-- Bit `1` (`VEH_REVERSE`): activates reverse camera/mute logic.
-- Bit `2` (`VEH_HANDBRAKE`): indicates parking brake engaged.
+Values reported via `F1 06` expire after 5 s without refresh:
+- Bit `0` (`VEH_NIGHT`): OR with physical illumination to activate night backlight floor and RGB night dimming.
+- Bit `1` (`VEH_REVERSE`): OR with physical reverse wire to activate reverse camera/mute logic.
+- Bit `2` (`VEH_HANDBRAKE`): fail-closed AND with the physical handbrake wire (both must indicate parked for video to be allowed; clears automatically after 5 s of silence).
 - Bit `3` (`VEH_DOOR_DRIVER`): opening the driver door after ACC-off accelerates the suspend grace countdown (Retained Accessory Power).
 - Bit `4` (`VEH_MOVING`) or `speed_kmh > 0`: blocks bootloader handover (`EB 00 01`) while the vehicle is moving.
 
 ### Validation rules
 
-A write is refused if any of these is broken: `low_off` <= 105 and `low_on` <= 115, with the effective recovery threshold not below the effective shutoff (a zero stands for 64 and 70); `crank_ds` <= 100; `acc_grace_s` <= 120; `fan_on_c` and `fan_off_c` <= 120, with `fan_off_c` <= `fan_on_c` when `fan_on_c` is set; `night_floor` and `rgb_night_pct` <= 100; `fade_ms_10` and `dblclick_ds` <= 50; `key_tol` <= 100; `bus_sum` <= 4; `overtemp_c` <= 150; `amp_on_ds`, `amp_off_ds` and `beep_ms_10` <= 50; `temp_mute_ds` <= 100; flag bit 7 clear.
+A write is refused if any of these is broken: `low_off` <= 105 and `low_on` <= 115, with the effective recovery threshold strictly greater than the effective shutoff (a zero stands for 64 and 70); `crank_ds` <= 100; `acc_grace_s` <= 120; `fan_on_c` and `fan_off_c` <= 120, with `fan_off_c` <= `fan_on_c` when `fan_on_c` is set; `night_floor` and `rgb_night_pct` <= 100; `fade_ms_10` and `dblclick_ds` <= 50; `key_tol` <= 100; `bus_sum` <= 4; `overtemp_c` <= 150; `amp_on_ds`, `amp_off_ds` and `beep_ms_10` <= 50; `temp_mute_ds` <= 100; flag bit 7 clear.
 
 ### `F1 02`: Report SoC temperature for closed-loop fan
 
@@ -123,17 +123,17 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | Offset | Field | Unit / Range | Default | Behavior when non-zero |
 |---|---|---|---|---|
 | `0` | `low_off` | ADC count (`0..105`) | `0` (stock `64`) | Supply threshold at or below which low-voltage timer starts |
-| `1` | `low_on` | ADC count (`0..115`, `>= low_off`) | `0` (stock `70`) | Supply threshold required to recover from low voltage |
-| `2` | `crank_ds` | `0.1 s` (`1..255` -> `0.1..25.5 s`) | `0` (stock `0.5 s`) | Low-supply debounce window for starter crank-dip ride-through |
-| `3` | `acc_grace_s` | Seconds (`1..255`) | `0` (stock `30 s`) | Persistent ACC-off suspend delay (still overridable by `0x7F`) |
-| `4` | `fan_on_c` | °C (`1..255`) | `0` (manual `0x7C`) | Enables closed-loop fan ON threshold |
-| `5` | `fan_off_c` | °C (`<= fan_on_c`) | `0` | Closed-loop fan OFF hysteresis threshold |
+| `1` | `low_on` | ADC count (`0..115`, `> low_off`) | `0` (stock `70`) | Supply threshold required to recover from low voltage |
+| `2` | `crank_ds` | `0.1 s` (`0..100` -> `0.1..10.0 s`) | `0` (stock `0.5 s`) | Low-supply debounce window for starter crank-dip ride-through |
+| `3` | `acc_grace_s` | Seconds (`0..120`) | `0` (stock `30 s`) | Persistent ACC-off suspend delay (still overridable by `0x7F`) |
+| `4` | `fan_on_c` | °C (`0..120`) | `0` (manual `0x7C`) | Enables closed-loop fan ON threshold |
+| `5` | `fan_off_c` | °C (`0..120`, `<= fan_on_c`) | `0` | Closed-loop fan OFF hysteresis threshold |
 | `6` | `mute_lead_ds` | `0.1 s` | `0` | Keeps the amplifier output (`PB13`) on this long after the sound is muted for ignition-off, low supply, soft off or a host restart. The mute itself does not come earlier. Stock turns the amplifier off `0.1 s` after the mute, or together with it on soft off and restart. A longer value than `18` wins. The next power state ends it in any case |
 | `7` | `unmute_lag_ds` | `0.1 s` | `0` (stock `0.9 s`) | Delay before `PB6` is unmuted. Applied once, not at every `01 AA 60`. With `0`, a sign of life from the host unmutes at once |
 | `8` | `night_floor` | Percent (`0..100`) | `0` (off) | Minimum backlight % when headlights are on (light reading below 116 turns night on, above 140 off) |
-| `9` | `fade_ms_10` | `10 ms` per 1% step | `0` (instant) | Smooth backlight fade interval |
-| `10` | `key_tol` | ADC count (`1..255`) | `0` (stock `25`) | Steering-wheel ladder match tolerance |
-| `11` | `dblclick_ds` | `0.1 s` | `0` (off) | Double-click window for steering keys; second press emits `34 k 3` |
+| `9` | `fade_ms_10` | `10 ms` per 1% step (`0..50`) | `0` (instant) | Smooth backlight fade interval |
+| `10` | `key_tol` | ADC count (`0..100`) | `0` (stock `25`) | Steering-wheel ladder match tolerance |
+| `11` | `dblclick_ds` | `0.1 s` (`0..50`) | `0` (off) | Double-click window for steering keys; second press emits `34 k 3` |
 | `12..14` | `rgb[0..2]` | `0..254` or `0xFF` | `0xFF, 0xFF, 0xFF` | Fixed RGB button levels (`rgb[0] == 0xFF` runs stock cross-fade) |
 | `15` | `rgb_night_pct` | Percent (`0..100`) | `0` (no dim) | Scales custom RGB at night (as for offset `8`) |
 | `16` | `flags` | Bitmask | `0x00` | Bit `0`: gamma backlight (`0x01`); Bit `1`: instant crank mute (`0x02`), held until the supply has been above the threshold for 0.3 s; Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: turn on `PB13` AMP_CON without `01 00 57` (`0x10`), 6.5 s after the host asked for the state, until the host sends `01 00 56`. The host's own setting is saved, this bit works in addition; Bit `5`: mute `PB6` in reverse (`0x20`). This also silences parking tones and navigation that play through the speakers. Lowering the volume instead is up to Android |
@@ -155,7 +155,7 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 
 **Request:** `F2`
 
-**Response (68 bytes; older builds send the first 29, 56, or 58):**
+**Response (70 bytes; older builds send the first 29, 56, 58 or 68):**
 
 | Offset | Size | Field | Description |
 |---|---|---|---|
@@ -195,6 +195,8 @@ With flag bit `3` set, `2E` and `AA 55`/`5A A5` frames from the CAN-box are only
 | `64..65` | 2 | `pa13_remaining` | Big-endian milliseconds remaining on `PA13` mute or debug-release timer |
 | `66` | 1 | `pa13_cause` | `0` clear, `1` debug, `2` power/dip, `3` host, `4` startup, `5` temporary, `6` source, `7` pulse, `8` reverse, `9` dip recovery |
 | `67` | 1 | `settings_state` | `0` clean, `1` save pending, `2` save failed |
+| `68` | 1 | `gain_now` | Gain in use. It differs from `gain` while a source, a call or reverse has its own |
+| `69` | 1 | `mute_more` | Details of `mute_reason`. Bit `0`: gain change, `1`: source change (both also set bit `7` there), `2`: the mute after reverse still runs, `3`: the buzzer sounds (not a mute) |
 
 `F4 03` clears all CAN-box counts. The two byte counts at `19..22` are the low halves of the totals.
 
@@ -221,7 +223,7 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 
 | Code | Name | `arg` |
 |---|---|---|
-| `1` | `EVT_BOOT` | `0` |
+| `1` | `EVT_BOOT` | `reset_cause` (`1` power, `2` watchdog, `3` software, `4` unknown) |
 | `2` | `EVT_ACC_ON` | `0` |
 | `3` | `EVT_ACC_OFF` | `0` |
 | `4` | `EVT_LOW_VOLT` | Raw `supply` ADC reading |
@@ -246,13 +248,47 @@ A run of the same sound event (`13` or `14`) keeps only its first and its latest
 ## `0xF4`: Safe maintenance
 
 - `F4 01`: resets the 24-byte OpenFYT `Policy` struct to its defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
-- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x003FFFFF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving flash interlock, `21` CAN MCU signal rules & traffic shaping.
+- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x007FFFFF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving flash interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`).
 - `F4 03`: clears the CAN-box counters in `F2` and lets the next bus error be logged again. Replies `F4 03 00`.
 - `F4 04` + image ID (4 bytes, from `F4 05`): two-step bench confirmation that ends trial mode for the running image. First call arms and replies `F4 04 02`; a matching second call within 5 s commits confirmation and replies `F4 04 00`, or `F4 04 01` if the ID differs, the supply is low, flash was not usable, or the record could not be written. Use only on a bench: it vouches for a host link that has not proven itself.
 - `F4 05`: status (23 bytes; older builds send 21). `F4 05` + image ID (4), reset flags (1), fault exception number (1), fault stack pointer (4), host UART overrun, framing and ring-overflow counts (2 each), fan mode (`0` manual, `1` automatic, `2` fail-safe), over-temperature flag (1), consecutive failed saves (1), successful flash saves since boot (2).
 - `F4 06`: the 8 steering-key macros, 4 bytes each.
 - `F4 07 <slot> <key> <trigger> <action> <arg>`: writes one macro. Replies `F4 07 <slot> <0 ok|1 refused>`. Triggers: `1` short, `2` long, `3` double. Actions: `0` free slot, `1` toggle mute, `2` fan (`arg` `0`/`1`, only without the automatic fan), `3` backlight (`arg` percent), `4` infrared code `arg`, `5` ignore, `6` report as key `arg`. Records with macros are stored in the long form described in [storage](storage.md).
-- `F4 08`: the stored settings as raw bytes, without the macros. The stock settings area itself cannot be read back over the link.
+- `F4 08`: the stored settings as raw bytes, without the macros, CAN and audio options. The stock settings area itself cannot be read back over the link.
+- `F4 09`: the audio timeline. Replies `F4 09 01`, the time now in ms (4), the number of entries ever written (2), the count (1), then up to 40 entries, oldest first: time in ms (4), signal (1), new value (1). Kept in RAM only. The clock wraps after 49.7 days.
+- `F4 0A`: audio counters, 35 bytes: `F4 0A 01`, amplifier starts, stops, refused requests, crank mutes, gain changes (2 each), seconds with the amplifier on (4), present mute in ms (4), longest mute in ms (4), lowest supply reading while running (1) and at the last amplifier start (1), gain set (1), gain in use (1), ms since the amplifier came on (4), source (1), call (1). `F4 0A 01` as the request also clears them.
+- `F4 0B`: the 24 audio options below. Replies `F4 0B` + 24 bytes.
+- `F4 0C` + 24 bytes: writes all audio options at once. Replies `F4 0C 00`, or `F4 0C 01` and changes nothing if a value is out of range. `F4 01` does not reset them: write 24 zeros.
+
+### Signals of `F4 09`
+
+| Signal | Value |
+|---|---|
+| `0`–`5` | Power state as in `F0`, ignition, low supply, crank mute, reverse, host ready |
+| `6`–`8` | Source, call, user mute |
+| `9`, `10` | `mute_reason`, `mute_more` |
+| `11`, `12`, `15` | `PB6`, `PA13`, `PB13`: `0` low, `1` high, `2` released |
+| `13`, `14` | `pa13_cause`, `amp_state` |
+| `16`, `17` | Gain in use, buzzer |
+| `32`, `33` | Amplifier command from the host, amplifier command refused because power is going |
+
+### Audio options
+
+All zero is the default and behaves like the original.
+
+| Offset | Field | Range | Meaning |
+|---|---|---|---|
+| `0..13` | `source_gain` | 7 pairs | Source, then gain + 1. Gain byte `0`: free place |
+| `14` | `call_gain` | `0..4` | Gain + 1 during a call. `0`: the common gain |
+| `15` | `reverse_gain` | `0..4` | Gain + 1 in reverse. Takes precedence over the other two |
+| `16` | `gain_mute` | `0..50` | Silence before and after a gain change, in 10 ms |
+| `17` | `source_mute` | `0..100` | Silence on a source change, in 10 ms |
+| `18` | `amp_rest` | `0..100` | Shortest time the amplifier stays off, in 0.1 s |
+| `19` | `amp_start` | `0..150` | Start delay after the state request, in 0.1 s. `0`: 6.5 s |
+| `20` | `amp_warm` | `0..150` | The same while the host kept its power. `0`: as `amp_start` |
+| `21` | `reverse_lag` | `0..50` | How long the mute in reverse outlasts it, in 0.1 s. Needs policy flag `rev_mute` |
+| `22` | `flags` | | Bit `0`: remember the beep setting over a restart, `1`: two beeps for a long press, `2`: three beeps for high temperature. Bit `3` is the remembered setting and is not an option |
+| `23` | | `0` | Must be zero |
 
 ---
 
@@ -263,10 +299,10 @@ All `0xF5` frames are excluded from `heard_in()` trial-mode link proof. When `Ca
 - `F5 00`: **CAN status snapshot (55 bytes)**. Replies `F5 00` + `protocol[2]`, `can_opt`, `hw_baud` (`u32` BE), `req_baud` (`u32` BE), `baud_hold`, `cfg_profile` (`0..12`), `det_profile` (`0..12`), `uart_mode` (`0..3`), `auto_ack_ms` (`0..200`), `flags` (`u8`), `status_bits` (`u8`: `0` baud mismatch, `1` bus lost, `2` tap active, `3` host vehicle valid, `4` moving, `5` reverse, `6` night, `7` driver door), `rx_frames` (`u32` BE), `tx_frames` (`u32` BE), `auto_acks` (`u16` BE), `rx_dropped_bytes` (`u16` BE), `tx_swd_dropped` (`u16` BE), `dedup_dropped` (`u16` BE), `filtered_dropped` (`u16` BE), `dma_hwm` (`u16` BE), `tx_hwm` (`u16` BE), `rx_age_ms` (`u16` BE), `valid_age_ms` (`u16` BE), `last_len` (`u8`), `last_frame[8]`.
 - `F5 01 <flags>`: **Non-intrusive CAN tap**. Bit `0` enables RX tap (CAN-box -> MCU), bit `1` enables TX tap (MCU -> CAN-box). Replies `F5 01 <flags>`. While active, intercepted frames are mirrored to the host as `F5 01 <dir:0=RX|1=TX> <ts_ms:u16 BE> <flags> <raw_bytes...>` without altering normal `0xE9` forwarding.
 - `F5 02 <dir:0=RX|1=TX> <raw_bytes...>`: **Bench frame injector**. Injects raw bytes into the MCU's CAN RX parser (`dir=0`) or TX queue (`dir=1`). Replies `F5 02 <dir> <0=ok|1=err>`.
-- `F5 03`: **Read `CanConfig` header** (8 bytes: `profile`, `uart_mode`, `auto_ack_ms`, `flags`, `silent_s`, `stuck_key_ds`, `reserved[2]`).
-- `F5 04 <profile> <uart_mode> <auto_ack_ms> <flags> <silent_s> <stuck_key_ds> [r0 r1]`: **Write `CanConfig` header** (persisted in OpenFYT flash log). Profiles: `0` Auto (disambiguates `2E`, `5A A5`, `A5 5A`, `AA 55` `[L,T]`/`[T,L]`, `55 AA` `[L,T]`/`[T,L]`), `1` `2E` (SimpleSoft/Raise), `2` `5A A5` (Hiworld), `3` `AA 55 [L,T]`, `4` `AA 55 [T,L]`, `5` `55 AA [L,T]`, `6` `55 AA [T,L]`, `7` `FD/FC/FE`, `8` Raw pass-through, `9` SLCAN (validated & decoded into MCU rules), `10` `A5 5A` (Reversed Hiworld), `11` `STX..ETX` (`0x02..0x03`), `12` OpenFYT compact binary CAN 2.0B/FD (`AA FD <flags> <id:4> <dlc:0..64> <data> <crc8-SMBus>`). Flags: bit `0` `CAN_FLAG_PA14_LOW_SLEEP`, bit `1` `CAN_FLAG_AUTO_BAUD`, bit `2` `CAN_FLAG_LIVENESS_REINIT`, bit `3` `CAN_FLAG_PDC_BEEP`, bit `4` `CAN_FLAG_WAKE_EXTI` (`PA15` EXTI15 wake-on-CAN), bit `5` `CAN_FLAG_STUCK_KEY`. `auto_ack_ms`: `0` off, `1` immediate MCU `0xFF` ACK (with 150 ms host `0xFF` dedup), `2..200` fallback delay before MCU sends `0xFF` if Android hasn't ACKed.
-- `F5 05` (read all 8 filters) / `F5 05 <slot:0..7> <type> <action:0=off|1=priority|2=dedup|3=drop> <interval_ds> <reserved>`: **Traffic-shaping filter CRUD**.
-- `F5 06` (read all 6 rules) / `F5 06 <slot:0..5> <profile> <type> <offset> <mask> <match> <target:0=off|1=reverse|2=illum|3=handbrake|4=door_driver|5=swc_macro|6=pdc_boot> <arg> <flags>`: **MCU-side CAN signal & SWC rule CRUD**.
+- `F5 03 <0=header|1=rules|2=filters>`: **Read `CanConfig`**. `F5 03 00` returns the 8-byte header (`profile`, `uart_mode`, `auto_ack_ms`, `flags`, `silent_s`, `stuck_key_ds`, `reserved[2]`); `F5 03 01` returns all 6 `CanRule` entries (48 bytes); `F5 03 02` returns all 8 `CanFilter` entries (32 bytes).
+- `F5 04 <profile> <uart_mode> <auto_ack_ms> <flags> <silent_s> <stuck_key_ds> <r0> <r1>`: **Write `CanConfig` header** (8 bytes, persisted in OpenFYT flash log). Profiles: `0` Auto (disambiguates `2E`, `5A A5`, `A5 5A`, `AA 55` `[L,T]`/`[T,L]`, `55 AA` `[L,T]`/`[T,L]`), `1` `2E` (SimpleSoft/Raise), `2` `5A A5` (Hiworld), `3` `AA 55 [L,T]`, `4` `AA 55 [T,L]`, `5` `55 AA [L,T]`, `6` `55 AA [T,L]`, `7` `FD/FC/FE`, `8` Raw pass-through, `9` SLCAN (validated & decoded into MCU rules), `10` `A5 5A` (Reversed Hiworld), `11` `STX..ETX` (`0x02..0x03`), `12` OpenFYT compact binary CAN 2.0B/FD (`AA FD <flags> <id:4> <dlc:0..64> <data> <crc8-SMBus>`). Flags: bit `0` `CAN_FLAG_PA14_LOW_SLEEP`, bit `1` `CAN_FLAG_AUTO_BAUD` (auto-starts `F5 08` probe on framing-error baud mismatch), bit `2` `CAN_FLAG_LIVENESS_REINIT`, bit `3` `CAN_FLAG_PDC_BEEP`, bit `4` `CAN_FLAG_WAKE_EXTI` (`PA15` EXTI15 wake-on-CAN), bit `5` `CAN_FLAG_STUCK_KEY`. `auto_ack_ms`: `0` off, `1` immediate MCU `0xFF` ACK (with 150 ms counted host `0xFF` dedup), `2..200` fallback delay before MCU sends `0xFF` if Android hasn't ACKed.
+- `F5 05 <slot:0..7> <type> <action:0=off|1=priority|2=dedup|3=drop> <interval_ds> <reserved>`: **Write one traffic-shaping filter slot** (read all via `F5 03 02`).
+- `F5 06 <slot:0..5> <profile> <type> <offset> <mask> <match> <target:0=off|1=reverse|2=illum|3=handbrake|4=door_driver|5=swc_macro|6=pdc_boot> <arg> <flags>`: **Write one MCU-side CAN signal or SWC rule slot** (read all via `F5 03 01`). Extracted signals expire after 5 s of silence and clear on ignition-off or bus reset.
 - `F5 07`: **Reset `CanConfig`** (header, filters, and rules) to all-zero stock defaults. Replies `F5 07 00`.
 - `F5 08 <0=stop|1=start>`: **Passive auto-baud probe**. Steps `USART2` across common CAN-box rates (`38400`, `19200`, `57600`, `115200`, `230400`, `9600`), listening for valid framed traffic with zero `FE`, and locks onto the first valid rate (logging `EVT_BUS_BAUD`). Replies `F5 08 <state> <baud:4> <det_profile>`.
 - `F5 09`: **Hardware loopback self-test**. Transmits probe pattern `AA 55 F5 09` on `USART2` (`PA14`) and verifies reception on `PA15` within 50 ms. Replies `F5 09 <0=ok|1=timeout|2=mismatch>`.

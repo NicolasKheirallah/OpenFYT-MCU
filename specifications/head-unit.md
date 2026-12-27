@@ -105,9 +105,9 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `EB 00 01` | Hand over to the resident bootloader | |
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
 | `F1` | OpenFYT policy and control, see [the protocol](../docs/protocol.md). **Not original** | Echo, new state, or `F1 FF sub offset` when refused |
-| `F2` | Live ADC, GPIO, backlight, SoC temp, UART2 and audio snapshot. **Not original** | `F2 01` + 66 bytes |
+| `F2` | Live ADC, GPIO, backlight, SoC temp, UART2 and audio snapshot. **Not original** | `F2 01` + 68 bytes |
 | `F3` | Crash (`PC`, `LR`) and 16-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
-| `F4` | Maintenance `01`–`08`, see [the protocol](../docs/protocol.md). **Not original** | `F4` + sub-command + result |
+| `F4` | Maintenance `01`–`0C`, see [the protocol](../docs/protocol.md). **Not original** | `F4` + sub-command + result |
 
 Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` (year, month, day, hour, minute, second) sets a clock in the original with no visible effect. OpenFYT counts the time of day from it in every power state and uses it only for the night settings.
 
@@ -122,9 +122,10 @@ Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are report
 | `01 00 56`, `57` | Amplifier off, on. Saved | `01 00 56 n` |
 | `01 00 42`, `43` | Handbrake reporting off, on. Saved | `01 00 24 n` |
 
-- The mute line goes high at once when the ignition or supply drops, on soft off and when the host's power is cut. It goes low 3 s after the host asks for the full state, unless the host wants silence. A dip too short to count heals after 3.9 s.
-- `01 AA 71` silences both mute lines at once. They lift by themselves, PB6 after 2.9 s or on `01 AA 60`, PA13 after 5 s.
-- The amplifier comes on 6.5 s after the host first asks for the full state (original: 6 to 7 s), and at once on `57` later on. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle.
+- The mute line goes high at once when the ignition or supply drops, on soft off and when the host's power is cut. It goes low 3 s after the host asks for the full state, unless the host wants silence. A dip too short to count heals after 3.9 s. One under 5 ms is ignored (original: under 4 ms).
+- A supply that counted as low, even briefly, stays low for at least 1.1 s and then needs 1.2 s to recover.
+- `01 AA 71` silences both mute lines at once. They lift by themselves, PB6 after 2.9 s, on `01 AA 60` or on a state request, PA13 after 5 s.
+- The amplifier comes on 6.5 s after the host first asks for the full state (original: 6 to 7 s), and at once on `57` later on. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle. A command that arrives while power is going is saved but does not start it.
 - The antenna comes on once the host has asked for the full state, returns with the panel and goes off 3 s after the ignition or supply is lost.
 - `01 00 06 n` reports the handbrake: 1 on, 0 off. The host allows video on 1. With reporting off it is always 1.
 - **An unconnected handbrake line reads as on, as in the original.** The input cannot tell the two apart. Until the line has been steady for 50 ms after a start it counts as off.
@@ -141,11 +142,13 @@ Observed with the original 2026.07.21 build. The unit's earlier 2023.10.19 build
 | PB10 | Input level changes `01 00 06` | Handbrake, and that high is on, from the host software: it sets the same value to 1 when the car stands still | No |
 
 - `01 00 05` toggles the mute on PB6 and `01 00 06` lifts it. A sign of life from the host (`01 AA 60`) does not lift it. Neither command moves PA13.
+- A mute by the user is lifted for reverse, reported with `01 00 00 03`, and returns after it with `02`. In reverse `05` and `06` only drop a mute that would return. With OpenFYT's mute in reverse switched on, the mute stays.
+- A beep (`01 00 52`) within 0.1 s of the last one is ignored without an answer. Unlike the original, `53` also stops a beep that is sounding.
 - `76 n` silences PA13 for 10 ms plus 100 ms for each step above 1. `30` lifts it. Neither ends a silence set with `A2`.
 
 ### Sound source
 
-`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s. Leaving it for any source but `07` (`01 00 17` or `1E`) sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored.
+`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s, and until 0.9 s after a change that comes in that time. Leaving it for any source but `07` (`01 00 17` or `1E`) sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored. In reverse every source, the call command and the soft off (`01 00 01`) are ignored.
 
 ## Panel and camera on request
 
@@ -159,7 +162,7 @@ Observed with the original 2026.07.21 build. The unit's earlier 2023.10.19 build
 - A panel kept with `97` stays lit through soft off and a power cycle of the host, and returns after sleep. Only `96` or a restart of this controller ends that.
 - Without `97` the panel goes dark 1 s after a soft off or power-cycle request, together with the shutdown.
 - With the ignition or supply lost, a panel the host lit goes dark after about 1.6 s and returns with the power.
-- The end of a reverse shorter than 2.5 s is still reported with `01 00 04 0E`, 2.5 s after it began.
+- 2.5 s after reverse ends the source is reported again (`01 00 04 n`), or `01 00 00 10` if a call is on. A reverse shorter than 2.5 s is followed by the same report, 2.5 s after its last change. `01 00 23 03` repeats every 0.1 s while reverse lasts.
 - A short press on a steering key is reported 40 ms after it is recognized.
 
 Observed in the machine model with the original 2026.07.21 build. Not measured on a board.

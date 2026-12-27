@@ -42,6 +42,7 @@ public final class CanBusScreen {
     private final TextView diagBanner, summaryView, statsView;
     private final M3Components.SliderRow sProfile, sUartMode, sAutoAck, sSilentS;
     private final M3Components.SwitchRow swPa14Low, swLivenessReinit, swPdcBeep, swStuckKey;
+    private final View applyBtn;
     private final M3Components.SegmentedToggle tapToggle;
     private final EditText injectInput, filterInput, ruleInput;
     private final TextView snifferView;
@@ -162,7 +163,10 @@ public final class CanBusScreen {
 
         LinearLayout cfgBtns = new LinearLayout(ctx);
         cfgBtns.setOrientation(LinearLayout.HORIZONTAL);
-        cfgBtns.addView(M3Components.filledButton(ctx, "Apply CAN Config", R.drawable.ic_check_circle, v -> applyConfig()));
+        applyBtn = M3Components.filledButton(ctx, "Apply CAN Config", R.drawable.ic_check_circle, v -> applyConfig());
+        applyBtn.setEnabled(false);
+        applyBtn.setAlpha(0.45f);
+        cfgBtns.addView(applyBtn);
         M3Components.addGap(ctx, cfgBtns, 8);
         cfgBtns.addView(M3Components.outlinedDangerButton(ctx, "Reset CAN Defaults", 0, v -> confirmReset()));
         cfgCard.addView(cfgBtns);
@@ -279,12 +283,16 @@ public final class CanBusScreen {
     }
 
     private void applyConfig() {
-        int flags = (swPa14Low.isChecked() ? 1 : 0)
+        if (lastCan == null) return;
+        /* Preserve flags not shown as switches on this screen (AUTO_BAUD bit 1, WAKE_EXTI bit 4). */
+        int preserved = lastCan.canFlags & ~(1 | 4 | 8 | 32);
+        int flags = preserved
+                | (swPa14Low.isChecked() ? 1 : 0)
                 | (swLivenessReinit.isChecked() ? 4 : 0)
                 | (swPdcBeep.isChecked() ? 8 : 0)
                 | (swStuckKey.isChecked() ? 32 : 0);
         actions.onApplyCanConfig(sProfile.getValue(), sUartMode.getValue(), sAutoAck.getValue(),
-                flags, sSilentS.getValue(), 50);
+                flags, sSilentS.getValue(), 0);
     }
 
     private void emitInject(boolean tx) {
@@ -313,6 +321,8 @@ public final class CanBusScreen {
 
     public void updateCanStatus(OpenFytProtocol.CanStatus s) {
         lastCan = s;
+        applyBtn.setEnabled(true);
+        applyBtn.setAlpha(1f);
         sProfile.setValue(Math.min(12, s.cfgProfile), false);
         sUartMode.setValue(Math.min(3, s.uartMode), false);
         sAutoAck.setValue(Math.min(200, s.autoAckMs), false);
@@ -368,7 +378,10 @@ public final class CanBusScreen {
                     OpenFytProtocol.decodeCanFrame(s.lastFrame)));
         }
         // Automated root-cause diagnosis
-        String diagnosis = "Healthy: no USART2 errors, drops, or baud mismatches detected.";
+        boolean noData = (s == null) || (s.rxFrames == 0 && (d == null || d.canRx == 0));
+        String diagnosis = noData
+                ? "No data received from CAN-box yet. Check ignition/CAN-box power and tap Refresh CAN."
+                : "Healthy: no USART2 errors, drops, or baud mismatches detected.";
         boolean warn = false;
         if (s != null && s.baudMismatch()) {
             diagnosis = "BAUD MISMATCH: Framing errors with 0 valid frames. Tap Auto-Baud Scan or re-select CAN-box in Factory Settings.";
