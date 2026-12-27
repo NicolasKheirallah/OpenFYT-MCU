@@ -8,7 +8,7 @@ It was written with knowledge of the original firmware, so it is reference-side 
 
 ## Build and test
 
-Needs Clang, ld.lld, Python 3.9+ and `prototype/virtual/requirements.txt`.
+Needs Clang 23 (the version from Ubuntu 24.04 makes an image over the size limit), ld.lld, Python 3.9+ and `prototype/virtual/requirements.txt`.
 
 ```sh
 python3 build.py out
@@ -55,7 +55,7 @@ python3 build.py out-smallest --without all
 
 Without a part, the firmware behaves as if that part's settings were all zero, which is how the original behaves. The ordinary CAN-box link, power sequence and sound do not depend on any of them. Requests for a missing part get no answer, and its bit in `F4 02` is clear. Settings stored for it stay in flash, so a later build that has the part uses them again.
 
-The build fails if the image is larger than 48,128 bytes (47 KiB of the 48 KiB region), and then leaves no image behind. `--max-size` sets another limit. The default is `BUDGET` in `build.py`. The switches are in `app/features.h`.
+The build fails if the image is larger than 48,128 bytes (47 KiB of the 48 KiB region), and then leaves no image behind. `--max-size` sets another limit. The default is `BUDGET` in `build.py`. The switches are in `app/parts.h`.
 
 See the [flash budget](../../docs/flash-budget.md) for measured savings, linker layout and how to compare full builds with and without built-in settings.
 
@@ -105,7 +105,7 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 | app/board.c | Registers, interrupts, watchdog, recovery |
 | app/audio.c | Audio options, gain, amplifier state, timeline and counters |
 | app/power_mgr.c | Intelligent Power Management (RAP, profiles, sleep policy, fixed-point supply calibration, `0xF6` protocol) |
-| app/features.h | Which optional parts are included, and the `F4 02` bits |
+| app/parts.h | Which optional parts are included, and the `F4 02` bits |
 | app/store.c | Settings log in four flash pages (`0x0800E000`–`0x0800E7FF`) |
 | app/preset.c, presets.py, settings.example.json | Settings built into the image |
 | app/import.c | One-time, read-only import of original settings from `0x0800F000` |

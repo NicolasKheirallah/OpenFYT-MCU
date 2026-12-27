@@ -21,7 +21,7 @@ BASE, LIMIT = 0x08002000, 0x0800E000
 COMPILERS = 'clang', 'gcc'
 CPU = '-mcpu=cortex-m0', '-mthumb'
 BUDGET = 47 * 1024     # The default --max-size. The last 1 KiB is for fixes: raise this only on purpose.
-FEATURES = 'power', 'can', 'macros', 'audio-log'     # What --without can leave out. See app/features.h.
+FEATURES = 'power', 'can', 'macros', 'audio-log'     # What --without can leave out. See app/parts.h.
 RELEASE = '0.5'        # The version number in every image. The date before it tells builds apart.
 MAGIC, CHECK_AT, CHECK_END = b'OFCK', 0x304, 0x310     # image_check in app/image.c.
 

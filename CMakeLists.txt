@@ -51,7 +51,7 @@ add_executable(n32g031-trial-tests ${N32_DIR}/tests/trial_test.c ${N32_DIR}/app/
 target_include_directories(n32g031-trial-tests PRIVATE ${N32_DIR}/app)
 add_executable(openfyt-scenario ${N32_DIR}/scenario.c ${N32_DIR}/scenario_main.c ${N32_DIR}/app/core.c ${N32_DIR}/app/audio.c ${N32_DIR}/app/power_mgr.c)
 target_include_directories(openfyt-scenario PRIVATE ${N32_DIR}/app)
-# The controller rules with all optional parts, without each one and without any. See app/features.h.
+# The controller rules with all optional parts, without each one and without any. See app/parts.h.
 set(FEATURE_TESTS)
 foreach(left_out NONE POWER CAN MACROS AUDIO_LOG ALL)
   set(name n32g031-without-${left_out})

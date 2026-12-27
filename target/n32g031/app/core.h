@@ -1,6 +1,6 @@
 #ifndef OPENFYT_CORE_H
 #define OPENFYT_CORE_H
-#include "features.h"
+#include "parts.h"
 #include <stdbool.h>
 #include <stdint.h>
 

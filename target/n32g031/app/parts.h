@@ -1,5 +1,5 @@
-#ifndef OPENFYT_FEATURES_H
-#define OPENFYT_FEATURES_H
+#ifndef OPENFYT_PARTS_H
+#define OPENFYT_PARTS_H
 
 /* Optional parts of the application, all included unless build.py --without leaves one out.
  *
