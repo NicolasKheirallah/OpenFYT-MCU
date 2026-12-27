@@ -58,6 +58,7 @@ static void read(unsigned page, Settings *settings) {
         uint32_t v=i<words ? page_word(page,3+i) : 0;
         for(unsigned b=0;b<4;++b) *to++=(uint8_t)(v>>b*8);
     }
+    power_policy_tidy(&settings->power_cfg);
 }
 /* Defaults for one part, or for all of them. The learned keys are none of these. */
 enum { PART_LIMITS, PART_POWER, PART_POLICY, PART_MACROS, PART_CAN, PART_AUDIO, PART_ALL };

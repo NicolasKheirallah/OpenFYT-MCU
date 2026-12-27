@@ -35,7 +35,7 @@ static struct {
     volatile uint8_t bus_wake_edges, wave_step;
     volatile bool wave_active, wave_beep;
     bool slow, pa14_tx;
-    uint8_t rested, reset_flags, bus_uart_mode, scan_time, scan_phase;
+    uint8_t reset_flags, bus_uart_mode, scan_time, scan_phase;
     volatile uint16_t bus_errors, bus_ore, bus_fe, bus_ne;
     uint16_t bus_out, bus_ovf, bus_dma_hwm;
     volatile uint32_t ticks, bus_dma_wraps, bus_wake_first, wave_word;
@@ -363,7 +363,6 @@ static uint32_t sleep_adc_at;
  * The tick keeps running, and the core halts between ticks. */
 __attribute__((noinline)) static void slow_down(void) {
     stop_wave();
-    brd.rested=0xFF;
     analog(A,6); analog(B,1); analog(A,7); analog(B,0);
     brd.scan_time=0; brd.scan_phase=0;
     brd.bus_out=0; brd.bus_dma_wraps=0; brd.bus_consumed=0; brd.bus_idle=false; brd.host_idle=false;
@@ -438,15 +437,13 @@ static void sample(Inputs *in) {
     /* A burst asks once. If the core refuses it, only new traffic may ask again. */
     in->bus_wake=brd.slow && brd.bus_wake_edges>=3;
     if(in->bus_wake) brd.bus_wake_edges=0;
-    in->supply_sampled=false;
-    in->supply_failed=false;
+    in->supply_sampled=in->supply_failed=false;
     if(brd.slow) {
         if(core.power==PWR_SLEEP && core.out.sleep_adc_s &&
            (uint32_t)(core.now-sleep_adc_at)>=(uint32_t)core.out.sleep_adc_s*1000u) {
             sleep_adc_at=core.now;
-            uint8_t v=0;
-            if(sleep_adc_sample_pa1(&v)) { in->supply=v; in->supply_sampled=true; }
-            else in->supply_failed=true;
+            in->supply_sampled=sleep_adc_sample_pa1(&in->supply);
+            in->supply_failed=!in->supply_sampled;
         }
         return;
     }
@@ -634,7 +631,6 @@ _Noreturn void board_main(void) {
     *h=(Health){.reset_cause=cause, .storage=storage, .boots=retained.boots, .faults=retained.faults, .stack_free=stack_free(),
         .fault_pc=retained.fault_pc, .fault_lr=retained.fault_lr, .fault_sp=retained.fault_sp,
         .fault_ipsr=(uint8_t)retained.fault_ipsr, .reset_flags=brd.reset_flags, .image_id=image_id()};
-    power_mgr_set_reset_cause(&core,cause);
     static Trial trial;
     trial_init(&trial,image_id());
     REG(0xE000ED20u)=0xC0000000u;                /* SysTick lowest (3); TIM6 (2); USART2 highest (0). */
@@ -739,10 +735,7 @@ _Noreturn void board_main(void) {
             /* Not yet in the log. A low supply or a power cut only postpones it. */
             if(done==IMPORT_SAVE_MS && storage>=STORE_IMPORTED) core.dirty=true;
             sample(&in); core_tick(&core,&in);
-            /* Asleep the outputs change only with the power state. Setting every pin each millisecond
-             * took a sixth of the time awake, so otherwise they are only refreshed once a second. */
-            if(!brd.slow) apply(&core.out);
-            else if(brd.rested!=core.power || !(done&1023)) { apply(&core.out); brd.rested=(uint8_t)core.power; }
+            if(!brd.slow || !core.resting) apply(&core.out);
             IWDG(0)=0xAAAA;
             if(core.out.save && !save_pending) { save_pending=true; save_since=done; }
             if(!(done&1023)) h->stack_free=stack_free();

@@ -21,8 +21,12 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.PrintWriter;
+import java.util.Arrays;
+import android.util.Log;
 
 /**
  * OpenFYT Companion & Route B Updater — Material 3 Shell.
@@ -35,6 +39,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private static final int REQ_PICK_UPDATE = 1001;
     private static final int REQ_NOTIFY = 1002;
     static volatile boolean alive;
+    private static volatile MainActivity activeInstance;
 
     private static final String[] DEST_TITLES = {
         "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus", "Power"
@@ -148,6 +153,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         M3Tokens.apply(night);
         super.onCreate(savedInstanceState);
         alive = true;
+        activeInstance = this;
         configureEdgeToEdge();
 
         fyt = new FytServiceClient(this, this);
@@ -1117,7 +1123,60 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             serial.close();
         }
         fyt.close();
+        if (activeInstance == this) activeInstance = null;
         super.onDestroy();
+    }
+
+    @Override
+    public void dump(String prefix, FileDescriptor fd, PrintWriter writer, String[] args) {
+        boolean pureJson = false;
+        boolean pureCan = false;
+        if (args != null) {
+            for (String a : args) {
+                if ("--json".equals(a) || "json".equals(a)) pureJson = true;
+                else if ("--can".equals(a) || "can".equals(a)) pureCan = true;
+            }
+        }
+        if (pureJson) {
+            writer.println(AdbTelemetry.SHARED.snapshotJson(System.currentTimeMillis()));
+            return;
+        }
+        if (pureCan) {
+            writer.print(AdbTelemetry.SHARED.canTapJsonLines());
+            return;
+        }
+        super.dump(prefix, fd, writer, args);
+        writer.print(prefix);
+        writer.println("OpenFYT Companion ADB Snapshot (pass -- --json or -- --can for raw output):");
+        writer.print(prefix);
+        writer.println(AdbTelemetry.SHARED.snapshotJson(System.currentTimeMillis()));
+    }
+
+    static String handleAdbRefresh() {
+        MainActivity a = activeInstance;
+        if (a == null || !alive) return "{\"ok\":false,\"cmd\":\"refresh\",\"error\":\"activity_not_running\"}";
+        if (a.updating) return "{\"ok\":false,\"cmd\":\"refresh\",\"error\":\"update_in_progress\"}";
+        if (a.serial == null || !a.serial.isConnected()) return "{\"ok\":false,\"cmd\":\"refresh\",\"error\":\"serial_disconnected\"}";
+        a.serial.send(OpenFytProtocol.cmdHealth());
+        a.serial.send(OpenFytProtocol.cmdDiag());
+        a.serial.send(OpenFytProtocol.cmdBlackbox());
+        a.serial.send(OpenFytProtocol.cmdFeatures());
+        a.serial.send(OpenFytProtocol.cmdStatus());
+        a.serial.send(OpenFytProtocol.cmdCanStatus());
+        a.serial.send(OpenFytProtocol.cmdCanConfigGet());
+        a.serial.send(OpenFytProtocol.cmdCanRulesGet());
+        a.serial.send(OpenFytProtocol.cmdCanFiltersGet());
+        return "{\"ok\":true,\"cmd\":\"refresh\"}";
+    }
+
+    static String handleAdbTap(int mask) {
+        MainActivity a = activeInstance;
+        if (a == null || !alive) return "{\"ok\":false,\"cmd\":\"tap\",\"error\":\"activity_not_running\"}";
+        if (a.updating) return "{\"ok\":false,\"cmd\":\"tap\",\"error\":\"update_in_progress\"}";
+        if (a.serial == null || !a.serial.isConnected()) return "{\"ok\":false,\"cmd\":\"tap\",\"error\":\"serial_disconnected\"}";
+        int clean = mask & 3;
+        boolean ok = a.serial.send(OpenFytProtocol.cmdCanTap(clean));
+        return "{\"ok\":" + ok + ",\"cmd\":\"tap\",\"mask\":" + clean + "}";
     }
 
     @Override
@@ -1158,6 +1217,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onFytStatus(String status, boolean connected) {
+        AdbTelemetry.SHARED.setFytStatus(status, connected);
         fytChip.update(this,
                 connected ? R.drawable.ic_check_circle : R.drawable.ic_warning,
                 connected ? "FYT: Ready" : "FYT: Offline",
@@ -1179,17 +1239,28 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onMcuVersion(String version) {
         currentMcuVersion = version;
+        AdbTelemetry.SHARED.setMcuVersion(version);
         dashboardScreen.updateMcuVersion(version);
         updaterScreen.setMcuVersion(version);
     }
 
     @Override
     public void onMainSignal(int code, String value) {
+        String line = AdbTelemetry.SHARED.recordFytSignal("main", code, value, System.currentTimeMillis());
+        Log.i("OpenFYT.FYT", line);
         dashboardScreen.updateMainSignal(code, value);
     }
 
     @Override
+    public void onCanModuleSignal(int code, int[] ints) {
+        String line = AdbTelemetry.SHARED.recordFytSignal("can", code,
+                ints == null ? "[]" : Arrays.toString(ints), System.currentTimeMillis());
+        Log.i("OpenFYT.FYT", line);
+    }
+
+    @Override
     public void onSerialStatus(String status, boolean connected) {
+        AdbTelemetry.SHARED.setSerialStatus(status, connected);
         if (connected != power.connected) powerLink(connected);
         if (!connected) {
             updaterScreen.updateDiag(null);
@@ -1209,7 +1280,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onFrame(byte[] payload) {
         if (payload.length > 0 && payload[0] == (byte) 0xF6) {
-            power.receive(payload, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis());
+            long wall = System.currentTimeMillis();
+            power.receive(payload, android.os.SystemClock.elapsedRealtime(), wall);
+            if (power.live != null) AdbTelemetry.SHARED.recordPowerLive(power.live, wall);
             policyScreen.setPowerLowHystAdc(power.current != null ? power.current.b[20] : 0);
             return;
         }
@@ -1271,6 +1344,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.StatusReport st = OpenFytProtocol.decodeStatus(payload);
         if (st != null) {
+            AdbTelemetry.SHARED.recordStatus(st, System.currentTimeMillis());
             dashboardScreen.updateFanMode(st.fanMode, st.overtemp);
             blackboxScreen.updateStatus(st);
             updaterScreen.setImageId(st.imageId);
@@ -1278,6 +1352,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.HealthReport h = OpenFytProtocol.decodeHealth(payload);
         if (h != null) {
+            AdbTelemetry.SHARED.recordHealth(h, System.currentTimeMillis());
             long now = android.os.SystemClock.elapsedRealtime();
             if (power.connected && lastHealth != 0 && now - lastHealth > 6500 && power.failures[4] >= 3)
                 powerLink(true);
@@ -1294,6 +1369,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(payload);
         if (d != null) {
+            String diagLine = AdbTelemetry.SHARED.recordDiag(d, System.currentTimeMillis());
+            if (diagLine != null) Log.i("OpenFYT.DIAG", diagLine);
             audio.snapshot(d);
             dashboardScreen.updateDiag(d);
             audioScreen.updateDiag(d);
@@ -1303,6 +1380,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.CanStatus cs = OpenFytProtocol.decodeCanStatus(payload);
         if (cs != null) {
+            AdbTelemetry.SHARED.recordCanStatus(cs, System.currentTimeMillis());
             power.vehicle = cs.vehValid();
             power.moving = cs.vehMoving();
             power.vehicleAt = android.os.SystemClock.elapsedRealtime();
@@ -1312,21 +1390,26 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.CanConfigHeader ccfg = OpenFytProtocol.decodeCanConfigHeader(payload);
         if (ccfg != null) {
+            AdbTelemetry.SHARED.recordCanConfig(ccfg);
             canBusScreen.updateCanConfig(ccfg);
             return;
         }
         java.util.List<OpenFytProtocol.CanRuleEntry> rules = OpenFytProtocol.decodeCanRules(payload);
         if (rules != null) {
+            AdbTelemetry.SHARED.recordCanRules(rules);
             canBusScreen.updateCanRules(rules);
             return;
         }
         java.util.List<OpenFytProtocol.CanFilterEntry> filters = OpenFytProtocol.decodeCanFilters(payload);
         if (filters != null) {
+            AdbTelemetry.SHARED.recordCanFilters(filters);
             canBusScreen.updateCanFilters(filters);
             return;
         }
         OpenFytProtocol.CanTapFrame tap = OpenFytProtocol.decodeCanTap(payload);
         if (tap != null) {
+            String tapLine = AdbTelemetry.SHARED.recordCanTap(tap, System.currentTimeMillis());
+            if (tapLine != null) Log.i("OpenFYT.CAN", tapLine);
             canBusScreen.appendTapFrame(tap);
             return;
         }
@@ -1390,11 +1473,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.BlackboxLog bb = OpenFytProtocol.decodeBlackbox(payload);
         if (bb != null) {
+            AdbTelemetry.SHARED.recordBlackbox(bb, System.currentTimeMillis());
             blackboxScreen.updateBlackbox(bb);
             return;
         }
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(payload);
         if (fi != null) {
+            AdbTelemetry.SHARED.recordFeatures(fi);
             lastFeatureMask = fi.mask;
             featureAttempts = 3;
             power.missing = (fi.mask & 0x800000L) == 0;

@@ -71,6 +71,34 @@ Before `FytServiceClient.flashMcuRouteB()` sends anything over Binder:
 3. The Binder call locks main-module command `27` to fixed arguments `{3, 0, 0}` and the validated file path. Unsafe sub-commands (`0`, `1`, `2`, `4`, `5`) are never exposed or sent.
 4. Keep stable power and ACC on during a write. If an attempt fails, reboot Android before retrying so the factory service clears its update state.
 
+## ADB Telemetry & LLM Inspection
+
+OpenFYT Companion exposes a read-only, JSON/JSONL ADB interface (over USB ADB or Wi-Fi ADB `adb connect <ip>:5555`) so scripts or LLMs can inspect live MCU telemetry, analog panel/steering ADC readings, `com.syu.ms` signals, and `0xF5 01` CAN-box frames:
+
+```sh
+# 1. One-shot full JSON snapshot (links, F0 health, F2 ADC/GPIO, F3 blackbox, F5 CAN + 256 tap frames, F6 power, FYT signals)
+adb shell dumpsys activity org.openfyt.companion/.MainActivity -- --json
+
+# 2. Buffered CAN tap frames only (JSONL)
+adb shell dumpsys activity org.openfyt.companion/.MainActivity -- --can
+
+# 3. Live JSONL streams in logcat
+adb logcat -s OpenFYT.CAN:I -v raw          # 0xF5 01 CAN-box RX/TX frames
+adb logcat -s OpenFYT.DIAG:I -v raw         # 0xF2 ADC/GPIO/panel/steering snapshots
+adb logcat -s OpenFYT.FYT:I -v raw          # com.syu.ms main & CAN module signals
+adb logcat -s OpenFYT.CAN:I OpenFYT.FYT:I -v raw
+
+# 4. Read-only ADB control (guarded by android.permission.DUMP; never exposes flashing or injection)
+adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd tap --ei mask 3
+adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd refresh
+adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd clear_tap
+adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd export
+
+# Pull exported snapshot.json and can_tap.jsonl
+adb exec-out cat /sdcard/Android/data/org.openfyt.companion/files/can_tap.jsonl
+adb exec-out cat /sdcard/Android/data/org.openfyt.companion/files/snapshot.json
+```
+
 ## Build and test
 
 Requires JDK 21 (`JAVA_HOME`) and Android SDK platform 35 (`ANDROID_HOME`, `build-tools/35.0.1`).
@@ -111,6 +139,8 @@ adb install -r android/OpenFYT-Companion.apk
 | `src/org/openfyt/companion/UpdaterScreen.java` | Stepped Route B updater with live vehicle/service preconditions, variant acknowledgment, and confirmation gate |
 | `src/org/openfyt/companion/MainActivity.java` | Material 3 Navigation Rail shell, edge-to-edge WindowInsets, fade-through transitions, and Snackbar host |
 | `src/org/openfyt/companion/PollLoop.java` | The read-and-send loop of the thermal feed, without Android classes |
+| `src/org/openfyt/companion/AdbTelemetry.java` | Pure-JVM telemetry store, JSON/JSONL serializer, and file exporter for ADB inspection |
+| `src/org/openfyt/companion/AdbBridgeReceiver.java` | `DUMP`-permissioned ADB broadcast bridge (`status`, `refresh`, `tap`, `clear_tap`, `export`) |
 | `test/CompanionTests.java` | Pure-JVM unit tests for validation and protocol codecs |
 
 ## Signed updates

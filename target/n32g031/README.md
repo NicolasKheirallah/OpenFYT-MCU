@@ -48,8 +48,8 @@ python3 build.py out-smallest --without all
 
 | Part | What goes | Frees |
 |---|---|---|
-| `power` | Power management: `F6`, profiles, retained power, calibration, wake guard, history | About 4.5 KB |
-| `can` | CAN extension: `F5`, adapter profiles, rules, filters, automatic ACK, tap, speed search | About 5.4 KB |
+| `power` | Power management: `F6`, profiles, retained power, calibration, wake guard, history | About 4 KB |
+| `can` | CAN extension: `F5`, adapter profiles, rules, filters, automatic ACK, tap, speed search | About 5.2 KB |
 | `macros` | Key macros: `F4 06` and `07` | About 0.4 KB |
 | `audio-log` | Sound timeline and counters: `F4 09` and `0A`. The sound options stay | About 1.1 KB |
 
@@ -104,7 +104,8 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 | app/core.c | All behavior, without hardware access. Also runs inside MCU Desk (companion Android simulator app) |
 | app/board.c | Registers, interrupts, watchdog, recovery |
 | app/audio.c | Audio options, gain, amplifier state, timeline and counters |
-| app/power_mgr.c | Intelligent Power Management (RAP, profiles, sleep policy, fixed-point supply calibration, `0xF6` protocol) |
+| app/power_mgr.c | All power decisions: the state machine, the supply monitor, retained power, profiles, sleep policy, calibration, `0xF6` protocol |
+| app/core_internal.h | What core.c and power_mgr.c share |
 | app/parts.h | Which optional parts are included, and the `F4 02` bits |
 | app/store.c | Settings log in four flash pages (`0x0800E000`–`0x0800E7FF`) |
 | app/preset.c, presets.py, settings.example.json | Settings built into the image |

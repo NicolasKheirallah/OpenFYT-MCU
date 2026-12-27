@@ -49,7 +49,11 @@ def default_compiler():
 def toolchain(compiler):
     """Return the compiler command, its optimization level, its own C flags and its libraries."""
     if compiler == 'clang':
-        return [os.environ.get('OPENFYT_CLANG', 'clang'), '--target=arm-none-eabi', *CPU], '-Oz', [], []
+        # These only save flash, about 1.2 KB. What follows -mllvm is internal to Clang and can change
+        # with its version: measure again after an upgrade.
+        smaller = ['-fno-jump-tables', '-mllvm', '-inline-threshold=-10', '-mllvm', '-disable-lsr',
+                   '-mllvm', '-consthoist-gep']
+        return [os.environ.get('OPENFYT_CLANG', 'clang'), '--target=arm-none-eabi', *CPU], '-Oz', smaller, []
     command = [os.environ.get('OPENFYT_GCC', 'arm-none-eabi-gcc'), *CPU]
     if not shutil.which(command[0]):
         raise SystemExit('Install arm-none-eabi-gcc or set OPENFYT_GCC')

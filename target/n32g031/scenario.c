@@ -202,7 +202,7 @@ static const char *execute(Run *r, char **word, unsigned count, bool *held) {
         Settings kept=r->core.set; uint32_t now=r->core.now;
         core_init(&r->core,&kept,"scenario");
         r->core.now=now; r->core.since=now;
-        r->core.pm.sec_at=now; r->core.pm.trend_at=now; r->core.pm.sec_primed=true;
+        r->core.pm.sec_at=now; r->core.pm.trend_at=now;
         r->alive_at=now; r->length=r->answered=r->bus_sent_len=0;
         say(r,"reset"); return 0;
     }

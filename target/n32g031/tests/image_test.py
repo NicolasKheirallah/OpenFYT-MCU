@@ -5,6 +5,7 @@
 import sys
 from pathlib import Path
 
+from unicorn import UC_HOOK_CODE
 from rig import ADC, DMA, RCC, SYSTICK, TIM6, USART1, USART2, Machine, PowerCut, forked, pins, ready, standalone
 from build import BUDGET
 
@@ -224,6 +225,14 @@ def sleeps():
     assert not m.regs[USART1 + 0xC] and not m.regs[ADC + 8], 'peripherals still on'
     assert not (m.regs.get(0x40000400, 0) & 1) and not (m.regs.get(0x40013400, 0) & 1), 'PWM timers still on in sleep'
     slept = m.now
+    # Halted for most of each tick, or sleep saves little: 8000 cycles are there, at about 1.8 for an instruction.
+    count = [0]
+    hook = m.uc.hook_add(UC_HOOK_CODE, lambda *_: count.__setitem__(0, count[0] + 1))
+    m.uc.ctl_flush_tb()
+    m.run(50)
+    m.uc.hook_del(hook)
+    m.uc.ctl_flush_tb()
+    assert 200 < count[0] / 50 < 1500, 'asleep %d instructions a millisecond' % (count[0] / 50)
     m.set_input('B', 12, 0)
     m.run(6000)
     assert (m.regs[RCC + 4] & 3, m.regs[SYSTICK + 4]) == fast
@@ -232,7 +241,53 @@ def sleeps():
     m.send(1, 0xAA, 0x60)
     m.run(2000)
     assert m.pin('B', 14) and m.pin('B', 6) and brightness(m) == 50
-    return 'supply off after %d s' % round((slept - end + 170000) / 1000)
+    return 'supply off after %d s, then %d instructions a millisecond' % (round((slept - end + 170000) / 1000), count[0] / 50)
+
+
+def battery_guard_asleep():
+    """A weak battery, or none that can be measured, takes the host's supply away. One bad sample does not."""
+    def asleep():
+        m = ready(machine())
+        m.analog[1] = 140 << 4
+        m.run(200)
+        for offset, value in ((2, 8), (11, 5)):         # Sampling asleep, every 5 s.
+            m.send(0xF6, 2, offset, value)
+            m.run(50)
+        assert sum(p[:2] == b'\xf6\x02' for p in m.take()) == 2, 'settings refused'
+        m.set_input('B', 12, 1)
+        end = m.now + 60000
+        while m.now < end and m.regs[RCC + 4] & 3:
+            m.run(50)
+            for p in m.take():
+                if p[:3] == b'\x01\x00\x89' and 0x53 <= p[3] <= 0x55:
+                    m.send(1, 0xAA, {0x53: 0x5F, 0x54: 0x61, 0x55: 0x62}[p[3]])
+        assert m.regs[RCC + 4] & 3 == 0 and m.pin('B', 14), 'not in sleep with the supply on'
+        m.run(12000)
+        assert m.pin('B', 14), 'a good battery ended sleep'
+        return m
+
+    def until_off(m):
+        since = m.now
+        while m.pin('B', 14) and m.now - since < 12000:
+            m.run(100)
+        assert not m.pin('B', 14), 'supply still on'
+        return m.now - since
+
+    m = asleep()
+    since = m.now
+    m.analog[1] = 100 << 4                              # One low sample, seen as soon as the recheck is due.
+    while not m.adc_samples or m.adc_samples[-1] < since:
+        m.run(20)
+    m.analog[1] = 140 << 4
+    m.run(12000)
+    assert m.pin('B', 14), 'one low sample ended sleep'
+    m.analog[1] = 100 << 4
+    low = until_off(m)
+    m = asleep()
+    m.adc_dead = True
+    dead = until_off(m)
+    assert 2000 <= low <= 7600 and 2000 <= dead <= 7600, (low, dead)
+    return 'off after %.1f s low, %.1f s without a measurement' % (low / 1000, dead / 1000)
 
 
 def light_after_short_sleep():
@@ -256,7 +311,7 @@ def light_after_short_sleep():
     return 'back to %d of 320' % before
 
 
-tests = [size_budget, sleeps, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
+tests = [size_budget, sleeps, battery_guard_asleep, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')

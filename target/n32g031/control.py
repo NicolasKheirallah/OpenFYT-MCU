@@ -350,7 +350,7 @@ def describe(payload):
         names = {1: 'boot', 2: 'acc_on', 3: 'acc_off', 4: 'low_v', 5: 'sleep',
                  6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err',
                  12: 'crank_mute', 13: 'amp', 14: 'mute', 15: 'overtemp', 16: 'bus_lost', 17: 'bus_baud',
-                 18: 'bus_drop', 19: 'bus_bad'}
+                 18: 'bus_drop', 19: 'bus_bad', 20: 'deep', 21: 'wake_refused'}
         evts = []
         for i in range(count):
             width = 6 if payload[1] == 2 else 4
@@ -371,6 +371,10 @@ def describe(payload):
                     detail = '%s:%d' % ('tx' if arg & 0x80 else 'rx', arg & 0x7F)
                 elif code == 19:
                     detail = 'bad:%d' % arg
+                elif code == 6 and arg:
+                    detail = label(arg, WAKE_REASONS)
+                elif code in (5, 20, 21) and arg:
+                    detail = label(arg, SHUT_REASONS)
                 evts.append('%ds:%s(%s)' % (up_s, names.get(code, 'e%d' % code), detail))
         text = 'blackbox fault_pc=0x%08X fault_lr=0x%08X bus_err=%d events=%d [%s]' % (
             pc, lr, bus_err, count, ', '.join(evts))

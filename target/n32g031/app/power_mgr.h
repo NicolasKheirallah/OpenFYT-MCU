@@ -2,25 +2,12 @@
 #define OPENFYT_POWER_MGR_H
 #include "core.h"
 
-/* Intelligent Power Management (IPM) subsystem for OpenFYT-MCU (N32G031 / L7870).
+/* Everything that decides when the host, the panel and this controller have power: the state
+ * machine, the supply monitor, the PowerPolicy settings and the F6 commands.
  *
- * Extends the stock power state machine with:
- * - 11 logical operating states (IPM_OFF .. IPM_FAULT_RECOVERY)
- * - Configurable Retained Accessory Power (RAP) with driver-door acceleration
- * - Configurable sleep policy (immediate, fast-resume, timed deep, adaptive, max-park)
- * - Fixed-point calibrated supply monitoring, EMA filtering, trend, ADC fault detection
- * - Extended crank-dip ride-through, retry guard, and crank statistics
- * - Wake-loop protection and wake/shutdown history
- * - F6 00..0C host protocol extension
- *
- * All-zero PowerPolicy preserves 100% stock-identical behavior.
+ * An all-zero PowerPolicy gives the original's timing. F6 is absent without FEATURE_POWER.
  */
-enum {
-    PWR_PROTO_VER = 1,
-    PWR_POLICY_VER = 1,
-    PWR_HIST_MAX = POWER_HIST_MAX,
-    PWR_STATES = POWER_LOGICAL_STATES
-};
+enum { PWR_PROTO_VER = 1, PWR_POLICY_VER = 1, PWR_HIST_MAX = 8, PWR_REPLY_MAX = 80 };
 
 /* Logical operating states (distinct from wire-level Power enum in core.h). */
 enum {
@@ -47,7 +34,7 @@ enum {
     PWR_PROF_MAX = 4
 };
 
-/* Sleep modes. */
+/* Sleep modes. TIMED_DEEP does the same as FAST_RESUME and is kept for stored settings. */
 enum {
     SLEEP_MODE_STOCK = 0,
     SLEEP_MODE_IMMEDIATE = 1,
@@ -57,7 +44,8 @@ enum {
     SLEEP_MODE_MAX = 4
 };
 
-/* PowerPolicy.flags bitmask. */
+/* PowerPolicy.flags bitmask. ADAPTIVE_SLEEP is the older way to ask for SLEEP_MODE_ADAPTIVE.
+ * CAN_WAKE_VALID never did anything and is refused. */
 enum {
     PWR_FLAG_RAP_DOOR        = 1u << 0,
     PWR_FLAG_RAP_CAN_ACC     = 1u << 1,
@@ -66,7 +54,7 @@ enum {
     PWR_FLAG_WAKE_LOOP_GUARD = 1u << 4,
     PWR_FLAG_LOW_BATT_DEEP   = 1u << 5,
     PWR_FLAG_CRANK_PROTECT   = 1u << 6,
-    PWR_FLAG_CAN_WAKE_VALID  = 1u << 7  /* Reserved; rejected if set. */
+    PWR_FLAG_CAN_WAKE_VALID  = 1u << 7
 };
 
 /* PowerPolicy.cal_flags bitmask. */
@@ -75,7 +63,7 @@ enum { PWR_CAL_VALID = 1u << 0 };
 /* Wake and shutdown reason codes. */
 enum {
     WAKE_NONE = 0, WAKE_POWER_ON = 1, WAKE_IGNITION = 2,
-    WAKE_CAN_VALID = 3, WAKE_WATCHDOG = 4, WAKE_UNEXPECTED = 5
+    WAKE_CAN_VALID = 3, WAKE_WATCHDOG = 4       /* 5 was never sent. */
 };
 enum {
     SHUT_NONE = 0, SHUT_ACC_TIMEOUT = 1, SHUT_RAP_DOOR = 2,
@@ -115,34 +103,32 @@ static inline const PowerPolicy *power_cfg(const Core *c) {
     return FEATURE_POWER ? &c->set.power_cfg : &stock;
 }
 
-/* Supply conversion & thresholds (fixed-point, no float). */
+/* A reading in millivolts, or 0 without a calibration. */
 uint16_t power_adc_to_mv(const PowerPolicy *p, uint8_t adc);
-uint8_t power_eff_low_off(const Core *c);
-uint8_t power_eff_low_on(const Core *c);
-uint32_t power_eff_crank_ms(const Core *c);
-uint32_t power_eff_recover_ms(const Core *c);
-uint32_t power_eff_rap_ms(const Core *c);
-uint32_t power_eff_suspend_limit_ms(const Core *c);
-uint32_t power_eff_fast_sleep_ms(const Core *c);
-uint32_t power_eff_door_grace_ms(const Core *c);
-uint8_t power_eff_sleep_adc_s(const Core *c);
-bool power_rap_keep_on(const Core *c);
+static inline uint8_t power_eff_low_off(const Core *c) { return c->pm.lim.low_off; }
+static inline uint8_t power_eff_low_on(const Core *c) { return c->pm.lim.low_on; }
+/* How long the host stays on after the ignition. */
+static inline uint32_t power_eff_rap_ms(const Core *c) { return c->pm.lim.rap_ms; }
+/* Call after any change to Settings.policy or Settings.power_cfg. */
+void power_refresh(Core *c);
 
-/* Runtime lifecycle hooks called from core.c. */
-void power_mgr_init(Core *c);
-void power_mgr_set_reset_cause(Core *c, uint8_t cause);
-void power_mgr_tick(Core *c);
-void power_mgr_on_acc_change(Core *c, bool acc_on);
-void power_mgr_on_door_change(Core *c, bool door_open);
-void power_mgr_on_suspend_ack(Core *c, uint32_t ack_ms);
-void power_mgr_on_suspend_fail(Core *c);
-void power_mgr_on_sleep_enter(Core *c, uint8_t reason);
-void power_mgr_on_deep_enter(Core *c, uint8_t reason);
-void power_mgr_on_wake(Core *c, uint8_t reason);
-bool power_mgr_can_wake_allowed(Core *c);
-void power_mgr_record_hist(Core *c, uint8_t kind, uint8_t reason);
+/* Panel and sound outlive the ignition in this run, unless something else ends them. */
+bool power_rap_applies(const Core *c);
+/* The same, and the ignition is off. */
+static inline bool power_rap_keep_on(const Core *c) { return !c->acc && power_rap_applies(c); }
+/* The supply is low right now, for longer than a glitch. */
+bool power_dipped(const Core *c);
 
-/* F6 00..0C command handler. Returns reply length written to out, or 0.
- * Note: coupled 16-bit mV thresholds (low_shut_mv/low_rec_mv) must be written atomically via F6 03. */
-unsigned power_mgr_command(Core *c, const uint8_t *p, unsigned n, uint8_t *out, unsigned out_cap, bool moving, bool *settings_changed);
+/* In the order in which core_tick uses them. */
+void power_init(Core *c);
+void power_supply(Core *c);
+void power_step(Core *c);
+void power_account(Core *c);
+
+void power_on_acc(Core *c);                     /* c->acc has just changed. */
+void power_on_door(Core *c);                    /* The driver's door has just opened. */
+void power_reply(Core *c, uint8_t code);        /* 5F, 61, 62: the host agrees, prepares, is done. */
+
+/* F6 00..0C. Writes at most PWR_REPLY_MAX bytes to out and returns how many. */
+unsigned power_command_f6(Core *c, const uint8_t *p, unsigned n, uint8_t *out, bool moving, bool *changed);
 #endif

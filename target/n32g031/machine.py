@@ -6,6 +6,7 @@ configurable instruction budget, interrupts do not preempt each other, and no
 analog or electrical behavior is represented. It has not been compared with
 silicon. Images are supplied by the caller; none are included here.
 """
+import collections
 import ctypes
 import struct
 
@@ -74,6 +75,8 @@ class Machine:
         self.uart_rate, self.uart2_rate = uart_rate, uart2_rate
         self.inputs = {name: 0xFFFF for name in 'ABCF'}
         self.analog = [4095] * 16
+        self.adc_dead = False           # Single conversions never finish.
+        self.adc_samples = collections.deque(maxlen=8)      # When the last ones were read.
         self.now = 0.0
         self.log, self.sent, self.sent2 = [], bytearray(), bytearray()
         self.flash_ops, self.cut_after = 0, None
@@ -239,9 +242,10 @@ class Machine:
         elif word == DMA:
             value = self.dma_sts
         elif word == ADC:
-            value = 0x22
+            value = 0x20 if self.adc_dead else 0x22
         elif word == ADC + 0x50:
             ch = regs.get(ADC + 0x38, 0) & 0x1F
+            self.adc_samples.append(self.now)
             value = self.analog[ch % 10] & 0xFFF
         elif word == ADC + 0x54:
             # On real N32G031 silicon, ADC_CTRL3 resets to 0x00000000: RDY (bit 5) is 1

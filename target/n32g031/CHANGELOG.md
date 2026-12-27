@@ -2,6 +2,28 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
+## [Unreleased]
+
+### Fixed
+- **Battery protection with a power profile (host tests and emulator only). `STOCK` behaves as before, except as noted:**
+  - Asleep the battery limit is now about 11.2 V (reading 127, an estimate) unless `low_sleep_adc` is set. Before, it was the running cut-off of about 5.6 V, so a flat battery was not noticed. **This takes effect in stored profiles too.**
+  - A wake by the CAN box lasts at most 30 s, also with `STOCK`, and leaves panel and sound off. Before, it started the whole retained time of up to 10 minutes, so the wake-loop guard never counted enough wakes to act. Three hours parked with traffic every second: host on for 1.6% of the time instead of 37% to 100%.
+  - The wake-loop lock doubles while parked and lasts until the bus is quiet.
+  - A CAN wake with `RAP_CAN_ACC` set also lasts 30 s. In v0.5.0 the host was told to suspend after 1 s.
+  - Too many starts within a minute now end in deep sleep at ignition-off. Before, they had no effect. Turning the ignition on no longer clears a low battery that is still low.
+  - `suspend_timeout_s` covers the whole suspend exchange. It was applied twice.
+  - One dip, or starts on a talking bus, no longer shorten adaptive sleep until the next restart.
+  - An edited preset is reported as `CUSTOM` also after `F6 03`. A preset number written alone with `F6 02` is refused.
+  - A policy with one of the bytes that v0.5.0 reserved (`31..33`, flag bit `7`) is kept without it. v0.5.0 discarded the whole policy at the first start.
+  - Settings built into an image that choose the `stock` power profile are accepted on a calibrated unit. The calibration stays, so the profile reads `CUSTOM`. In v0.5.0 the unit refused the whole file.
+  - The filtered supply reading no longer ends one step low.
+
+### Changed
+- **Power management in one place:** `power_mgr.c` now holds the state machine as well as the policy, with one supply monitor, one set of limits that is worked out when a setting changes, one function each for falling asleep, waking and starting a run, and one event log instead of two (24 entries, `F3` and `F6 07`). The `F6` replies keep their layout.
+- **Less work asleep:** a sleeping tick takes about 22% of the 8 MHz clock in the model. In v0.5.0 it was 39%, or 92% with calibrated voltage limits. The current was not measured.
+- **Size:** 46,060 bytes with Clang (v0.5.0: 47,488) and 47,212 with GCC (47,132). Four more Clang options in `build.py` account for 1,176 bytes of that; asleep they cost about 5% more instructions in the emulator. Leaving a part out frees 4,184 (`power`), 5,168 (`can`), 356 (`macros`) or 1,072 (`audio-log`) bytes, 10,600 in all. RAM use grows by 32 bytes.
+- `F3` gives the reason of each sleep and wake, and has the new events `20` (deep sleep) and `21` (CAN wake refused).
+
 ## [mcu-v0.5.0] - 2026-12-27
 
 ### CAN review fixes
