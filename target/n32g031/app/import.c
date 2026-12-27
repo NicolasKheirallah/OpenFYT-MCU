@@ -108,6 +108,7 @@ static void convert(const Table *t, Settings *s) {
 }
 bool import_stock(Settings *settings) {
     settings_default(settings);
+    if(PLATFORM_L6315) return false;             /* Its data does not have the layout read here. */
     int page=in_force();
     if(page==ERASED) return false;
     Table table;

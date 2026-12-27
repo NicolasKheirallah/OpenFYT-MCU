@@ -10,6 +10,8 @@ This guide walks through supported hardware, building firmware images, verifying
 
 OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB flash Nations `N32G031` microcontroller on the generic `NOR` firmware branch. Being listed means the build targets this hardware, not that it has been validated on every board. Other branches can be stamped but have not been compared with their own stock firmware.
 
+`L6315` (`UIS7862`, sold as TS10 among others) can be built too, but is **experimental**: see [L6315 head units](#l6315-head-units-uis7862-ts10) for what does not work yet.
+
 | Component | Target specification |
 |---|---|
 | Platform / SoC | FYT `(63)6318` / `UIS7870SC` |
@@ -53,6 +55,12 @@ python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --var
 python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o out-matched/Stm32ud.bin
 ```
 
+`L6315` head units, see [below](#l6315-head-units-uis7862-ts10):
+
+```sh
+python3 target/n32g031/build.py out-l6315 --platform L6315 --e60
+```
+
 Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
 
 ```sh
@@ -62,6 +70,41 @@ python3 target/n32g031/build.py out-custom --version "2026.12.27 00:00:00 NOR_53
 Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and fails if the application is larger than 48,128 bytes (47 KiB of the 48 KiB region). `--max-size` sets another limit, and `--without power,can,macros,audio-log` leaves optional parts out. See [the firmware README](../target/n32g031/README.md#leave-parts-out).
 
 The date and time in the version text are those of the last commit that changed the firmware, in UTC. With uncommitted changes they are those of the newest source file. Two builds of the same commit with different options have the same text; the image ID in `F4 05` tells them apart. Build releases from a full clone, because a shallow one can give a later date. `stamp-variant` keeps the date and version number of its input.
+
+## L6315 head units (UIS7862, TS10)
+
+> **Experimental.** Built and tested only in the emulator, against one original image (`2022.11.17 15:09:47 NOR_53_L6315_N32P48F64_E60_V:1.0_FYT`). It has never run on such a head unit. Steering keys learned with the original are lost, and cannot be learned again with that unit's Android app.
+
+These units come with one of two controllers, and only one is supported:
+
+| Text in the unit's MCU version | Controller | OpenFYT |
+|---|---|---|
+| `N32P48F64` | Nations `N32G031` | `--platform L6315` |
+| `G23P48F64` | GigaDevice `GD32E230` | Not supported. Do not flash it |
+
+The build writes two update files with the same firmware. Put **one** of them on the stick together with `lsec6315update` from a package for your unit:
+
+- `mcuall6315.bin`: preferred. The updater compares the running controller with the file first, and refuses a `GD32E230`. Read from the updater's code, not tried.
+- `Stm32ud.bin`: for `control.py` and `stamp-variant`. The updater ignores it if `mcuall6315.bin` is there too.
+
+`bench.py inspect-update` reads both, and also an original `mcuall6315.bin`. Keep that original file for going back.
+
+What differs from the `L7870` build:
+
+- Sound and panel also go off at a **high** supply, as in the original: reading 168 or more for 0.5 s, back at 162 or less for 1.2 s.
+- Settings saved by the original are not imported: its data does not pass the layout check for the `L7870` original. They stay in flash untouched.
+
+What the original does and this build does not:
+
+| Function | Original L6315 | This build |
+|---|---|---|
+| Steering keys | 24 fixed functions, stored with `01 11`–`01 1D` and `01 80`–`01 8A`, listed as `01 10 n level`, sent as actions such as `01 00 21 07` or `01 10 70 n` | 18 free keys as on the `L7870`: `35 k`, `36 k level`, `34 k n`. An Android app that only knows the older commands can neither learn nor use them |
+| PC14 after ignition off | Off after 0.6 s | Off after about 30 s |
+| Ignition back during suspend, wake from suspend | Restarts the host in the emulator | Resumes it with a pulse on the power key |
+| Fan (PC15) at start | Off | On |
+| Replies to `32`, `06 23`–`06 26` and `C6` | None | As on the `L7870` |
+
+The companion app does not offer updates to these units and refuses their files.
 
 ## Verifying update files and USB sticks
 
@@ -78,8 +121,8 @@ This verifies:
 - Controller family header at `0x200` (`N32G031.Page0_5K.Flash64K.FYT.`).
 - Valid Cortex-M0 initial stack pointer and Thumb reset vector.
 - Full-image CRC-32 (`OFCK` metadata) for OpenFYT builds.
-- Presence of the `_L7870_` tag in the version string at `0x280`.
-- Clean USB root containing `lsec6318update` and `Stm32ud.bin`, with no `AllAppUpdateA13.bin`, `config.txt`, `rebootaftermcuupdate.txt`, or unexpected subfolders.
+- Presence of the `_L7870_` or `_L6315_` tag in the version string at `0x280`.
+- Clean USB root containing `lsec6318update` and `Stm32ud.bin` (`L6315`: `lsec6315update` and `mcuall6315.bin`), with no `AllAppUpdateA13.bin`, `config.txt`, `rebootaftermcuupdate.txt`, or unexpected subfolders.
 
 ## Checking your unit over ADB (no UART adapter needed)
 

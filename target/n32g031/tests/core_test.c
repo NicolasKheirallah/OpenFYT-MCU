@@ -2375,7 +2375,37 @@ static void phase3_hardening(void) {
 }
 
 /* All of it, or one half, so that both can run at the same time. */
+/* The L6315 original treats a high supply like a low one. The L7870 one has no upper limit. */
+static void platform_supply(void) {
+    quiet.supply=0x90; start(); SEND(1,0,0); run(4000);
+    CHECK(!c.low && c.out.unmute==PIN_HIGH);
+    quiet.supply=SUPPLY_HIGH-1; run(1000); CHECK(!c.low);
+    quiet.supply=SUPPLY_HIGH; run(400); CHECK(!c.low);
+    quiet.supply=0x90; run(200); quiet.supply=SUPPLY_HIGH; run(400); CHECK(!c.low);     /* Two short peaks do not add up. */
+    run(200); CHECK(c.low==PLATFORM_L6315 && c.pm.supply_high==PLATFORM_L6315);
+    CHECK(c.pm.low_batt_events==0 && !c.pm.low_batt_latched);
+    CHECK(core_can_save(&c)==!PLATFORM_L6315);
+    if(PLATFORM_L6315) {
+        CHECK(c.out.unmute==PIN_LOW);
+        quiet.supply=SUPPLY_HIGH_OK+1; run(3000); CHECK(c.low);
+        quiet.supply=SUPPLY_HIGH_OK; run(1100); CHECK(c.low);
+        run(200); CHECK(!c.low);
+        run(2000); CHECK(c.out.unmute==PIN_HIGH);
+        /* With the option that ends the run at a low battery, a high supply still does not. */
+        c.set.power_cfg.flags|=PWR_FLAG_LOW_BATT_DEEP; power_refresh(&c);
+        quiet.supply=0xFF; run(1000); CHECK(c.low && !c.pm.low_batt_latched);
+        quiet.acc=false; run(5000); CHECK(!c.acc && c.power==PWR_RUN);
+        /* A low battery right after it does count. */
+        quiet.supply=SUPPLY_LOW-1; run(10); CHECK(c.low && !c.pm.supply_high && c.power==PWR_ASK);
+    }
+    quiet.supply=0xFF;
+}
 int main(int argc, char **argv) {
+    if(argc>1 && !strcmp(argv[1],"platform")) {
+        platform_supply();
+        if(failures) printf("%d failures\n",failures); else puts("platform: ok");
+        return failures!=0;
+    }
     bool power=argc<2 || !strcmp(argv[1],"power"), rest=argc<2 || !strcmp(argv[1],"rest");
     if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); }
     if(rest) {

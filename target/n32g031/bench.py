@@ -27,6 +27,9 @@ FAMILY = b'N32G031.Page0_5K.Flash64K.FYT.'
 MAGIC, CHECK_AT, CHECK_END = b'OFCK', 0x304, 0x310
 STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original', 'set by the image')
 
+UPDATERS = {'L7870': 'lsec6318update', 'L6315': 'lsec6315update'}
+CONTAINER = 'mcuall6315.bin'
+
 FORBIDDEN_USB_FILES = {
     'allappupdatea13.bin': '2000x1200 app package risks breaking 1280x720 LVDS display scaling',
     'config.txt': 'panel/config overrides from a 2000x1200 pack risk breaking 1280x720 LVDS init',
@@ -110,6 +113,32 @@ def validate_update_bytes(data, limit=0xD000):
     return (len(image) + BLOCK - 1) // BLOCK
 
 
+def platform_of(version):
+    """The platform tag in a version text, or None."""
+    return next((name for name in UPDATERS if '_%s_' % name in version), None)
+
+
+def read_update(path):
+    """Read an update file. From a mcuall6315.bin container, take the image for the N32G031."""
+    data = Path(path).read_bytes()
+    if data[0x100:0x104] != b'NEW\0':
+        return data
+    names = [cstr(data, 0x120 + 16 * i, 16) for i in range(min(int.from_bytes(data[0x110:0x114], 'little'), 32))]
+    for index in range(32):
+        size = int.from_bytes(data[4 * index:4 * index + 4], 'little')
+        start = 0x1000 + index * 0x10000
+        if not size or start >= len(data):
+            break
+        entry = data[start:start + size + 1]
+        if entry[0x200:0x200 + len(FAMILY)] == FAMILY:
+            if len(entry) != size + 1:
+                raise BenchError('the container is cut short')
+            if 'N32' not in names or 'N32' not in cstr(entry, 0x280, 128):
+                raise BenchError('the updater could not match this container to an N32G031 board')
+            return entry
+    raise BenchError('no N32G031 image in this container')
+
+
 def family_variant(family):
     """Extract branch name from 'N32G031.Page0_5K.Flash64K.FYT.<BRANCH>.*'."""
     parts = family.split('.')
@@ -120,17 +149,20 @@ def family_variant(family):
 
 def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=False):
     """Retarget a built OpenFYT Stm32ud.bin to any N32G031 FYT variant without recompiling."""
-    data = Path(openfyt_path).read_bytes()
+    data = read_update(openfyt_path)
     validate_update_bytes(data)
     image = bytearray(data[:-1])
     if image[CHECK_AT:CHECK_AT + 4] != MAGIC:
         raise BenchError('input is not an OpenFYT image (missing OFCK metadata)')
     if match_stock is not None:
-        stock_data = Path(match_stock).read_bytes()
+        stock_data = read_update(match_stock)
         validate_update_bytes(stock_data)
         family_str = cstr(stock_data, 0x200, 64)
         product_str = cstr(stock_data, 0x240, 64)
         stock_ver = cstr(stock_data, 0x280, 128)
+        ours, theirs = platform_of(cstr(image, 0x280, 128)), platform_of(stock_ver)
+        if ours and theirs and ours != theirs:
+            raise BenchError('this build is for %s and the original for %s: use build.py --platform %s' % (ours, theirs, theirs))
         branch = family_variant(family_str)
         use_e60 = e60 or ('E60' in stock_ver)
     else:
@@ -142,7 +174,7 @@ def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=Fa
         product_str = cstr(image, 0x240, 64) or 'FYT-3000'
         use_e60 = e60
     # The date and number stay: they identify the build, which is the same code.
-    old = re.fullmatch(r'([\d.]+ [\d:]+) \w+?(_53_L7870_N32P48F64_3G)(?:_E60)?(_V:.+)', cstr(image, 0x280, 128))
+    old = re.fullmatch(r'([\d.]+ [\d:]+) \w+?(_53_(?:L7870_N32P48F64_3G|L6315_N32P48F64))(?:_E60)?(_V:.+)', cstr(image, 0x280, 128))
     if not old:
         raise BenchError('the input has a custom version text; build the variant with build.py --version instead')
     version_str = '%s %s%s%s%s' % (old[1], branch, old[2], '_E60' if use_e60 else '', old[3])
@@ -160,20 +192,32 @@ def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=Fa
     stamped = bytes(image) + bytes([~sum(image) & 0xFF])
     validate_update_bytes(stamped)
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    if Path(out_path).name.lower() == CONTAINER:
+        if platform_of(version_str) != 'L6315':
+            raise BenchError('%s is only for L6315 builds' % CONTAINER)
+        from build import container
+        stamped = container(stamped)
     Path(out_path).write_bytes(stamped)
     return inspect_update(out_path)
 
 
 def inspect_update(path, usb_dir=None):
-    """Validate a Stm32ud.bin file and optionally check a FAT32 USB root directory."""
-    data = Path(path).read_bytes()
+    """Validate a Stm32ud.bin or mcuall6315.bin file and optionally check a FAT32 USB root directory."""
+    whole, data = Path(path).read_bytes(), read_update(path)
     block_count = validate_update_bytes(data)
     version = cstr(data, 0x280, 128)
     family = cstr(data, 0x200, 64)
     product = cstr(data, 0x240, 64)
     warnings = []
-    if '_L7870_' not in version:
-        warnings.append('version text lacks _L7870_ tag required by lsec6318update')
+    platform = platform_of(version)
+    contained = whole != data
+    updater = UPDATERS[platform or 'L7870']
+    file_name = CONTAINER if contained else 'Stm32ud.bin'
+    if not platform:
+        warnings.append('version text lacks the _L7870_ tag required by lsec6318update, or _L6315_')
+    if contained and platform != 'L6315':
+        warnings.append('%s holds an image that is not for L6315' % CONTAINER)
+        platform = None
     if '_3G_' in version:
         warnings.append('version text contains _3G_ tag (absent from unit 2023.10.19 NOR build)')
     if 'E60' not in version and not version.startswith('OpenFYT'):
@@ -185,12 +229,14 @@ def inspect_update(path, usb_dir=None):
             usb_issues.append('USB directory does not exist: %s' % root)
         else:
             entries = {p.name.lower(): p for p in root.iterdir()}
-            if 'lsec6318update' not in entries:
-                usb_issues.append('missing lsec6318update in USB root')
-            if 'stm32ud.bin' not in entries:
-                usb_issues.append('missing Stm32ud.bin in USB root')
-            elif entries['stm32ud.bin'].read_bytes() != data:
-                usb_issues.append('Stm32ud.bin in USB root does not match inspected file')
+            if updater not in entries:
+                usb_issues.append('missing %s in USB root' % updater)
+            if file_name.lower() not in entries:
+                usb_issues.append('missing %s in USB root' % file_name)
+            elif entries[file_name.lower()].read_bytes() != whole:
+                usb_issues.append('%s in USB root does not match inspected file' % file_name)
+            if platform == 'L6315' and not contained and CONTAINER in entries:
+                usb_issues.append('%s in USB root: the updater takes it instead of Stm32ud.bin' % CONTAINER)
             for bad, reason in FORBIDDEN_USB_FILES.items():
                 if bad in entries:
                     usb_issues.append('FORBIDDEN file present (%s): %s' % (entries[bad].name, reason))
@@ -202,13 +248,13 @@ def inspect_update(path, usb_dir=None):
         'size': len(data),
         'app_size': len(data) - 1,
         'blocks': block_count,
-        'sha256': hashlib.sha256(data).hexdigest(),
+        'sha256': hashlib.sha256(whole).hexdigest(),
         'checksum_byte_sum': sum(data) & 0xFF,
         'family': family,
         'variant': family_variant(family),
         'product': product,
         'version': version,
-        'has_l7870': '_L7870_' in version,
+        'platform': platform,
         'warnings': warnings,
         'usb_issues': usb_issues,
     }
@@ -605,11 +651,12 @@ def main(argv=None):
             return 1
         if args.json:
             print(json.dumps(info))
-            return int(bool(info['usb_issues']) or not info['has_l7870'])
+            return int(bool(info['usb_issues']) or not info['platform'])
         print('File:     %s' % info['path'])
         print('Size:     %d bytes (%d B app, %d blocks)' % (info['size'], info['app_size'], info['blocks']))
         print('SHA-256:  %s' % info['sha256'])
         print('Byte sum: 0x%02X (ok)' % info['checksum_byte_sum'])
+        print('Platform: %s' % (info['platform'] or 'unknown'))
         print('Variant:  %s' % info['variant'])
         print('Family:   %s' % info['family'])
         print('Product:  %s' % info['product'])
@@ -618,7 +665,7 @@ def main(argv=None):
             print('WARNING:  %s' % w)
         for issue in info['usb_issues']:
             print('USB FAIL: %s' % issue)
-        return 1 if info['usb_issues'] or not info['has_l7870'] else 0
+        return 1 if info['usb_issues'] or not info['platform'] else 0
 
     if args.cmd == 'stamp-variant':
         try:
