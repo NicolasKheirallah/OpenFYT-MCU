@@ -1,746 +1,723 @@
 #include "power_mgr.h"
+#include "core_internal.h"
 #include <stddef.h>
 
-enum { SLEEP_LOW_SAMPLES = 3 };                 /* Low samples in a row that end sleep. */
+enum {
+    T_BUS_RUN = 30000,                          /* On after a wake by the vehicle bus, as long as the original stays on. */
+    T_ACC_KEPT = 1000,                          /* On after the ignition when the vehicle has kept that line up already. */
+    T_SLEEP_RECHECK_S = 1, SLEEP_BAD_MAX = 3,   /* A low sample asleep is checked again this soon, and believed the third time. */
+    T_TREND = 5000, T_CRANK_WINDOW = 60000, T_CAL_ARM = 5000,
+    ADC_STUCK = 50,                             /* Readings of zero in a row, awake. */
+    /* A battery at rest is flat well above the reading at which a running unit gives up. By the
+     * estimate that 12 V reads 136 this is about 11.2 V. */
+    SLEEP_LOW = 127, SLEEP_LOW_MV = 11200,
+    SLEEP_WEAK = 5,                             /* This close above the limit, about 0.4 V, sleep is cut short. */
+    SLEEP_DEFAULT_M = 30, WAKE_LOCK_DOUBLINGS = 6
+};
 
-static uint16_t get_u16_le(uint8_t lo, uint8_t hi) { return (uint16_t)((uint16_t)lo | ((uint16_t)hi << 8)); }
-static void set_u16_le(uint8_t *lo, uint8_t *hi, uint16_t v) { *lo = (uint8_t)v; *hi = (uint8_t)(v >> 8); }
-static int16_t get_i16_le(uint8_t lo, uint8_t hi) { return (int16_t)get_u16_le(lo, hi); }
-static uint32_t rem_ms(const Core *c, uint32_t since, uint32_t lim) {
-    uint32_t el = core_age(c, since);
-    return el < lim ? lim - el : 0u;
-}
-static void clear_cal_and_mv(PowerPolicy *p) {
-    uint8_t *raw = (uint8_t *)p;
-    for (unsigned i = offsetof(PowerPolicy, low_shut_mv_lo); i <= offsetof(PowerPolicy, cal_flags); ++i) raw[i] = 0u;
-}
+/* -- Settings --------------------------------------------------------- */
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0]|p[1]<<8); }
+static bool calibrated(const PowerPolicy *p) { return p->cal_flags&PWR_CAL_VALID; }
+/* Both voltage limits are set together, and only with a calibration. */
+static bool has_mv_limits(const PowerPolicy *p) { return calibrated(p) && le16(&p->low_shut_mv_lo); }
 
-void power_policy_default(PowerPolicy *p) {
-    *p = (PowerPolicy){0};
-}
-
+void power_policy_default(PowerPolicy *p) { *p=(PowerPolicy){0}; }
 bool power_policy_is_stock(const PowerPolicy *p) {
-    const uint8_t *raw = (const uint8_t *)p;
-    for (unsigned i = 0; i < sizeof *p; ++i) if (raw[i]) return false;
+    const uint8_t *raw=(const uint8_t *)p;
+    for(unsigned i=0;i<sizeof *p;++i) if(raw[i]) return false;
     return true;
 }
-
+/* The calibration describes the hardware. It and the voltage limits outlive a change of profile,
+ * except to STOCK, which is all zero. */
 void power_policy_profile(PowerPolicy *p, uint8_t profile) {
-    /* 22-byte non-zero prefix per preset; offsets 22..35 (mV, cal, seq, reserved) handled below. */
-    static const uint8_t presets[3][22] = {
-        /* PWR_PROF_ECONOMY */
-        {PWR_POLICY_VER, PWR_PROF_ECONOMY,
-         PWR_FLAG_RAP_DOOR | PWR_FLAG_SLEEP_ADC | PWR_FLAG_WAKE_LOOP_GUARD | PWR_FLAG_LOW_BATT_DEEP | PWR_FLAG_CRANK_PROTECT,
-         SLEEP_MODE_IMMEDIATE, 60u, 0u, 2u, 45u, 0u, 0u, 0u, 15u, 30u, 15u, 4u, 5u, 15u, 120u, 2u, 0u, 8u, 0u},
-        /* PWR_PROF_BALANCED */
-        {PWR_POLICY_VER, PWR_PROF_BALANCED,
-         PWR_FLAG_RAP_DOOR | PWR_FLAG_ADAPTIVE_SLEEP | PWR_FLAG_SLEEP_ADC | PWR_FLAG_WAKE_LOOP_GUARD | PWR_FLAG_LOW_BATT_DEEP | PWR_FLAG_CRANK_PROTECT,
-         SLEEP_MODE_ADAPTIVE, (uint8_t)(300u & 0xFFu), (uint8_t)(300u >> 8), 2u, 60u, 30u, 0u, 48u, 15u, 40u, 15u, 5u, 5u, 15u, 60u, 2u, 0u, 8u, 0u},
-        /* PWR_PROF_FAST_RESUME */
-        {PWR_POLICY_VER, PWR_PROF_FAST_RESUME,
-         PWR_FLAG_RAP_DOOR | PWR_FLAG_SLEEP_ADC | PWR_FLAG_WAKE_LOOP_GUARD | PWR_FLAG_LOW_BATT_DEEP | PWR_FLAG_CRANK_PROTECT,
-         SLEEP_MODE_FAST_RESUME, (uint8_t)(600u & 0xFFu), (uint8_t)(600u >> 8), 2u, 60u, 120u, 0u, 72u, 10u, 40u, 15u, 5u, 5u, 15u, 60u, 2u, 0u, 8u, 0u},
+    enum { COMMON=PWR_FLAG_RAP_DOOR|PWR_FLAG_SLEEP_ADC|PWR_FLAG_WAKE_LOOP_GUARD|PWR_FLAG_LOW_BATT_DEEP|PWR_FLAG_CRANK_PROTECT };
+    /* Only what comes before the voltage limits. The rest is zero, or kept with a calibration. */
+    enum { SET=offsetof(PowerPolicy,low_shut_mv_lo) };
+#define AT(field) [offsetof(PowerPolicy,field)]
+    static const uint8_t presets[][SET]={
+        {AT(version)=PWR_POLICY_VER, AT(profile)=PWR_PROF_ECONOMY, AT(flags)=COMMON, AT(sleep_mode)=SLEEP_MODE_IMMEDIATE,
+         AT(rap_s_lo)=60, AT(rap_door_grace_ds)=2, AT(suspend_timeout_s)=45, AT(sleep_adc_s)=15,
+         AT(crank_max_ds)=30, AT(crank_recover_ds)=15, AT(crank_max_retries)=4,
+         AT(wake_limit_cnt)=5, AT(wake_window_m)=15, AT(wake_cooldown_s)=120, AT(adc_filter_shift)=2, AT(low_hyst_adc)=8},
+        {AT(version)=PWR_POLICY_VER, AT(profile)=PWR_PROF_BALANCED, AT(flags)=COMMON|PWR_FLAG_ADAPTIVE_SLEEP, AT(sleep_mode)=SLEEP_MODE_ADAPTIVE,
+         AT(rap_s_lo)=300&0xFF, AT(rap_s_hi)=300>>8, AT(rap_door_grace_ds)=2, AT(suspend_timeout_s)=60,
+         AT(fast_sleep_m_lo)=30, AT(max_park_h)=48, AT(sleep_adc_s)=15,
+         AT(crank_max_ds)=40, AT(crank_recover_ds)=15, AT(crank_max_retries)=5,
+         AT(wake_limit_cnt)=5, AT(wake_window_m)=15, AT(wake_cooldown_s)=60, AT(adc_filter_shift)=2, AT(low_hyst_adc)=8},
+        {AT(version)=PWR_POLICY_VER, AT(profile)=PWR_PROF_FAST_RESUME, AT(flags)=COMMON, AT(sleep_mode)=SLEEP_MODE_FAST_RESUME,
+         AT(rap_s_lo)=600&0xFF, AT(rap_s_hi)=600>>8, AT(rap_door_grace_ds)=2, AT(suspend_timeout_s)=60,
+         AT(fast_sleep_m_lo)=120, AT(max_park_h)=72, AT(sleep_adc_s)=10,
+         AT(crank_max_ds)=40, AT(crank_recover_ds)=15, AT(crank_max_retries)=5,
+         AT(wake_limit_cnt)=5, AT(wake_window_m)=15, AT(wake_cooldown_s)=60, AT(adc_filter_shift)=2, AT(low_hyst_adc)=8},
     };
-    if (profile == PWR_PROF_STOCK) { power_policy_default(p); return; }
-    if (profile == PWR_PROF_CUSTOM) { p->version = PWR_POLICY_VER; p->profile = PWR_PROF_CUSTOM; return; }
-    /* Preserve existing validated calibration (offsets 22..30) in place across preset switches. */
-    uint8_t *raw = (uint8_t *)p;
-    for (unsigned i = 0; i < 22u; ++i) raw[i] = presets[profile - 1u][i];
-    if (!(p->cal_flags & PWR_CAL_VALID)) clear_cal_and_mv(p);
-    for (unsigned i = 31u; i < sizeof *p; ++i) raw[i] = 0u;
+#undef AT
+    if(profile==PWR_PROF_STOCK) { power_policy_default(p); return; }
+    if(profile==PWR_PROF_CUSTOM) { p->version=PWR_POLICY_VER; p->profile=PWR_PROF_CUSTOM; return; }
+    unsigned keep=calibrated(p) ? offsetof(PowerPolicy,cal_flags) : 0;
+    for(unsigned i=0;i<sizeof *p;++i) if(i<SET || i>keep) ((uint8_t *)p)[i]=i<SET ? presets[profile-1][i] : 0;
+}
+/* An edited preset is no longer that preset. Nothing but a preset name is no setting at all. */
+static void relabel(PowerPolicy *p) {
+    if(p->profile>=PWR_PROF_CUSTOM) return;
+    PowerPolicy as_named=*p;
+    power_policy_profile(&as_named,p->profile);
+    if(!p->profile) as_named.version=p->version;
+    for(unsigned i=0;i<sizeof *p;++i)
+        if(((const uint8_t *)p)[i]!=((const uint8_t *)&as_named)[i]) { p->profile=PWR_PROF_CUSTOM; return; }
+    if(!p->profile) p->version=0;
 }
 
 /* Nearest converter reading for a voltage. It may be more than the 8 bits can hold. */
-static uint32_t mv_to_adc(const PowerPolicy *p, uint16_t target_mv) {
-    uint16_t scale = get_u16_le(p->cal_scale_lo, p->cal_scale_hi);
-    int32_t num = ((int32_t)target_mv - get_i16_le(p->cal_off_lo, p->cal_off_hi)) * 256;
-    return num <= 0 ? 0u : ((uint32_t)num + (scale >> 1)) / scale;
+static uint32_t mv_to_adc(const PowerPolicy *p, uint16_t mv) {
+    uint16_t scale=le16(&p->cal_scale_lo);
+    int32_t n=((int32_t)mv-(int16_t)le16(&p->cal_off_lo))*256;
+    return n<=0 ? 0 : ((uint32_t)n+(scale>>1))/scale;
 }
-/* Both voltage limits are set together, and only with a calibration. */
-static bool has_mv_limits(const PowerPolicy *p) {
-    return (p->cal_flags & PWR_CAL_VALID) && (p->low_shut_mv_lo || p->low_shut_mv_hi);
+uint16_t power_adc_to_mv(const PowerPolicy *p, uint8_t adc) {
+    if(!calibrated(p)) return 0;
+    int32_t mv=(int32_t)((uint32_t)adc*le16(&p->cal_scale_lo)>>8)+(int16_t)le16(&p->cal_off_lo);
+    return mv<0 ? 0 : mv>30000 ? 30000 : (uint16_t)mv;
 }
 
 bool power_policy_valid(const PowerPolicy *p, const Policy *legacy) {
-    static const struct { uint8_t off, min, max; } ranges[] = {
-        {offsetof(PowerPolicy, profile), 0, PWR_PROF_MAX},
-        {offsetof(PowerPolicy, sleep_mode), 0, SLEEP_MODE_MAX},
-        {offsetof(PowerPolicy, reserved[0]), 0, 0},
-        {offsetof(PowerPolicy, reserved[1]), 0, 0},
-        {offsetof(PowerPolicy, rap_door_grace_ds), 0, 100},
-        {offsetof(PowerPolicy, suspend_timeout_s), 5, 180},
-        {offsetof(PowerPolicy, max_park_h), 0, 168},
-        {offsetof(PowerPolicy, sleep_adc_s), 5, 255},
-        {offsetof(PowerPolicy, crank_max_ds), 5, 150},
-        {offsetof(PowerPolicy, crank_recover_ds), 2, 100},
-        {offsetof(PowerPolicy, crank_max_retries), 0, 10},
-        {offsetof(PowerPolicy, wake_limit_cnt), 2, 20},
-        {offsetof(PowerPolicy, wake_window_m), 0, 120},
-        {offsetof(PowerPolicy, wake_cooldown_s), 5, 255},
-        {offsetof(PowerPolicy, adc_filter_shift), 0, 4},
-        {offsetof(PowerPolicy, low_debounce_ds), 2, 200},
-        {offsetof(PowerPolicy, low_hyst_adc), 2, 40},
-        {offsetof(PowerPolicy, low_sleep_adc), 40, 115},
-        {offsetof(PowerPolicy, seq_panel_ds), 0, 0},
-        {offsetof(PowerPolicy, seq_ant_ds), 0, 0},
-        {offsetof(PowerPolicy, seq_fan_off_s), 0, 0},
+#define RANGE(field,least,most) {offsetof(PowerPolicy,field),least,most}    /* Zero is always allowed: the default. */
+    static const struct { uint8_t at, least, most; } ranges[]={
+        RANGE(profile,0,PWR_PROF_MAX), RANGE(sleep_mode,0,SLEEP_MODE_MAX), RANGE(reserved[0],0,0), RANGE(reserved[1],0,0),
+        RANGE(rap_door_grace_ds,0,100), RANGE(suspend_timeout_s,5,180), RANGE(max_park_h,0,168), RANGE(sleep_adc_s,5,255),
+        RANGE(crank_max_ds,5,150), RANGE(crank_recover_ds,2,100), RANGE(crank_max_retries,0,10),
+        RANGE(wake_limit_cnt,2,20), RANGE(wake_window_m,0,120), RANGE(wake_cooldown_s,5,255),
+        RANGE(adc_filter_shift,0,4), RANGE(low_debounce_ds,2,200), RANGE(low_hyst_adc,2,40), RANGE(low_sleep_adc,40,115),
+        RANGE(seq_panel_ds,0,0), RANGE(seq_ant_ds,0,0), RANGE(seq_fan_off_s,0,0), RANGE(cal_flags,0,PWR_CAL_VALID)
     };
-    if (!FEATURE_POWER || power_policy_is_stock(p)) return true;
-    if (p->version != PWR_POLICY_VER) return false;
-    if (p->flags & PWR_FLAG_CAN_WAKE_VALID) return false;
-    const uint8_t *raw = (const uint8_t *)p;
-    for (unsigned i = 0; i < sizeof ranges / sizeof *ranges; ++i) {
-        uint8_t v = raw[ranges[i].off];
-        if (v && (v < ranges[i].min || v > ranges[i].max)) return false;
+#undef RANGE
+    if(!FEATURE_POWER) return true;
+    if(!p->version) return power_policy_is_stock(p);
+    if(p->version!=PWR_POLICY_VER || p->flags&PWR_FLAG_CAN_WAKE_VALID) return false;
+    for(unsigned i=0;i<sizeof ranges/sizeof *ranges;++i) {
+        uint8_t v=((const uint8_t *)p)[ranges[i].at];
+        if(v && (v<ranges[i].least || v>ranges[i].most)) return false;
     }
-    if (get_u16_le(p->rap_s_lo, p->rap_s_hi) > 1800u || get_u16_le(p->fast_sleep_m_lo, p->fast_sleep_m_hi) > 1440u) return false;
-    if (p->cal_flags & ~PWR_CAL_VALID) return false;
-    uint16_t scale = get_u16_le(p->cal_scale_lo, p->cal_scale_hi);
-    int16_t off = get_i16_le(p->cal_off_lo, p->cal_off_hi);
-    uint16_t shut_mv = get_u16_le(p->low_shut_mv_lo, p->low_shut_mv_hi);
-    uint16_t rec_mv = get_u16_le(p->low_rec_mv_lo, p->low_rec_mv_hi);
-    if (p->cal_flags & PWR_CAL_VALID) {
-        if (scale < 10000u || off < -5000 || off > 5000) return false;
-    } else {
-        /* Uncalibrated: mV thresholds must stay disabled (0). */
-        if (scale || off || shut_mv || rec_mv) return false;
-    }
-    if (shut_mv || rec_mv) {
-        if (shut_mv < 9000u || shut_mv > 13000u || rec_mv <= shut_mv || rec_mv > 14500u) return false;
+    if(le16(&p->rap_s_lo)>1800 || le16(&p->fast_sleep_m_lo)>1440) return false;
+    uint16_t scale=le16(&p->cal_scale_lo), low_mv=le16(&p->low_shut_mv_lo), ok_mv=le16(&p->low_rec_mv_lo);
+    int16_t offset=(int16_t)le16(&p->cal_off_lo);
+    if(!calibrated(p)) { if(scale || offset || low_mv || ok_mv) return false; }
+    else if(scale<10000 || offset<-5000 || offset>5000) return false;
+    if(low_mv || ok_mv) {
+        if(low_mv<9000 || low_mv>13000 || ok_mv<=low_mv || ok_mv>14500) return false;
         /* A limit that the converter cannot tell apart must be refused, not replaced by another. */
-        uint32_t shut = mv_to_adc(p, shut_mv), rec = mv_to_adc(p, rec_mv);
-        if (shut < 40u || rec <= shut || rec > 250u) return false;
+        uint32_t low=mv_to_adc(p,low_mv), ok=mv_to_adc(p,ok_mv);
+        if(low<40 || ok<=low || ok>250) return false;
     }
-    /* Coupled check: ensure recovery threshold stays within safe 8-bit ADC range. */
-    if (legacy && p->low_hyst_adc) {
-        uint8_t lo = legacy->low_off ? legacy->low_off : SUPPLY_LOW;
-        if ((unsigned)lo + p->low_hyst_adc > 140u) return false;
+    return !legacy || !p->low_hyst_adc || (legacy->low_off ? legacy->low_off : SUPPLY_LOW)+p->low_hyst_adc<=140;
+}
+
+void power_refresh(Core *c) {
+    const PowerPolicy *pp=power_cfg(c);
+    const Policy *old=&c->set.policy;
+    PowerLimits *l=&c->pm.lim;
+    if(has_mv_limits(pp)) {
+        /* The two voltages are the hysteresis. low_hyst_adc is for the uncalibrated limits. */
+        l->low_off=(uint8_t)mv_to_adc(pp,le16(&pp->low_shut_mv_lo));
+        l->low_on=(uint8_t)mv_to_adc(pp,le16(&pp->low_rec_mv_lo));
+    } else {
+        l->low_off=old->low_off ? old->low_off : SUPPLY_LOW;
+        l->low_on=old->low_on ? old->low_on : SUPPLY_OK;
+        unsigned wide=pp->low_hyst_adc ? (unsigned)l->low_off+pp->low_hyst_adc : 0;
+        /* Higher, and 12 V would never end a low supply. */
+        if(wide>l->low_on) l->low_on=wide>SUPPLY_OK_MAX ? SUPPLY_OK_MAX : (uint8_t)wide;
     }
+    uint32_t rest_low=calibrated(pp) ? mv_to_adc(pp,SLEEP_LOW_MV) : SLEEP_LOW;
+    l->sleep_low=rest_low>l->low_off && rest_low<=250 ? (uint8_t)rest_low : l->low_off;
+    if(pp->low_sleep_adc) l->sleep_low=pp->low_sleep_adc;
+    l->sample_s=!(pp->flags&PWR_FLAG_SLEEP_ADC) ? 0 : pp->sleep_adc_s ? pp->sleep_adc_s : 15;
+    /* One timer for a dip. The two older settings still count where the newest is not set. */
+    uint8_t low_ds=pp->crank_max_ds ? pp->crank_max_ds : pp->low_debounce_ds ? pp->low_debounce_ds : old->crank_ds;
+    l->low_ms=low_ds ? low_ds*100u : T_LOW;
+    l->ok_ms=pp->crank_recover_ds ? pp->crank_recover_ds*100u : T_OK;
+    /* A vehicle that keeps the ignition line up by itself needs no second delay after it. */
+    bool acc_kept=pp->flags&PWR_FLAG_RAP_CAN_ACC;
+    uint16_t rap_s=acc_kept ? 0 : le16(&pp->rap_s_lo);
+    l->rap_on=rap_s!=0;
+    l->rap_ms=rap_s ? rap_s*1000u : old->acc_grace_s ? old->acc_grace_s*1000u : acc_kept ? T_ACC_KEPT : T_ACC_OFF;
+    l->door_ms=pp->rap_door_grace_ds ? pp->rap_door_grace_ds*100u : 100u;
+    l->suspend_ms=pp->suspend_timeout_s*1000u;
+}
+
+/* -- Supply ----------------------------------------------------------- */
+/* Statistics and the filtered reading. Nothing here switches anything. */
+static void monitor(PowerState *pm, uint8_t raw, uint8_t shift, uint32_t now) {
+    if(!FEATURE_POWER) return;
+    if(!pm->adc_primed || !shift) { pm->adc_filt_q8=(uint16_t)(raw<<8); pm->adc_primed=true; }
+    else pm->adc_filt_q8=(uint16_t)(pm->adc_filt_q8+(((int32_t)(raw<<8)-pm->adc_filt_q8)>>shift));
+    /* Rounded: the shift stops a little short of a level reached from below. */
+    pm->adc_filt=(uint8_t)((pm->adc_filt_q8+(pm->adc_filt_q8<0xFF80u ? 0x80u : 0))>>8);
+    if(raw) {
+        if(raw<pm->adc_min) pm->adc_min=raw;
+        if(raw>pm->adc_max) pm->adc_max=raw;
+    }
+    if(now-pm->trend_at>=T_TREND) {
+        int change=pm->adc_filt-pm->trend_ref;
+        pm->trend=(int8_t)(!pm->trend_ref ? 0 : change<=-3 ? -1 : change>=3);
+        pm->trend_at=now; pm->trend_ref=pm->adc_filt;
+    }
+}
+static void converter_fault(PowerState *pm) { pm->adc_fault=true; core_sat_inc16(&pm->adc_fault_cnt); }
+static void latch_low(PowerState *pm) {
+    if(!pm->low_batt_latched) core_sat_inc16(&pm->low_batt_events);
+    pm->low_batt_latched=true;
+}
+/* The battery is low and the settings ask for the host to go off because of it. */
+static bool low_ends_run(const Core *c) {
+    return c->pm.low_batt_latched || (c->low && power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP);
+}
+/* Too many starts in a short time: the battery needs what is left of it for the engine. */
+static bool crank_weak(const Core *c) {
+    uint8_t most=power_cfg(c)->crank_max_retries;
+    return most && c->pm.crank_win_cnt>most && age(c,c->pm.crank_win_at)<T_CRANK_WINDOW;
+}
+static void crank_end(Core *c) {
+    PowerState *pm=&c->pm;
+    uint32_t ms=age(c,pm->crank_start_at);
+    pm->crank_active=false;
+    pm->crank_last_ms=ms>UINT16_MAX ? UINT16_MAX : (uint16_t)ms;
+    if(pm->crank_last_ms>pm->crank_max_ms) pm->crank_max_ms=pm->crank_last_ms;
+}
+static void crank_watch(Core *c) {
+    if(!FEATURE_POWER) return;
+    PowerState *pm=&c->pm;
+    uint8_t v=c->in.supply;
+    if(c->power!=PWR_RUN || c->low || !(power_cfg(c)->flags&PWR_FLAG_CRANK_PROTECT)) {
+        if(pm->crank_active) crank_end(c);
+        return;
+    }
+    if(v>pm->lim.low_off) {
+        if(pm->crank_active && v>=pm->lim.low_on) crank_end(c);
+        return;
+    }
+    if(!pm->crank_active && !power_dipped(c)) return;
+    if(v<pm->crank_min_adc) pm->crank_min_adc=v;
+    if(pm->crank_active) return;
+    pm->crank_active=true; pm->crank_start_at=c->now;
+    core_sat_inc16(&pm->crank_count);
+    if(!pm->crank_win_cnt || age(c,pm->crank_win_at)>=T_CRANK_WINDOW) { pm->crank_win_at=c->now; pm->crank_win_cnt=0; }
+    if(pm->crank_win_cnt<UINT8_MAX) ++pm->crank_win_cnt;
+    if(crank_weak(c)) latch_low(pm);
+}
+/* Asleep the board samples now and then. Only samples count, never the time between them. */
+static void supply_asleep(Core *c) {
+    PowerState *pm=&c->pm;
+    c->low_since=c->ok_since=c->now;
+    if(c->in.supply_sampled || c->in.supply_failed) {
+        bool failed=c->in.supply_failed || !c->in.supply;
+        if(failed) converter_fault(pm);
+        else { pm->adc_fault=false; monitor(pm,c->in.supply,power_cfg(c)->adc_filter_shift,c->now); }
+        if(!failed && c->in.supply>pm->lim.sleep_low) pm->sleep_bad=0;
+        else if(pm->lim.sample_s && ++pm->sleep_bad>=SLEEP_BAD_MAX) {
+            /* Without a measurement nothing protects the battery, so that ends sleep as well. */
+            if(failed) pm->sleep_end=SHUT_FAULT; else { pm->sleep_end=SHUT_LOW_BATT; latch_low(pm); }
+            pm->sleep_ms=0;
+        }
+    }
+    c->out.sleep_adc_s=pm->sleep_bad ? T_SLEEP_RECHECK_S : pm->lim.sample_s;
+}
+void power_supply(Core *c) {
+    PowerState *pm=&c->pm;
+    uint8_t v=c->in.supply, low_off=pm->lim.low_off;
+    if(c->out.sleep) { supply_asleep(c); return; }
+    c->out.sleep_adc_s=pm->lim.sample_s;
+    if(v) { pm->adc_zero_streak=0; pm->adc_fault=false; }
+    else if(pm->adc_zero_streak<ADC_STUCK && ++pm->adc_zero_streak==ADC_STUCK) converter_fault(pm);
+    monitor(pm,v,power_cfg(c)->adc_filter_shift,c->now);
+    /* Held on a little, or a supply hovering at the threshold would chop the sound. */
+    if(!(c->set.policy.flags&POLICY_CRANK_MUTE)) c->crank_held=false;
+    else if(v<=low_off) { c->crank_held=true; c->crank_at=c->now; }
+    else if(c->crank_held && age(c,c->crank_at)>=T_CRANK_HOLD) c->crank_held=false;
+    /* Once low, this stays put until the supply counts as recovered. */
+    if(v>low_off && !c->low) c->low_since=c->now;
+    if(v<pm->lim.low_on) c->ok_since=c->now;
+    if(!c->low && age(c,c->low_since)>=pm->lim.low_ms) {
+        if(c->panel_on && c->ready && !c->panel_ending) { c->panel_ending=c->panel_low=true; c->panel_end=c->now; }
+        c->low=true; c->low_at=c->now; c->ready=false; c->lost_at=c->now|1u; drop_user_mute(c); log_event(c,EVT_LOW_VOLT,v);
+        if(power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP) latch_low(pm); else core_sat_inc16(&pm->low_batt_events);
+    }
+    if(c->low && v<=low_off && age(c,c->low_at)==T_OFF_NOTICE && power_running(c)) { antenna(c,false); ev0(c,0); }
+    if(c->low && age(c,c->ok_since)>=pm->lim.ok_ms && age(c,c->low_at)>=T_LOW_LEAST+pm->lim.ok_ms) {
+        c->low=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
+    }
+    crank_watch(c);
+    if(pm->low_batt_latched && c->power==PWR_RUN && !c->low && age(c,c->ok_since)>=pm->lim.ok_ms && !crank_weak(c)) pm->low_batt_latched=false;
+}
+bool power_dipped(const Core *c) { return c->in.supply<=c->pm.lim.low_off && age(c,c->low_since)>=T_GLITCH; }
+bool power_rap_applies(const Core *c) {
+    return c->pm.lim.rap_on && !c->pm.bus_run && !c->pm.rap_closing && c->power==PWR_RUN && !c->low && !c->pm.low_batt_latched &&
+        !c->soft && !c->reboot && !c->soft_at;
+}
+
+/* -- States ----------------------------------------------------------- */
+/* Everything that belongs to a running host ends here, before a power cut and before sleep. */
+static void rest(Core *c) {
+    c->alive=c->ready=c->soft=c->reboot=c->learning=c->panel_learning=false;
+    c->panel_host=c->cam_host=c->camera=c->crank_mute_logged=c->host_back=false;
+    c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
+    c->muted=true; c->user_muted=c->mute_kept=c->lagging=c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
+    c->source=SOURCE_NONE; c->call=false; c->radio_at=c->idle_at=0; c->crank_at=0; c->crank_held=false;
+    c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
+    c->warm=false; c->gain_from=c->gain_until=c->source_until=c->reverse_until=0; c->mute_more=0;
+    if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
+}
+static void enter(Core *c, Power power) { c->power=power; c->since=c->now; }
+static void cut(Core *c, uint16_t wait) {
+    rest(c);
+    c->amp_explicit_off=false;                   /* A suspended host keeps it, a restarted one asks again. */
+    c->out.power_key=PIN_HIGH; c->out.camera=c->out.supply=c->out.host_power=PIN_LOW;
+    enter(c,PWR_OFF); c->wait=wait;
+}
+/* A clear bit 6 in the option mask selects full power-off instead of suspend. */
+static bool suspends(const Core *c) { return c->set.mask&0x40; }
+
+/* Each condition that speaks against keeping the host in memory halves the time. */
+static uint32_t adapted_minutes(const Core *c, uint32_t minutes) {
+    const PowerState *pm=&c->pm;
+    unsigned against=(pm->adc_filt<=pm->lim.sleep_low+SLEEP_WEAK || pm->trend<0)+(pm->last_run_s && pm->last_run_s<180)+(pm->park_wakes>=2);
+    while(against-- && minutes>2) minutes=minutes>4 ? minutes>>1 : 2;
+    return c->temp_seen && c->soc_temp>=75 && minutes>10 ? 10 : minutes;
+}
+/* How long this sleep lasts and what will have ended it. */
+static void plan_sleep(Core *c) {
+    const PowerPolicy *pp=power_cfg(c);
+    PowerState *pm=&c->pm;
+    uint16_t set_m=le16(&pp->fast_sleep_m_lo);
+    pm->sleep_bad=0; pm->sleep_end=SHUT_FAST_SLEEP_EXP;
+    if(!suspends(c)) { pm->sleep_ms=T_DEEP_OFF; return; }
+    if(pp->sleep_mode==SLEEP_MODE_IMMEDIATE) { pm->sleep_ms=0; pm->sleep_end=SHUT_IMMEDIATE; return; }
+    if(pp->sleep_mode==SLEEP_MODE_STOCK && !set_m) { pm->sleep_ms=T_DEEP; return; }
+    uint32_t minutes=set_m ? set_m : SLEEP_DEFAULT_M;
+    if(pp->sleep_mode==SLEEP_MODE_ADAPTIVE || pp->flags&PWR_FLAG_ADAPTIVE_SLEEP) minutes=adapted_minutes(c,minutes);
+    uint32_t seconds=minutes*60u, most=pp->max_park_h*3600u;
+    if(most) {
+        uint32_t rest_s=pm->park_total_s<most ? most-pm->park_total_s : 0;
+        if(seconds>rest_s) { seconds=rest_s; pm->sleep_end=SHUT_MAX_PARK; }
+    }
+    pm->sleep_ms=seconds*1000u;
+}
+static void went_down(Core *c, uint8_t event_code, uint8_t reason) {
+    c->pm.last_shutdown_reason=reason;
+    log_event(c,event_code,reason);
+}
+/* The host loses its supply as well. */
+static void power_off(Core *c) { c->out.supply=c->out.power_key=PIN_LOW; c->power=PWR_DEEP; }
+/* The host is off or suspended. `off` also takes its supply away at once. */
+static void fall_asleep(Core *c, uint8_t reason, bool off) {
+    rest(c); c->panel_on=c->panel_ending=false; c->bus_ack_due=false;
+    enter(c,PWR_SLEEP);
+    c->out.camera=c->out.panel=c->out.acc_out=c->out.fan=PIN_RELEASED;
+    c->out.gain0=c->out.gain1=PIN_RELEASED;
+    c->out.antenna=c->out.amp=PIN_RELEASED;
+    c->out.host_power=PIN_LOW; c->out.sleep=true;
+    plan_sleep(c);
+    if(off) power_off(c);
+    went_down(c,EVT_SLEEP,reason);
+}
+static void run(Core *c) {
+    c->panel_wait=c->power==PWR_HOST && c->started ? T_PANEL_AGAIN : T_PANEL;
+    enter(c,PWR_RUN); c->alive_since=c->off_since=c->panel_at=c->now; c->alive=c->host_back=false;
+    c->out.power_key=PIN_RELEASED; c->second_at=c->now;
+}
+/* The host resumes on a low pulse on its power key. */
+static void resume(Core *c, uint16_t lead) {
+    c->started=true;
+    c->out.power_key=PIN_HIGH; enter(c,PWR_WAKE); c->wait=lead;
+}
+/* Whether the vehicle bus may wake the unit. Asked once for each burst of traffic. */
+static bool bus_may_wake(Core *c) {
+    PowerState *pm=&c->pm;
+    const PowerPolicy *pp=power_cfg(c);
+    if(pm->low_batt_latched) return false;
+    if(!(pp->flags&PWR_FLAG_WAKE_LOOP_GUARD)) return true;
+    uint32_t lock=(pp->wake_cooldown_s ? pp->wake_cooldown_s : 60u)*1000u;
+    if(pm->wake_lock_until) {
+        /* Only a quiet bus ends the lock. One that never rests keeps it. */
+        if((int32_t)(c->now+lock-pm->wake_lock_until)>0) pm->wake_lock_until=(c->now+lock)|1u;
+        return false;
+    }
+    if(!pm->wake_win_cnt || age(c,pm->wake_win_at)>=(pp->wake_window_m ? pp->wake_window_m : 15u)*60000u) {
+        pm->wake_win_at=c->now; pm->wake_win_cnt=0;
+    }
+    core_sat_inc16(&pm->unexpected_wakes);
+    if(pm->wake_win_cnt<(pp->wake_limit_cnt ? pp->wake_limit_cnt : 5)) { ++pm->wake_win_cnt; return true; }
+    /* Longer each time while the vehicle stays parked. */
+    pm->wake_lock_until=(c->now+(lock<<pm->wake_locks))|1u;
+    if(pm->wake_locks<WAKE_LOCK_DOUBLINGS) ++pm->wake_locks;
+    core_sat_inc16(&pm->wake_loop_trips);
+    went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
+    return false;
+}
+/* Asleep: starts the host if the ignition or the vehicle bus asks for it. */
+static bool woken(Core *c, uint16_t lead) {
+    PowerState *pm=&c->pm;
+    bool bus=!c->acc;
+    /* An ignition that is on and only not settled yet starts it by itself. */
+    if(bus && c->in.acc) return false;
+    if(bus && !(c->in.bus_wake && can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI && bus_may_wake(c))) return false;
+    c->cycles=0; c->out.sleep=false; c->out.camera=PIN_HIGH; c->out.fan=PIN_HIGH; c->out.panel=c->out.acc_out=PIN_LOW;
+    c->temp_seen=false; c->fan_auto=true;
+    /* Nobody turned the ignition: long enough for the host to be up when they do, and no longer.
+     * A door opened before sleep must not shorten it. */
+    c->off_limit=pm->lim.rap_ms;
+    pm->shut_reason=SHUT_ACC_TIMEOUT;
+    pm->bus_run=bus;
+    if(bus) {
+        if(c->off_limit>T_BUS_RUN || power_cfg(c)->flags&PWR_FLAG_RAP_CAN_ACC) c->off_limit=T_BUS_RUN;
+        if(pm->park_wakes<UINT8_MAX) ++pm->park_wakes;
+    }
+    pm->last_wake_reason=bus ? WAKE_CAN_VALID : WAKE_IGNITION;
+    bus_rearm(c);
+    c->out.antenna=c->out.amp=PIN_LOW;
+    resume(c,lead);
+    log_event(c,EVT_WAKE,pm->last_wake_reason);
     return true;
 }
-
-uint16_t power_adc_to_mv(const PowerPolicy *p, uint8_t adc) {
-    if (!(p->cal_flags & PWR_CAL_VALID)) return 0u;
-    uint16_t scale = get_u16_le(p->cal_scale_lo, p->cal_scale_hi);
-    int16_t off = get_i16_le(p->cal_off_lo, p->cal_off_hi);
-    int32_t mv = (int32_t)(((uint32_t)adc * scale) >> 8) + off;
-    if (mv < 0) return 0u;
-    if (mv > 30000) return 30000u;
-    return (uint16_t)mv;
+static void ask_suspend(Core *c) {
+    PowerState *pm=&c->pm;
+    /* Sound first. The amplifier must never go off while it still plays. */
+    if(power_rap_keep_on(c) && c->out.amp==PIN_HIGH) { pm->rap_closing=true; c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); return; }
+    if(pm->rap_closing && c->out.amp==PIN_HIGH) return;
+    pm->rap_closing=false;
+    c->out.unmute=PIN_LOW; silence(c,QUIET_POWER);
+    c->out.panel=PIN_LOW; c->panel_on=c->ready=false; c->heartbeat=NONE;
+    c->out.acc_out=PIN_LOW; ev0(c,0); ev(c,0x89,0x53);
+    amp_off(c); amp_drive(c,false,AMP_POWER); antenna(c,false);     /* No longer updated from here. */
+    enter(c,PWR_ASK); pm->ask_at=c->learn_at=c->now; c->learning=false;
+    if(c->low || pm->low_batt_latched) pm->shut_reason=SHUT_LOW_BATT;
 }
-
-uint8_t power_eff_low_off(const Core *c) {
-    const PowerPolicy *pp = power_cfg(c);
-    if (has_mv_limits(pp)) return (uint8_t)mv_to_adc(pp, get_u16_le(pp->low_shut_mv_lo, pp->low_shut_mv_hi));
-    return c->set.policy.low_off ? c->set.policy.low_off : SUPPLY_LOW;
+static uint32_t left_of(const Core *c, uint32_t since, uint32_t limit) {
+    uint32_t gone=age(c,since);
+    return gone<limit ? limit-gone : 0;
 }
-
-uint8_t power_eff_low_on(const Core *c) {
-    const PowerPolicy *pp = power_cfg(c);
-    /* The two voltages are the hysteresis. low_hyst_adc is for the uncalibrated limits. */
-    if (has_mv_limits(pp)) return (uint8_t)mv_to_adc(pp, get_u16_le(pp->low_rec_mv_lo, pp->low_rec_mv_hi));
-    uint8_t lo = power_eff_low_off(c);
-    uint8_t hi = c->set.policy.low_on ? c->set.policy.low_on : SUPPLY_OK;
-    if (pp->low_hyst_adc && (unsigned)lo + pp->low_hyst_adc > hi) {
-        unsigned v = (unsigned)lo + pp->low_hyst_adc;
-        hi = v > SUPPLY_OK_MAX ? SUPPLY_OK_MAX : (uint8_t)v;    /* Higher, and 12 V would never end a low supply. */
+/* What the host has left to agree and finish. Set, the limit covers both; the original has one for each. */
+static uint32_t suspend_left(const Core *c) {
+    const PowerState *pm=&c->pm;
+    if(pm->lim.suspend_ms) return left_of(c,pm->ask_at,pm->lim.suspend_ms);
+    return left_of(c,c->since,c->power==PWR_ASK ? T_ASK_LIMIT : T_CONFIRM_LIMIT);
+}
+static void running(Core *c) {
+    if(!c->started && age(c,c->since)>=T_FIRST) {
+        c->started=true; c->out.power_key=PIN_HIGH; ev0(c,0x61);
     }
-    return hi > lo ? hi : (uint8_t)(lo + 1u);
-}
-
-uint32_t power_eff_crank_ms(const Core *c) {
-    const PowerPolicy *pp = power_cfg(c);
-    if (pp->crank_max_ds) return (uint32_t)pp->crank_max_ds * 100u;
-    if (pp->low_debounce_ds) return (uint32_t)pp->low_debounce_ds * 100u;
-    return c->set.policy.crank_ds ? (uint32_t)c->set.policy.crank_ds * 100u : 500u;
-}
-
-uint32_t power_eff_recover_ms(const Core *c) {
-    return power_cfg(c)->crank_recover_ds ? (uint32_t)power_cfg(c)->crank_recover_ds * 100u : 1200u;
-}
-
-uint32_t power_eff_rap_ms(const Core *c) {
-    const PowerPolicy *pp = power_cfg(c);
-    if (pp->flags & PWR_FLAG_RAP_CAN_ACC)
-        return c->set.policy.acc_grace_s ? (uint32_t)c->set.policy.acc_grace_s * 1000u : 1000u;
-    uint16_t rap_s = get_u16_le(pp->rap_s_lo, pp->rap_s_hi);
-    if (rap_s) return (uint32_t)rap_s * 1000u;
-    return c->set.policy.acc_grace_s ? (uint32_t)c->set.policy.acc_grace_s * 1000u : 30000u;
-}
-
-uint32_t power_eff_suspend_limit_ms(const Core *c) {
-    return power_cfg(c)->suspend_timeout_s ? (uint32_t)power_cfg(c)->suspend_timeout_s * 1000u : 120000u;
-}
-
-uint32_t power_eff_door_grace_ms(const Core *c) {
-    return power_cfg(c)->rap_door_grace_ds ? (uint32_t)power_cfg(c)->rap_door_grace_ds * 100u : 100u;
-}
-
-uint8_t power_eff_sleep_adc_s(const Core *c) {
-    const PowerPolicy *pp = power_cfg(c);
-    if (!(pp->flags & PWR_FLAG_SLEEP_ADC)) return 0u;
-    if (c->pm.sleep_low_cnt || c->pm.sleep_adc_fail_cnt) return 1u; /* Confirms or clears a low/failed sample soon. */
-    return pp->sleep_adc_s ? pp->sleep_adc_s : 15u;
-}
-
-/* Also true before the end of the ignition is certain, so that the sound has no gap there. */
-bool power_rap_keep_on(const Core *c) {
-    if (!FEATURE_POWER) return false;
-    const PowerPolicy *pp = power_cfg(c);
-    return c->power == PWR_RUN && !c->low && !c->pm.low_batt_latched && !c->pm.rap_closing &&
-           !c->soft && !c->reboot && !c->soft_at &&
-           !power_policy_is_stock(pp) && (pp->rap_s_lo || pp->rap_s_hi) &&
-           !(pp->flags & PWR_FLAG_RAP_CAN_ACC);
-}
-
-uint32_t power_eff_fast_sleep_ms(const Core *c) {
-    const PowerPolicy *pp = power_cfg(c);
-    if (pp->sleep_mode == SLEEP_MODE_IMMEDIATE) return 0u;
-    uint16_t fast_m = get_u16_le(pp->fast_sleep_m_lo, pp->fast_sleep_m_hi);
-    if (pp->sleep_mode == SLEEP_MODE_STOCK && !fast_m) return 120000u;
-    uint32_t mins = fast_m ? fast_m : 30u;
-    if (pp->sleep_mode == SLEEP_MODE_ADAPTIVE || (pp->flags & PWR_FLAG_ADAPTIVE_SLEEP)) {
-        uint8_t lo = power_eff_low_off(c);
-        if (c->pm.adc_primed && (c->pm.adc_filt <= (unsigned)lo + 15u || c->pm.trend < 0))
-            mins = mins > 4u ? mins >> 1 : 2u;
-        if (c->pm.last_run_s && c->pm.last_run_s < 180u)
-            mins = mins > 4u ? mins >> 1 : 2u;
-        if (c->pm.wake_win_cnt >= 2u)
-            mins = mins > 4u ? mins >> 1 : 2u;
-        if (c->temp_seen && c->soc_temp >= 75u && mins > 10u)
-            mins = 10u;
+    if(c->heartbeat!=NONE && age(c,c->heartbeat_at)>=c->heartbeat*1000u+T_BEAT) { c->heartbeat=NONE; ask_reboot(c); }
+    if(c->reboot && age(c,c->reboot_at)>=amp_hold(c,T_SHUTDOWN)) {
+        panel_refresh(c); ev0(c,0);
+        if(!c->panel_keep) { c->panel_on=false; c->out.panel=PIN_LOW; }
+        cut(c,T_SUPPLY_CUT); return;
     }
-    if (pp->max_park_h) {
-        uint32_t max_s = (uint32_t)pp->max_park_h * 3600u;
-        if (c->pm.park_total_s >= max_s) return 0u;
-        uint32_t rem_s = max_s - c->pm.park_total_s;
-        if (mins * 60u > rem_s) return rem_s * 1000u;
+    if(c->acc) {
+        c->off_since=c->now;
+        /* After an ignition return, sound waits for the host's next sign of life and for the panel. */
+        if(c->resuming && c->host_back && settled(c)) { c->muted=c->resuming=false; lag(c); }
+        if(c->resuming && age(c,c->alive_since)>=T_ALIVE) unmute(c);
+        if(!c->alive && !c->low && age(c,c->alive_since)>=T_ALIVE && c->cycles<CYCLE_LIMIT && !c->steady) {
+            ++c->cycles; log_event(c,EVT_HOST_RESTART,c->cycles); cut(c,T_SUPPLY_CUT);
+        }
+        return;
     }
-    return mins * 60000u;
+    if(age(c,c->off_since)==T_OFF_NOTICE && !power_rap_keep_on(c)) { antenna(c,false); ev0(c,0); }
+    else if(age(c,c->off_since)>=c->off_limit || low_ends_run(c)) ask_suspend(c);
 }
-
-static uint8_t compute_logical(const Core *c) {
-    if (c->pm.low_batt_latched || (c->low && (power_cfg(c)->flags & PWR_FLAG_LOW_BATT_DEEP)))
-        return IPM_LOW_BATTERY_SHUTDOWN;
-    if (c->pm.wake_lock_until) return IPM_FAULT_RECOVERY;
-    switch (c->power) {
-    case PWR_OFF:     return c->cycles ? IPM_FAULT_RECOVERY : IPM_OFF;
+/* The host has been asked to suspend: waiting for it to agree, then to finish. */
+static void suspending(Core *c) {
+    bool asked=c->power==PWR_ASK;
+    if(c->acc && !(c->low && c->pm.low_batt_latched)) {
+        if(asked) { event(c,0xFC,0xCF,1); ev(c,0x89,0x54); }
+        resume(c,T_KEY_WARM);
+    } else if(!suspend_left(c)) {
+        /* A host that never answers must not keep the vehicle battery loaded. */
+        core_sat_inc16(&c->pm.suspend_failed_cnt);
+        if(asked) event(c,0xFC,0xCF,0);
+        fall_asleep(c,SHUT_ANDROID_TIMEOUT,true);
+    } else if(age(c,c->learn_at)>=(asked ? 1000u : T_REMIND)) {
+        c->learn_at=c->now; ev(c,0x89,asked ? 0x53 : c->power==PWR_SETTLE ? 0x55 : 0x54);
+    }
+}
+void power_step(Core *c) {
+    PowerState *pm=&c->pm;
+    switch(c->power) {
+    case PWR_OFF:
+        if(age(c,c->since)>=c->wait) { c->out.supply=PIN_HIGH; enter(c,PWR_SUPPLY); }
+        break;
     case PWR_SUPPLY:
-    case PWR_HOST:    return IPM_STARTING;
-    case PWR_RUN:
-        if (c->pm.crank_active) return IPM_CRANKING;
-        return c->acc ? IPM_RUNNING : IPM_RETAINED_ACCESSORY;
-    case PWR_ASK:
-    case PWR_CONFIRM:
-    case PWR_SETTLE:
-    case PWR_SUSPEND: return IPM_SUSPEND_PENDING;
-    case PWR_SLEEP:   return IPM_FAST_SLEEP;
-    case PWR_DEEP:    return IPM_DEEP_SLEEP;
-    case PWR_WAKE:    return IPM_WAKE;
+        if(age(c,c->since)>=T_HOST) { c->out.host_power=PIN_HIGH; enter(c,PWR_HOST); }
+        break;
+    case PWR_HOST: if(age(c,c->since)>=T_KEY) run(c); break;
+    case PWR_RUN: running(c); break;
+    case PWR_ASK: case PWR_CONFIRM: case PWR_SETTLE: suspending(c); break;
+    case PWR_SUSPEND:                            /* The host is going down. Finish even if the ignition returns. */
+        if(c->acc || age(c,c->since)>=(suspends(c) ? T_SUSPEND : T_SUSPEND_OFF))
+            fall_asleep(c,pm->shut_reason,!c->acc && (power_cfg(c)->sleep_mode==SLEEP_MODE_IMMEDIATE || pm->low_batt_latched));
+        break;
+    case PWR_SLEEP:
+        if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) { power_off(c); went_down(c,EVT_DEEP,pm->sleep_end); }
+        break;
+    case PWR_DEEP: (void)woken(c,100); break;
+    case PWR_WAKE:
+        if(age(c,c->since)==c->wait && c->out.supply==PIN_HIGH) c->out.power_key=PIN_LOW;
+        if(age(c,c->since)==c->wait+100u) c->out.host_power=c->out.supply=PIN_HIGH;
+        if(age(c,c->since)>=c->wait+(uint32_t)T_KEY_LOW) { run(c); c->out.power_key=PIN_HIGH; }
+        break;
     }
-    return IPM_OFF;
+}
+void power_reply(Core *c, uint8_t code) {
+    if(code==0x5F && c->power==PWR_ASK) {
+        uint32_t took=age(c,c->since);
+        c->pm.suspend_ack_ms=took>UINT16_MAX ? UINT16_MAX : (uint16_t)took;
+        event(c,0xFC,0xCF,1); ev(c,0x89,0x54);
+        enter(c,PWR_CONFIRM); c->learn_at=c->now;
+    } else if(code==0x61 && c->power==PWR_CONFIRM) c->power=PWR_SETTLE;
+    else if(code==0x62 && c->power==PWR_SETTLE) enter(c,PWR_SUSPEND);
+}
+void power_init(Core *c) {
+    PowerState *pm=&c->pm;
+    pm->adc_min=pm->crank_min_adc=NONE;
+    pm->shut_reason=SHUT_ACC_TIMEOUT;
+    power_refresh(c);
+    c->off_limit=pm->lim.rap_ms;
+    cut(c,T_SUPPLY_COLD);
 }
 
-void power_mgr_record_hist(Core *c, uint8_t kind, uint8_t reason) {
-    if (!FEATURE_POWER) return;
-    PowerState *pm = &c->pm;
-    pm->hist[pm->hist_head] = (PowerHist){
-        .up_s = c->now / 1000u, .kind = kind, .reason = reason,
-        .state = pm->logical, .adc = pm->adc_filt ? pm->adc_filt : c->in.supply
-    };
-    pm->hist_head = (uint8_t)((pm->hist_head + 1u) % PWR_HIST_MAX);
-    if (pm->hist_count < PWR_HIST_MAX) ++pm->hist_count;
-}
-
-void power_mgr_set_reset_cause(Core *c, uint8_t cause) {
-    c->pm.last_wake_reason = cause == 2u ? WAKE_WATCHDOG : WAKE_POWER_ON;
-}
-
-void power_mgr_init(Core *c) {
-    PowerState *pm = &c->pm;
-    pm->logical = IPM_OFF;
-    pm->prev_logical = IPM_OFF;
-    pm->adc_min = 0xFFu;
-    pm->crank_min_adc = 0xFFu;
-    pm->adc_max = 0u;
-    power_mgr_set_reset_cause(c, c->health.reset_cause);
-    pm->active_fast_sleep_ms = 120000u;
-}
-
-void power_mgr_on_acc_change(Core *c, bool acc_on) {
-    PowerState *pm = &c->pm;
+/* -- Ignition and door ------------------------------------------------ */
+void power_on_acc(Core *c) {
+    PowerState *pm=&c->pm;
     core_sat_inc16(&pm->ig_transitions);
-    if (acc_on) {
-        pm->rap_door_triggered = false;
-        pm->rap_active = false;
-        pm->rap_closing = false;
-        pm->park_total_s = 0u;
-        pm->run_start_at = c->now ? c->now : 1u;
-        pm->adc_min = 0xFFu;
-        pm->wake_win_cnt = 0u;
-        pm->wake_win_at = 0u;
-        pm->low_batt_latched = false;
-        pm->wake_lock_until = 0u;
-        pm->last_wake_reason = WAKE_IGNITION;
-        power_mgr_record_hist(c, PWR_HIST_WAKE, WAKE_IGNITION);
-    } else {
-        if (pm->run_start_at) pm->last_run_s = core_age(c, pm->run_start_at) / 1000u;
-        pm->rap_door_triggered = false;
-        pm->rap_closing = false;
-        pm->rap_active = (c->power == PWR_RUN) && !power_policy_is_stock(power_cfg(c)) &&
-                         !(power_cfg(c)->flags & PWR_FLAG_RAP_CAN_ACC);
-    }
+    pm->shut_reason=SHUT_ACC_TIMEOUT;
+    pm->rap_closing=false;
+    if(!c->acc) { pm->last_run_s=age(c,pm->run_start_at)/1000u; return; }
+    pm->run_start_at=c->now;
+    pm->adc_min=NONE;
+    pm->bus_run=false;
+    pm->park_total_s=0; pm->park_wakes=0;
+    pm->wake_lock_until=0; pm->wake_locks=0; pm->wake_win_cnt=0;
+    if(!c->low && !crank_weak(c)) pm->low_batt_latched=false;
 }
-
-void power_mgr_on_door_change(Core *c, bool door_open) {
-    PowerState *pm = &c->pm;
-    if (!door_open) return;
+void power_on_door(Core *c) {
+    PowerState *pm=&c->pm;
+    const PowerPolicy *pp=power_cfg(c);
     core_sat_inc16(&pm->door_events);
-    if (c->acc || c->power != PWR_RUN) return;
-    /* Repeated door events must never extend an already-shortened timeout. */
-    if (pm->rap_door_triggered) return;
-    const PowerPolicy *pp = power_cfg(c);
-    bool enabled = power_policy_is_stock(pp) || (pp->flags & PWR_FLAG_RAP_DOOR);
-    if (!enabled) return;
-    pm->rap_door_triggered = true;
-    uint32_t soon = core_age(c, c->off_since) + power_eff_door_grace_ms(c);
-    if (soon < c->off_limit) c->off_limit = soon;
-    pm->last_shutdown_reason = SHUT_RAP_DOOR;
+    if(c->acc || c->power!=PWR_RUN || (pp->profile!=PWR_PROF_STOCK && !(pp->flags&PWR_FLAG_RAP_DOOR))) return;
+    /* It only ever shortens, so a door that opens again adds nothing. */
+    uint32_t soon=age(c,c->off_since)+pm->lim.door_ms;
+    if(soon<c->off_limit) { c->off_limit=soon; pm->shut_reason=SHUT_RAP_DOOR; }
 }
 
-void power_mgr_on_suspend_ack(Core *c, uint32_t ack_ms) {
-    c->pm.suspend_ack_ms = ack_ms > UINT16_MAX ? UINT16_MAX : (uint16_t)ack_ms;
+/* -- Accounting ------------------------------------------------------- */
+static uint8_t logical_state(const Core *c) {
+    static const uint8_t names[]={
+        [PWR_OFF]=IPM_OFF, [PWR_SUPPLY]=IPM_STARTING, [PWR_HOST]=IPM_STARTING, [PWR_RUN]=IPM_RUNNING,
+        [PWR_ASK]=IPM_SUSPEND_PENDING, [PWR_CONFIRM]=IPM_SUSPEND_PENDING, [PWR_SETTLE]=IPM_SUSPEND_PENDING,
+        [PWR_SUSPEND]=IPM_SUSPEND_PENDING, [PWR_SLEEP]=IPM_FAST_SLEEP, [PWR_DEEP]=IPM_DEEP_SLEEP, [PWR_WAKE]=IPM_WAKE};
+    const PowerState *pm=&c->pm;
+    bool up=c->power==PWR_RUN;
+    /* With the ignition on and the supply back, the latch only waits. */
+    if(c->low ? power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP : pm->low_batt_latched && !(up && c->acc)) return IPM_LOW_BATTERY_SHUTDOWN;
+    if(pm->wake_lock_until || (c->power==PWR_OFF && c->cycles)) return IPM_FAULT_RECOVERY;
+    if(up && pm->crank_active) return IPM_CRANKING;
+    return up && !c->acc ? IPM_RETAINED_ACCESSORY : names[c->power];
+}
+void power_account(Core *c) {
+    if(!FEATURE_POWER) return;
+    PowerState *pm=&c->pm;
+    if(pm->wake_lock_until && (int32_t)(c->now-pm->wake_lock_until)>=0) pm->wake_lock_until=0;
+    uint8_t state=logical_state(c);
+    if(state!=pm->logical) { pm->prev_logical=pm->logical; pm->logical=state; }
+    if(age(c,pm->sec_at)<1000) return;
+    pm->sec_at+=1000;
+    ++pm->state_sec[state];
+    if(c->out.sleep) ++pm->park_total_s;
 }
 
-static void record_shut(Core *c, uint8_t reason, uint8_t fallback) {
-    PowerState *pm = &c->pm;
-    pm->rap_active = false;
-    pm->rap_closing = false;
-    if (reason != SHUT_NONE) pm->last_shutdown_reason = reason;
-    power_mgr_record_hist(c, PWR_HIST_SHUT, pm->last_shutdown_reason ? pm->last_shutdown_reason : fallback);
-}
+/* -- F6 --------------------------------------------------------------- */
+/* Handlers write what follows F6 and return its end. */
+static uint8_t *refuse(uint8_t *to, uint8_t sub, uint8_t why) { *to++=0xFF; *to++=sub; *to++=why; return to; }
+static uint8_t *done(uint8_t *to, uint8_t sub, uint8_t value) { *to++=sub; *to++=value; return to; }
+static uint8_t *head(uint8_t *to, uint8_t sub) { return done(to,sub,PWR_PROTO_VER); }
 
-void power_mgr_on_suspend_fail(Core *c) {
-    core_sat_inc16(&c->pm.suspend_failed_cnt);
-    record_shut(c, SHUT_ANDROID_TIMEOUT, SHUT_ANDROID_TIMEOUT);
-}
-
-void power_mgr_on_sleep_enter(Core *c, uint8_t reason) {
-    PowerState *pm = &c->pm;
-    pm->active_fast_sleep_ms = power_eff_fast_sleep_ms(c);
-    pm->sleep_low_cnt = 0u;
-    pm->sleep_adc_fail_cnt = 0u;
-    if (reason != SHUT_NONE || (power_cfg(c)->sleep_mode != SLEEP_MODE_IMMEDIATE && !pm->low_batt_latched))
-        record_shut(c, reason, SHUT_ACC_TIMEOUT);
-    else { pm->rap_active = false; pm->rap_closing = false; }
-}
-
-void power_mgr_on_deep_enter(Core *c, uint8_t reason) {
-    record_shut(c, reason, SHUT_FAST_SLEEP_EXP);
-}
-
-void power_mgr_on_wake(Core *c, uint8_t reason) {
-    PowerState *pm = &c->pm;
-    pm->last_wake_reason = reason;
-    power_mgr_record_hist(c, PWR_HIST_WAKE, reason);
-}
-
-bool power_mgr_can_wake_allowed(Core *c) {
-    if (!FEATURE_POWER) return true;
-    PowerState *pm = &c->pm;
-    const PowerPolicy *pp = power_cfg(c);
-    if (pm->low_batt_latched) return false;
-    if (pm->wake_lock_until) return false;
-    if (pp->flags & PWR_FLAG_WAKE_LOOP_GUARD) {
-        uint8_t lim = pp->wake_limit_cnt ? pp->wake_limit_cnt : 5u;
-        uint32_t win_ms = (pp->wake_window_m ? (uint32_t)pp->wake_window_m : 15u) * 60000u;
-        if (!pm->wake_win_at || core_age(c, pm->wake_win_at) >= win_ms) {
-            pm->wake_win_at = c->now ? c->now : 1u;
-            pm->wake_win_cnt = 0u;
-        }
-        core_sat_inc16(&pm->unexpected_wakes);
-        if (++pm->wake_win_cnt > lim) {
-            core_sat_inc16(&pm->wake_loop_trips);
-            uint32_t cd = (pp->wake_cooldown_s ? (uint32_t)pp->wake_cooldown_s : 60u) * 1000u;
-            pm->wake_lock_until = (c->now + cd) | 1u;
-            pm->last_shutdown_reason = SHUT_WAKE_LOOP;
-            power_mgr_record_hist(c, PWR_HIST_SHUT, SHUT_WAKE_LOOP);
-            return false;
-        }
-    }
+/* False if the settings do not hold together. The same settings again are no change. */
+static bool commit(Core *c, PowerPolicy *trial, bool *changed) {
+    relabel(trial);
+    if(!power_policy_valid(trial,&c->set.policy)) return false;
+    const uint8_t *from=(const uint8_t *)trial;
+    uint8_t *to=(uint8_t *)&c->set.power_cfg;
+    for(unsigned i=0;i<sizeof *trial;++i) if(to[i]!=from[i]) { to[i]=from[i]; *changed=true; }
+    if(*changed) power_refresh(c);
     return true;
 }
-
-void power_mgr_tick(Core *c) {
-    if (!FEATURE_POWER) return;
-    PowerState *pm = &c->pm;
-    const PowerPolicy *pp = power_cfg(c);
-
-    /* 1. Supply ADC filtering, min/max, trend, and implausible reading detection. */
-    if (!c->out.sleep || c->in.supply_sampled) {
-        uint8_t raw = c->in.supply;
-        /* Implausible reading: stuck at 0x00 or 0xFF when running is suspicious; count consecutive extremes. */
-        if (!c->out.sleep && raw == 0u) {
-            if (pm->adc_zero_streak < 255u) ++pm->adc_zero_streak;
-            if (pm->adc_zero_streak >= 50u && !pm->adc_fault) {
-                pm->adc_fault = true;
-                core_sat_inc16(&pm->adc_fault_cnt);
-            }
-        } else {
-            pm->adc_zero_streak = 0u;
-            pm->adc_fault = false;
-        }
-        uint8_t shift = pp->adc_filter_shift;
-        if (!pm->adc_primed || !shift) {
-            pm->adc_filt_q8 = (uint16_t)((uint16_t)raw << 8);
-            pm->adc_primed = true;
-        } else {
-            int32_t diff = (int32_t)((uint16_t)raw << 8) - (int32_t)pm->adc_filt_q8;
-            pm->adc_filt_q8 = (uint16_t)((int32_t)pm->adc_filt_q8 + (diff >> shift));
-        }
-        pm->adc_filt = (uint8_t)(pm->adc_filt_q8 >> 8);
-        if (raw > 0u) {
-            if (raw < pm->adc_min) pm->adc_min = raw;
-            if (raw > pm->adc_max) pm->adc_max = raw;
-        }
-        /* Trend evaluation once every 5 seconds. */
-        if (core_age(c, pm->trend_at) >= 5000u) {
-            pm->trend_at = c->now;
-            if (pm->trend_ref) {
-                int16_t delta = (int16_t)pm->adc_filt - (int16_t)pm->trend_ref;
-                pm->trend = delta <= -3 ? -1 : delta >= 3 ? 1 : 0;
-            }
-            pm->trend_ref = pm->adc_filt;
-        }
-        /* Sleep-mode battery protection when periodic sleep ADC sampling is opted in. */
-        if (c->out.sleep && c->power == PWR_SLEEP && c->in.supply_sampled && (pp->flags & PWR_FLAG_SLEEP_ADC)) {
-            pm->sleep_adc_fail_cnt = 0u;
-            uint8_t sl_lo = pp->low_sleep_adc ? pp->low_sleep_adc : power_eff_low_off(c);
-            if (raw <= sl_lo) {
-                if (++pm->sleep_low_cnt >= SLEEP_LOW_SAMPLES) {
-                    pm->low_batt_latched = true;
-                    core_sat_inc16(&pm->low_batt_events);
-                    pm->last_shutdown_reason = SHUT_LOW_BATT;
-                }
-            } else {
-                pm->sleep_low_cnt = 0u;
-            }
-        }
-    } else if (c->out.sleep && c->power == PWR_SLEEP && c->in.supply_failed && (pp->flags & PWR_FLAG_SLEEP_ADC)) {
-        pm->adc_fault = true;
-        core_sat_inc16(&pm->adc_fault_cnt);
-        if (++pm->sleep_adc_fail_cnt >= SLEEP_LOW_SAMPLES) {
-            pm->low_batt_latched = true;
-            pm->last_shutdown_reason = SHUT_FAULT;
-        }
-    }
-
-    /* 2. Extended crank-dip tracking and retry protection (in PWR_RUN). */
-    uint8_t s_low = power_eff_low_off(c);
-    uint8_t s_ok = power_eff_low_on(c);
-    bool crank_end = false;
-    if ((pp->flags & PWR_FLAG_CRANK_PROTECT) && c->power == PWR_RUN && !c->low) {
-        if (c->in.supply <= s_low) {
-            if (pm->crank_dip_ms < 255u) ++pm->crank_dip_ms;
-            if (!pm->crank_active && pm->crank_dip_ms >= 5u) {
-                pm->crank_active = true;
-                pm->crank_start_at = c->now;
-                core_sat_inc16(&pm->crank_count);
-                if (!pm->crank_win_at || core_age(c, pm->crank_win_at) >= 60000u) {
-                    pm->crank_win_at = c->now ? c->now : 1u;
-                    pm->crank_win_cnt = 0u;
-                }
-                if (pm->crank_win_cnt < 255u) ++pm->crank_win_cnt;
-                if (pp->crank_max_retries && pm->crank_win_cnt > pp->crank_max_retries) {
-                    pm->low_batt_latched = true;
-                    pm->last_shutdown_reason = SHUT_LOW_BATT;
-                    core_sat_inc16(&pm->low_batt_events);
-                }
-            }
-            if (pm->crank_active && c->in.supply < pm->crank_min_adc) pm->crank_min_adc = c->in.supply;
-        } else {
-            pm->crank_dip_ms = 0u;
-            if (pm->crank_active && c->in.supply >= s_ok) crank_end = true;
-        }
-    } else {
-        pm->crank_dip_ms = 0u;
-        if (pm->crank_active) crank_end = true;
-    }
-    if (crank_end) {
-        uint32_t dur = core_age(c, pm->crank_start_at);
-        pm->crank_last_ms = dur > UINT16_MAX ? UINT16_MAX : (uint16_t)dur;
-        if (pm->crank_last_ms > pm->crank_max_ms) pm->crank_max_ms = pm->crank_last_ms;
-        pm->crank_active = false;
-    }
-
-    /* Count low-battery events on rising edge of c->low. */
-    if (c->low && !pm->low_prev) {
-        core_sat_inc16(&pm->low_batt_events);
-        if (pp->flags & PWR_FLAG_LOW_BATT_DEEP) {
-            pm->low_batt_latched = true;
-            pm->last_shutdown_reason = SHUT_LOW_BATT;
-        }
-    }
-    pm->low_prev = c->low;
-    if (!c->low && pm->low_batt_latched && c->power == PWR_RUN && c->in.supply >= s_ok &&
-        core_age(c, c->ok_since) >= power_eff_recover_ms(c))
-        pm->low_batt_latched = false;
-
-    /* Cleared when over so 32-bit wraparound cannot re-arm or re-lock. */
-    if (pm->wake_lock_until && (int32_t)(c->now - pm->wake_lock_until) >= 0) pm->wake_lock_until = 0u;
-    if (pm->cal_armed && core_age(c, pm->cal_arm_at) > 5000u) pm->cal_armed = false;
-
-    /* 3. Per-second state residence and cumulative parking accounting. */
-    uint8_t next_logical = compute_logical(c);
-    if (next_logical != pm->logical) {
-        pm->prev_logical = pm->logical;
-        pm->logical = next_logical;
-    }
-    if (!pm->sec_primed) { pm->sec_at = c->now; pm->trend_at = c->now; pm->sec_primed = true; }
-    if (core_age(c, pm->sec_at) >= 1000u) {
-        pm->sec_at += 1000u;
-        if (pm->logical < PWR_STATES) ++pm->state_sec[pm->logical];
-        if (c->power == PWR_SLEEP || c->power == PWR_DEEP) ++pm->park_total_s;
-    }
-
-    /* 4. Hold long-idle sentinel timestamps safely below 32-bit wraparound (trend_at is in core.c hold_ages). */
-    if (!(c->now & 0xFFFFFu)) {
-        if (pm->wake_win_at && core_age(c, pm->wake_win_at) > 0x40000000u) pm->wake_win_at = 0u;
-        if (pm->crank_win_at && core_age(c, pm->crank_win_at) > 0x40000000u) pm->crank_win_at = 0u;
-        if (pm->run_start_at && core_age(c, pm->run_start_at) > 0x40000000u) pm->run_start_at = c->now - 0x40000000u;
-    }
+static uint8_t *put_caps(uint8_t *to) {
+    to=head(to,0);
+    *to++=PWR_POLICY_VER; *to++=sizeof(PowerPolicy);
+    to=core_be32(to,PWR_CAP_RAP|PWR_CAP_PROFILES|PWR_CAP_CALIBRATION|PWR_CAP_SLEEP_ADC|PWR_CAP_WAKE_GUARD|PWR_CAP_CRANK_STATS|
+        PWR_CAP_ADAPTIVE|PWR_CAP_HISTORY);
+    return done(to,PWR_PROF_MAX,PWR_HIST_MAX);
 }
-
-static unsigned f6_err(uint8_t *out, uint8_t sub, uint8_t code) {
-    out[0] = 0xFF; out[1] = sub; out[2] = code;
-    return 3u;
+static uint8_t *put_policy(const Core *c, uint8_t *to) {
+    *to++=1;
+    for(unsigned i=0;i<sizeof(PowerPolicy);++i) *to++=((const uint8_t *)&c->set.power_cfg)[i];
+    return to;
 }
-
-static bool commit_policy(Core *c, const PowerPolicy *trial, bool *changed) {
-    if (!power_policy_valid(trial, &c->set.policy)) return false;
-    uint8_t *to = (uint8_t *)&c->set.power_cfg;
-    const uint8_t *from = (const uint8_t *)trial;
-    /* Writing what is stored already must not cost a flash erase. */
-    for (unsigned i = 0; i < sizeof *trial; ++i) if (to[i] != from[i]) { to[i] = from[i]; *changed = true; }
-    return true;
+static uint8_t *set_byte(Core *c, const uint8_t *p, uint8_t *to, bool *changed) {
+    uint8_t at=p[1], value=p[2];
+    if(at>=sizeof(PowerPolicy)) return refuse(to,2,F6_ERR_RANGE);
+    if(at>=offsetof(PowerPolicy,cal_scale_lo) && at<=offsetof(PowerPolicy,cal_flags)) return refuse(to,2,F6_ERR_ARM);
+    PowerPolicy trial=c->set.power_cfg;
+    if(at>=offsetof(PowerPolicy,low_shut_mv_lo) && at<=offsetof(PowerPolicy,low_rec_mv_hi) && value && !calibrated(&trial))
+        return refuse(to,2,F6_ERR_UNCAL);
+    /* A preset's name alone would claim settings that are not in force. F6 08 selects one. */
+    if(at==offsetof(PowerPolicy,profile) && value!=trial.profile && value!=PWR_PROF_CUSTOM) return refuse(to,2,F6_ERR_RANGE);
+    if(at) trial.version=PWR_POLICY_VER;
+    ((uint8_t *)&trial)[at]=value;
+    if(!commit(c,&trial,changed)) return refuse(to,2,F6_ERR_RANGE);
+    *to++=2;
+    return done(to,at,value);
 }
-
-unsigned power_mgr_command(Core *c, const uint8_t *p, unsigned n, uint8_t *out, unsigned out_cap, bool moving, bool *settings_changed) {
-    *settings_changed = false;
-    if (n < 1u || out_cap < 80u) return 0u;
-    uint8_t sub = p[0];
-    if (sub <= 0x0Cu && (0x1AF3u & (1u << sub)) && n != 1u) return f6_err(out, sub, F6_ERR_LEN);
-    PowerPolicy *pp = &c->set.power_cfg;
-    const PowerState *pm = &c->pm;
-    bool cal_locked = moving && (pp->cal_flags & PWR_CAL_VALID);
-    uint8_t *to = out;
-
-    switch (sub) {
-    case 0x00: { /* Get capabilities & protocol version */
-        uint32_t caps = PWR_CAP_RAP | PWR_CAP_PROFILES | PWR_CAP_CALIBRATION | PWR_CAP_SLEEP_ADC |
-                        PWR_CAP_WAKE_GUARD | PWR_CAP_CRANK_STATS | PWR_CAP_ADAPTIVE | PWR_CAP_HISTORY;
-        *to++ = 0x00; *to++ = PWR_PROTO_VER; *to++ = PWR_POLICY_VER; *to++ = sizeof(PowerPolicy);
-        to = core_be32(to, caps);
-        *to++ = PWR_PROF_MAX; *to++ = PWR_HIST_MAX;
-        return (unsigned)(to - out);
+static uint8_t *set_policy(Core *c, const uint8_t *p, uint8_t *to, bool moving, bool *changed) {
+    PowerPolicy trial;
+    const uint8_t *now=(const uint8_t *)&c->set.power_cfg;
+    bool cal_differs=false;
+    for(unsigned i=0;i<sizeof trial;++i) {
+        ((uint8_t *)&trial)[i]=p[1+i];
+        if(i>=offsetof(PowerPolicy,cal_scale_lo) && i<=offsetof(PowerPolicy,cal_flags) && p[1+i]!=now[i]) cal_differs=true;
     }
-    case 0x01: { /* Read complete PowerPolicy (36 B) */
-        *to++ = 0x01;
-        const uint8_t *src = (const uint8_t *)pp;
-        for (unsigned i = 0; i < sizeof *pp; ++i) *to++ = src[i];
-        return (unsigned)(to - out);
+    if(cal_differs) {
+        if(!power_policy_is_stock(&trial)) return refuse(to,3,F6_ERR_ARM);
+        if(moving) return refuse(to,3,F6_ERR_MOVING);
     }
-    case 0x02: { /* Update individual setting: F6 02 <offset> <val> */
-        if (n != 3u) return f6_err(out, sub, F6_ERR_LEN);
-        uint8_t off = p[1], val = p[2];
-        if (off >= sizeof(PowerPolicy)) return f6_err(out, sub, F6_ERR_RANGE);
-        /* Calibration bytes 26..30 must only be changed via F6 0A maintenance mode. */
-        if (off >= offsetof(PowerPolicy, cal_scale_lo) && off <= offsetof(PowerPolicy, cal_flags))
-            return f6_err(out, sub, F6_ERR_ARM);
-        if (off >= offsetof(PowerPolicy, low_shut_mv_lo) && off <= offsetof(PowerPolicy, low_rec_mv_hi) &&
-            !(pp->cal_flags & PWR_CAL_VALID) && val)
-            return f6_err(out, sub, F6_ERR_UNCAL);
-        PowerPolicy trial = *pp;
-        if (off != offsetof(PowerPolicy, version) && off != offsetof(PowerPolicy, profile)) {
-            trial.version = PWR_POLICY_VER;
-            trial.profile = PWR_PROF_CUSTOM;
-        }
-        ((uint8_t *)&trial)[off] = val;
-        if (!commit_policy(c, &trial, settings_changed)) return f6_err(out, sub, F6_ERR_RANGE);
-        *to++ = 0x02; *to++ = off; *to++ = val;
-        return 3u;
+    if(!calibrated(&trial) && (le16(&trial.low_shut_mv_lo) || le16(&trial.low_rec_mv_lo))) return refuse(to,3,F6_ERR_UNCAL);
+    return commit(c,&trial,changed) ? done(to,3,0) : refuse(to,3,F6_ERR_RANGE);
+}
+/* STOCK, also as F6 0B: everything goes, the calibration too, so not while driving. */
+static uint8_t *set_profile(Core *c, uint8_t sub, uint8_t profile, uint8_t *to, bool moving, bool *changed) {
+    PowerPolicy trial=c->set.power_cfg;
+    if(profile>PWR_PROF_MAX) return refuse(to,sub,F6_ERR_RANGE);
+    if(!profile && moving && calibrated(&trial)) return refuse(to,sub,F6_ERR_MOVING);
+    power_policy_profile(&trial,profile);
+    return commit(c,&trial,changed) ? done(to,sub,profile) : refuse(to,sub,F6_ERR_RANGE);
+}
+static uint8_t *set_calibration(Core *c, const uint8_t *p, unsigned n, uint8_t *to, bool moving, bool *changed) {
+    enum { ARM, COMMIT, CLEAR };
+    PowerState *pm=&c->pm;
+    if(moving) return refuse(to,10,F6_ERR_MOVING);
+    if(n>1 && p[1]>CLEAR) return refuse(to,10,F6_ERR_RANGE);
+    if(n!=(n>1 && p[1]==COMMIT ? 6 : 2)) return refuse(to,10,F6_ERR_LEN);
+    if(p[1]==ARM) { pm->cal_armed=true; pm->cal_arm_at=c->now; return done(to,10,2); }
+    if(!pm->cal_armed || age(c,pm->cal_arm_at)>T_CAL_ARM) return refuse(to,10,F6_ERR_ARM);
+    pm->cal_armed=false;
+    PowerPolicy trial=c->set.power_cfg;
+    if(p[1]==COMMIT) {
+        trial.version=PWR_POLICY_VER;
+        trial.cal_scale_hi=p[2]; trial.cal_scale_lo=p[3]; trial.cal_off_hi=p[4]; trial.cal_off_lo=p[5];
+        trial.cal_flags=PWR_CAL_VALID;
+    } else for(unsigned i=offsetof(PowerPolicy,low_shut_mv_lo);i<=offsetof(PowerPolicy,cal_flags);++i) ((uint8_t *)&trial)[i]=0;
+    return commit(c,&trial,changed) ? done(to,10,0) : refuse(to,10,F6_ERR_RANGE);
+}
+static uint8_t *put_status(const Core *c, uint8_t *to) {
+    const PowerState *pm=&c->pm;
+    const PowerPolicy *pp=&c->set.power_cfg;
+    bool door=c->can_door_driver || c->veh_host_flags&VEH_DOOR_DRIVER;
+    to=head(to,4);
+    *to++=pm->logical; *to++=pm->prev_logical; *to++=(uint8_t)c->power; *to++=pp->profile;
+    *to++=(uint8_t)(c->low|pm->crank_active<<1|(c->power==PWR_RUN && !c->acc)<<2|pm->low_batt_latched<<3|pm->adc_fault<<4|
+        (pm->wake_lock_until!=0)<<5|calibrated(pp)<<6);
+    *to++=pm->last_wake_reason; *to++=pm->last_shutdown_reason;
+    *to++=c->acc; *to++=door; *to++=c->in.supply; *to++=pm->adc_filt;
+    to=core_be16(to,power_adc_to_mv(pp,pm->adc_filt));
+    return done(to,(uint8_t)pm->trend,calibrated(pp));
+}
+static uint8_t *put_supply(const Core *c, uint8_t *to) {
+    const PowerState *pm=&c->pm;
+    const PowerPolicy *pp=&c->set.power_cfg;
+    const uint8_t readings[]={pm->adc_filt,pm->adc_min,pm->adc_max,pm->crank_min_adc};
+    to=head(to,5);
+    *to++=c->in.supply;
+    for(unsigned i=0;i<sizeof readings;++i) *to++=readings[i];
+    /* No minimum yet: reported as 0 mV. */
+    for(unsigned i=0;i<sizeof readings;++i) to=core_be16(to,i&1 && readings[i]==NONE ? 0 : power_adc_to_mv(pp,readings[i]));
+    to=done(to,(uint8_t)pm->trend,calibrated(pp));
+    *to++=pm->adc_fault;
+    return core_be16(core_be16(to,pm->adc_fault_cnt),pm->low_batt_events);
+}
+static uint8_t *put_statistics(const Core *c, uint8_t *to) {
+    const PowerState *pm=&c->pm;
+    const uint16_t counts[]={pm->ig_transitions,pm->door_events,pm->crank_count,pm->crank_last_ms,pm->crank_max_ms,
+        pm->suspend_ack_ms,pm->suspend_failed_cnt,pm->unexpected_wakes,pm->wake_loop_trips};
+    to=head(to,6);
+    for(unsigned i=0;i<sizeof counts/sizeof *counts;++i) to=core_be16(to,counts[i]);
+    to=core_be32(to,pm->park_total_s);
+    for(unsigned i=0;i<IPM_STATES;++i) to=core_be32(to,pm->state_sec[i]);
+    return to;
+}
+static uint8_t history_kind(uint8_t code) {
+    return code==EVT_WAKE ? PWR_HIST_WAKE : code==EVT_SLEEP || code==EVT_DEEP || code==EVT_WAKE_REFUSED ? PWR_HIST_SHUT : 0;
+}
+/* The latest entries of the event log that are about power, oldest first. */
+static uint8_t *put_history(const Core *c, uint8_t *to) {
+    unsigned at=c->event_head, left=c->event_count, found=0;
+    while(left && found<PWR_HIST_MAX) {
+        at=(at+EVENTS_MAX-1)%EVENTS_MAX; --left;
+        if(history_kind(c->events[at].code)) ++found;
     }
-    case 0x03: { /* Write complete validated PowerPolicy: F6 03 <36 B> */
-        if (n != 1u + sizeof(PowerPolicy)) return f6_err(out, sub, F6_ERR_LEN);
-        PowerPolicy trial;
-        uint8_t *dst = (uint8_t *)&trial;
-        for (unsigned i = 0; i < sizeof trial; ++i) dst[i] = p[1u + i];
-        bool stock_reset = power_policy_is_stock(&trial);
-        if (stock_reset && cal_locked) return f6_err(out, sub, F6_ERR_MOVING);
-        /* Calibration bytes cannot be modified via F6 03 unless matching current calibration. */
-        const uint8_t *cur = (const uint8_t *)pp;
-        for (unsigned i = offsetof(PowerPolicy, cal_scale_lo); !stock_reset && i <= offsetof(PowerPolicy, cal_flags); ++i)
-            if (dst[i] != cur[i]) return f6_err(out, sub, F6_ERR_ARM);
-        if (!(trial.cal_flags & PWR_CAL_VALID) &&
-            (trial.low_shut_mv_lo || trial.low_shut_mv_hi || trial.low_rec_mv_lo || trial.low_rec_mv_hi))
-            return f6_err(out, sub, F6_ERR_UNCAL);
-        if (!commit_policy(c, &trial, settings_changed)) return f6_err(out, sub, F6_ERR_RANGE);
-        *to++ = 0x03; *to++ = 0u;
-        return 2u;
+    to=head(to,7);
+    *to++=(uint8_t)found;
+    for(;found;at=(at+1)%EVENTS_MAX) {
+        const EventLog *e=&c->events[at];
+        uint8_t kind=history_kind(e->code);
+        if(!kind) continue;
+        to=core_be32(to,e->up_s); *to++=kind; *to++=e->arg; *to++=e->state; *to++=e->adc;
+        --found;
     }
-    case 0x04: { /* Live power status */
-        uint8_t door = (c->can_door_driver || (c->veh_host_flags & VEH_DOOR_DRIVER)) ? 1u : 0u;
-        uint8_t live = (uint8_t)((c->low ? 1u : 0u) | (pm->crank_active ? 2u : 0u) |
-            (pm->rap_active ? 4u : 0u) | (pm->low_batt_latched ? 8u : 0u) |
-            (pm->adc_fault ? 16u : 0u) | (pm->wake_lock_until ? 32u : 0u) |
-            ((pp->cal_flags & PWR_CAL_VALID) ? 64u : 0u));
-        uint16_t mv = power_adc_to_mv(pp, pm->adc_filt);
-        *to++ = 0x04; *to++ = PWR_PROTO_VER;
-        *to++ = pm->logical; *to++ = pm->prev_logical; *to++ = (uint8_t)c->power;
-        *to++ = pp->profile; *to++ = live;
-        *to++ = pm->last_wake_reason; *to++ = pm->last_shutdown_reason;
-        *to++ = c->acc ? 1u : 0u; *to++ = door;
-        *to++ = c->in.supply; *to++ = pm->adc_filt;
-        to = core_be16(to, mv);
-        *to++ = (uint8_t)pm->trend;
-        *to++ = (pp->cal_flags & PWR_CAL_VALID) ? 1u : 0u;
-        return (unsigned)(to - out);
+    return to;
+}
+static uint8_t *put_calibration(const Core *c, uint8_t *to) {
+    const PowerPolicy *pp=&c->set.power_cfg;
+    to=head(to,9);
+    *to++=calibrated(pp);
+    to=core_be16(to,le16(&pp->cal_scale_lo)); to=core_be16(to,le16(&pp->cal_off_lo));
+    to=core_be16(to,le16(&pp->low_shut_mv_lo)); to=core_be16(to,le16(&pp->low_rec_mv_lo));
+    *to++=c->in.supply;
+    return core_be16(to,power_adc_to_mv(pp,c->in.supply));
+}
+static uint8_t *put_timers(const Core *c, uint8_t *to) {
+    const PowerState *pm=&c->pm;
+    bool off=c->power==PWR_RUN && !c->acc, asked=c->power>=PWR_ASK && c->power<=PWR_SETTLE, asleep=c->power==PWR_SLEEP;
+    uint32_t most_s=c->set.power_cfg.max_park_h*3600u, crank=pm->crank_active ? age(c,pm->crank_start_at) : 0;
+    to=head(to,12);
+    *to++=pm->logical;
+    to=core_be32(to,off ? left_of(c,c->off_since,c->off_limit) : 0);
+    to=core_be32(to,asked ? suspend_left(c) : 0);
+    to=core_be32(to,asleep ? left_of(c,c->since,pm->sleep_ms) : 0);
+    to=core_be32(to,pm->park_total_s<most_s ? most_s-pm->park_total_s : 0);
+    to=core_be16(to,crank>UINT16_MAX ? UINT16_MAX : crank);
+    to=core_be32(to,pm->wake_lock_until ? pm->wake_lock_until-c->now : 0);
+    *to++=(uint8_t)(off|asked<<1|asleep<<2|pm->crank_active<<3|(pm->wake_lock_until!=0)<<4);
+    return to;
+}
+unsigned power_command_f6(Core *c, const uint8_t *p, unsigned n, uint8_t *out, bool moving, bool *changed) {
+    /* Length of each request. 0: the handler checks it. */
+    static const uint8_t lengths[]={1,1,3,1+sizeof(PowerPolicy),1,1,1,1,2,1,0,1,1};
+    uint8_t *to=out;
+    if(!n) return 0;
+    if(p[0]>=sizeof lengths) to=refuse(to,p[0],F6_ERR_RANGE);
+    else if(lengths[p[0]] && n!=lengths[p[0]]) to=refuse(to,p[0],F6_ERR_LEN);
+    else switch(p[0]) {
+    case 0: to=put_caps(to); break;
+    case 1: to=put_policy(c,to); break;
+    case 2: to=set_byte(c,p,to,changed); break;
+    case 3: to=set_policy(c,p,to,moving,changed); break;
+    case 4: to=put_status(c,to); break;
+    case 5: to=put_supply(c,to); break;
+    case 6: to=put_statistics(c,to); break;
+    case 7: to=put_history(c,to); break;
+    case 8: to=set_profile(c,8,p[1],to,moving,changed); break;
+    case 9: to=put_calibration(c,to); break;
+    case 10: to=set_calibration(c,p,n,to,moving,changed); break;
+    case 11: to=set_profile(c,11,PWR_PROF_STOCK,to,moving,changed); break;
+    default: to=put_timers(c,to); break;
     }
-    case 0x05: { /* Supply voltage diagnostics */
-        const uint8_t adcs[4] = {pm->adc_filt, pm->adc_min, pm->adc_max, pm->crank_min_adc};
-        *to++ = 0x05; *to++ = PWR_PROTO_VER;
-        *to++ = c->in.supply;
-        for (unsigned i = 0; i < 4u; ++i) *to++ = adcs[i];
-        for (unsigned i = 0; i < 4u; ++i)
-            to = core_be16(to, (i == 1u || i == 3u) && adcs[i] == 0xFFu ? 0u : power_adc_to_mv(pp, adcs[i]));
-        *to++ = (uint8_t)pm->trend;
-        *to++ = (pp->cal_flags & PWR_CAL_VALID) ? 1u : 0u;
-        *to++ = pm->adc_fault ? 1u : 0u;
-        to = core_be16(to, pm->adc_fault_cnt);
-        to = core_be16(to, pm->low_batt_events);
-        return (unsigned)(to - out);
-    }
-    case 0x06: { /* Power statistics */
-        const uint16_t *u = &pm->ig_transitions;
-        *to++ = 0x06; *to++ = PWR_PROTO_VER;
-        for (unsigned i = 0; i < 9u; ++i) to = core_be16(to, u[i]);
-        to = core_be32(to, pm->park_total_s);
-        for (unsigned i = 0; i < PWR_STATES; ++i) to = core_be32(to, pm->state_sec[i]);
-        return (unsigned)(to - out);
-    }
-    case 0x07: { /* Wake and shutdown history */
-        *to++ = 0x07; *to++ = PWR_PROTO_VER;
-        *to++ = pm->hist_count;
-        unsigned start = (pm->hist_head + PWR_HIST_MAX - pm->hist_count) % PWR_HIST_MAX;
-        for (unsigned i = 0; i < pm->hist_count; ++i) {
-            const PowerHist *h = &pm->hist[(start + i) % PWR_HIST_MAX];
-            to = core_be32(to, h->up_s);
-            *to++ = h->kind; *to++ = h->reason; *to++ = h->state; *to++ = h->adc;
-        }
-        return (unsigned)(to - out);
-    }
-    case 0x08: { /* Select power profile: F6 08 <profile> */
-        if (n != 2u) return f6_err(out, sub, F6_ERR_LEN);
-        if (p[1] > PWR_PROF_MAX) return f6_err(out, sub, F6_ERR_RANGE);
-        if (p[1] == PWR_PROF_STOCK && cal_locked) return f6_err(out, sub, F6_ERR_MOVING);
-        PowerPolicy trial = *pp;
-        power_policy_profile(&trial, p[1]);
-        if (!commit_policy(c, &trial, settings_changed)) return f6_err(out, sub, F6_ERR_RANGE);
-        *to++ = 0x08; *to++ = p[1];
-        return 2u;
-    }
-    case 0x09: { /* Read calibration */
-        *to++ = 0x09; *to++ = PWR_PROTO_VER;
-        *to++ = (pp->cal_flags & PWR_CAL_VALID) ? 1u : 0u;
-        to = core_be16(to, get_u16_le(pp->cal_scale_lo, pp->cal_scale_hi));
-        to = core_be16(to, (uint16_t)get_i16_le(pp->cal_off_lo, pp->cal_off_hi));
-        to = core_be16(to, get_u16_le(pp->low_shut_mv_lo, pp->low_shut_mv_hi));
-        to = core_be16(to, get_u16_le(pp->low_rec_mv_lo, pp->low_rec_mv_hi));
-        *to++ = c->in.supply;
-        to = core_be16(to, power_adc_to_mv(pp, c->in.supply));
-        return (unsigned)(to - out);
-    }
-    case 0x0A: { /* Configure calibration via maintenance mode */
-        if (moving) return f6_err(out, sub, F6_ERR_MOVING);
-        if (n < 2u) return f6_err(out, sub, F6_ERR_LEN);
-        if (p[1] > 2u) return f6_err(out, sub, F6_ERR_RANGE);
-        if (p[1] == 0u) {
-            if (n != 2u) return f6_err(out, sub, F6_ERR_LEN);
-            c->pm.cal_armed = true;
-            c->pm.cal_arm_at = c->now;
-            *to++ = 0x0A; *to++ = 2u; /* Armed */
-            return 2u;
-        }
-        bool is_clear = (p[1] == 2u), is_commit = (p[1] == 1u);
-        if ((is_clear && n != 2u) || (is_commit && n != 6u)) return f6_err(out, sub, F6_ERR_LEN);
-        if (!c->pm.cal_armed || core_age(c, c->pm.cal_arm_at) > 5000u)
-            return f6_err(out, sub, F6_ERR_ARM);
-        c->pm.cal_armed = false;
-        PowerPolicy trial = *pp;
-        if (is_clear) {
-            clear_cal_and_mv(&trial);
-        } else {
-            uint16_t scale = (uint16_t)(((uint16_t)p[2] << 8) | p[3]);
-            int16_t off = (int16_t)(((uint16_t)p[4] << 8) | p[5]);
-            if (power_policy_is_stock(&trial)) {
-                trial.version = PWR_POLICY_VER;
-                trial.profile = PWR_PROF_CUSTOM;
-            }
-            set_u16_le(&trial.cal_scale_lo, &trial.cal_scale_hi, scale);
-            set_u16_le(&trial.cal_off_lo, &trial.cal_off_hi, (uint16_t)off);
-            trial.cal_flags = PWR_CAL_VALID;
-        }
-        if (!commit_policy(c, &trial, settings_changed)) return f6_err(out, sub, F6_ERR_RANGE);
-        *to++ = 0x0A; *to++ = 0u;
-        return 2u;
-    }
-    case 0x0B: { /* Reset PowerPolicy to stock */
-        if (cal_locked) return f6_err(out, sub, F6_ERR_MOVING);
-        PowerPolicy stock = {0};
-        (void)commit_policy(c, &stock, settings_changed);
-        *to++ = 0x0B; *to++ = 0u;
-        return 2u;
-    }
-    case 0x0C: { /* Active timers & pending transitions */
-        uint32_t rap_rem = 0u, susp_rem = 0u, sleep_rem = 0u, park_rem_s = 0u, lock_rem = 0u;
-        uint16_t crank_ms = 0u;
-        uint8_t pend = 0u;
-        if (c->power == PWR_RUN && !c->acc) {
-            rap_rem = rem_ms(c, c->off_since, c->off_limit);
-            pend |= 1u;
-        }
-        if (c->power == PWR_ASK || c->power == PWR_CONFIRM || c->power == PWR_SETTLE) {
-            susp_rem = rem_ms(c, c->since, power_eff_suspend_limit_ms(c));
-            pend |= 2u;
-        }
-        if (c->power == PWR_SLEEP) {
-            sleep_rem = rem_ms(c, c->since, pm->active_fast_sleep_ms);
-            pend |= 4u;
-        }
-        if (pp->max_park_h) {
-            uint32_t max_s = (uint32_t)pp->max_park_h * 3600u;
-            park_rem_s = pm->park_total_s < max_s ? max_s - pm->park_total_s : 0u;
-        }
-        if (pm->crank_active) {
-            uint32_t el = core_age(c, pm->crank_start_at);
-            crank_ms = el > UINT16_MAX ? UINT16_MAX : (uint16_t)el;
-            pend |= 8u;
-        }
-        if (pm->wake_lock_until && (int32_t)(pm->wake_lock_until - c->now) > 0) {
-            lock_rem = pm->wake_lock_until - c->now;
-            pend |= 16u;
-        }
-        *to++ = 0x0C; *to++ = PWR_PROTO_VER; *to++ = pm->logical;
-        to = core_be32(to, rap_rem);
-        to = core_be32(to, susp_rem);
-        to = core_be32(to, sleep_rem);
-        to = core_be32(to, park_rem_s);
-        to = core_be16(to, crank_ms);
-        to = core_be32(to, lock_rem);
-        *to++ = pend;
-        return (unsigned)(to - out);
-    }
-    default:
-        return f6_err(out, sub, F6_ERR_RANGE);
-    }
+    return (unsigned)(to-out);
 }

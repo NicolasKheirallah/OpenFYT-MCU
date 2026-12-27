@@ -7,7 +7,7 @@
 /* Head-unit controller logic without hardware access. The board calls core_byte for
  * host bytes, core_bus for vehicle-adapter bytes, and core_tick once per millisecond,
  * then applies core->out. See specifications/head-unit.md. */
-enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, MACROS=8, CAN_RULES=6, CAN_FILTERS=8, BAUD_QUEUE=4, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=512, BUS_RX_SIZE=264, EVENTS_MAX=16, SOURCE_NONE=0x0E };
+enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, MACROS=8, CAN_RULES=6, CAN_FILTERS=8, BAUD_QUEUE=4, FRAME_MAX=300, TX_SIZE=1024, BUS_SIZE=512, BUS_RX_SIZE=264, EVENTS_MAX=24, SOURCE_NONE=0x0E };
 /* Supply converter levels: the original's thresholds, and the highest that a setting may reach.
  * A healthy battery (12 V reads about 136) must always count as recovered. */
 enum { SUPPLY_LOW=64, SUPPLY_OK=70, SUPPLY_LOW_MAX=105, SUPPLY_OK_MAX=115 };
@@ -92,7 +92,6 @@ typedef struct {
 void can_config_default(CanConfig *cfg);
 
 /* Versioned Intelligent Power Management policy (36 bytes; all-zero = STOCK, 100% stock-identical). */
-enum { POWER_POLICY_SIZE=36, POWER_HIST_MAX=8, POWER_LOGICAL_STATES=11 };
 typedef struct {
     uint8_t version, profile, flags, sleep_mode;
     uint8_t rap_s_lo, rap_s_hi, rap_door_grace_ds, suspend_timeout_s;
@@ -102,9 +101,10 @@ typedef struct {
     uint8_t adc_filter_shift, low_debounce_ds, low_hyst_adc, low_sleep_adc;
     uint8_t low_shut_mv_lo, low_shut_mv_hi, low_rec_mv_lo, low_rec_mv_hi;
     uint8_t cal_scale_lo, cal_scale_hi, cal_off_lo, cal_off_hi, cal_flags;
-    uint8_t seq_panel_ds, seq_ant_ds, seq_fan_off_s;
+    uint8_t seq_panel_ds, seq_ant_ds, seq_fan_off_s;    /* Reserved, 0. Nothing ever used them. */
     uint8_t reserved[2];
 } PowerPolicy;
+_Static_assert(sizeof(PowerPolicy)==36,"stored layout and F6 01/03");
 
 /* Bytes only, so the stored layout has no padding. */
 typedef struct {
@@ -129,6 +129,8 @@ enum { LINE_STEER_OPT=0x40 };
 void settings_default(Settings *settings);
 /* The limits that must agree with the policy. The calibration stays. */
 void power_limits_default(PowerPolicy *policy);
+/* Clears what earlier builds stored although it never did anything. */
+void power_policy_tidy(PowerPolicy *policy);
 bool settings_valid(const Settings *settings);
 
 typedef struct {
@@ -168,12 +170,12 @@ typedef struct {
     uint16_t uart_ore, uart_fe, uart_ovf;       /* Host link receive errors. */
 } Health;
 
-typedef struct { uint32_t up_s; uint8_t code, arg; } EventLog;
+typedef struct { uint32_t up_s; uint8_t code, arg, state, adc; } EventLog;   /* IPM_ state and supply at the time. */
 enum {
     EVT_BOOT=1, EVT_ACC_ON=2, EVT_ACC_OFF=3, EVT_LOW_VOLT=4, EVT_SLEEP=5,
     EVT_WAKE=6, EVT_HOST_RESTART=7, EVT_FAN_ON=8, EVT_FAN_OFF=9, EVT_BOOTLOADER=10,
     EVT_BUS_ERR=11, EVT_CRANK_MUTE=12, EVT_AMP=13, EVT_MUTE=14, EVT_OVERTEMP=15,
-    EVT_BUS_LOST=16, EVT_BUS_BAUD=17, EVT_BUS_DROP=18, EVT_BUS_BAD=19
+    EVT_BUS_LOST=16, EVT_BUS_BAUD=17, EVT_BUS_DROP=18, EVT_BUS_BAD=19, EVT_DEEP=20, EVT_WAKE_REFUSED=21
 };
 enum { POLICY_GAMMA=1, POLICY_CRANK_MUTE=2, POLICY_HW_RECOVERY=4, POLICY_BUS_CHECK=8, POLICY_AMP_ALWAYS_ON=16, POLICY_REV_MUTE=32, POLICY_DBL_DELAY=64 };
 
@@ -208,23 +210,36 @@ enum { AMP_IS_OFF, AMP_PENDING, AMP_WARMING, AMP_IS_ON, AMP_STOPPING, AMP_INHIBI
 /* Mutes that have no bit of their own in mute_reason, where they count as the unmute lag or reverse. */
 enum { MORE_GAIN=1, MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
 
-typedef struct { uint32_t up_s; uint8_t kind, reason, state, adc; } PowerHist;
+enum { IPM_STATES=11 };
+/* What the settings amount to. power_refresh works it out when they change. */
+typedef struct {
+    uint32_t low_ms, ok_ms;                     /* How long the supply must be low, or good again. */
+    uint32_t rap_ms, door_ms;                   /* On after the ignition; after the driver's door. */
+    uint32_t suspend_ms;                        /* For the whole suspend exchange. 0: the original's two limits. */
+    uint8_t low_off, low_on;                    /* Converter readings: low at or below, good at or above. */
+    uint8_t sleep_low, sample_s;                /* The same asleep, and how often to look. 0: never. */
+    bool rap_on;                                /* Panel and sound stay on after the ignition. */
+} PowerLimits;
 typedef struct {
     /* Hot scalars first for Cortex-M0 Thumb-1 immediate offsets. */
+    PowerLimits lim;
     uint8_t logical, prev_logical, last_wake_reason, last_shutdown_reason;
+    uint8_t shut_reason;                        /* Why the run in progress will end. */
+    uint8_t sleep_end;                          /* Why the sleep in progress will end. */
     uint8_t adc_filt, adc_min, adc_max, crank_min_adc, trend_ref, adc_zero_streak;
-    uint8_t crank_win_cnt, crank_dip_ms, wake_win_cnt, sleep_low_cnt, sleep_adc_fail_cnt, hist_head, hist_count;
+    uint8_t crank_win_cnt, wake_win_cnt, park_wakes, wake_locks;
+    uint8_t sleep_bad;                          /* Low or failed samples in a row, asleep. */
     int8_t trend;
-    bool adc_primed, adc_fault, crank_active, rap_active, rap_closing, rap_door_triggered;
-    bool low_batt_latched, low_prev, cal_armed, sec_primed;
+    bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
+    bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */
+    bool bus_run;                               /* The vehicle bus started this run, not the ignition. */
     uint16_t adc_filt_q8, adc_fault_cnt, low_batt_events;
     uint16_t ig_transitions, door_events, crank_count, crank_last_ms, crank_max_ms;
     uint16_t suspend_ack_ms, suspend_failed_cnt, unexpected_wakes, wake_loop_trips;
-    uint32_t park_total_s, last_run_s, active_fast_sleep_ms;
+    uint32_t park_total_s, last_run_s, sleep_ms, ask_at;
     uint32_t sec_at, run_start_at, trend_at, crank_start_at, crank_win_at;
-    uint32_t wake_win_at, wake_lock_until, cal_arm_at;
-    uint32_t state_sec[POWER_LOGICAL_STATES];
-    PowerHist hist[POWER_HIST_MAX];
+    uint32_t wake_win_at, wake_lock_until, cal_arm_at;                          /* wake_lock_until 0: not locked. */
+    uint32_t state_sec[IPM_STATES];
 } PowerState;
 
 typedef struct {
@@ -276,6 +291,7 @@ typedef struct {
     bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_ack_due, bus_probe_queried, bus_has_filters, bus_has_rules, bus_lb_active;
     bool veh_host_valid;                        /* When false, flags and speed are 0. */
     bool can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev, can_swc_latched;
+    bool resting;                               /* Asleep and nothing changed in this tick. */
     bool booted, saved, save_outstanding, click_pending, overtemp, started_long, amp_off_host, lagging;
     bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
     bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */

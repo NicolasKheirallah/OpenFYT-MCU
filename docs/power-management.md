@@ -11,7 +11,7 @@ Before extending the N32G031 firmware (`target/n32g031/app/`), the stock-compati
 | Sleep management | Fixed 2-minute `PWR_SLEEP` before `PWR_DEEP` (or immediate via `0A` bit 6) | Configurable modes (`stock`, `immediate`, `fast_resume`, `timed_deep`, `adaptive`), max cumulative parking cap, bounded Android suspend timeout, wake-loop guard |
 | Supply monitoring | Raw 8-bit `PA1` ADC with fixed 64/70 thresholds, no sleep sampling | Fixed-point mV calibration (opt-in via `F6 0A` maintenance mode), EMA filtering, min/max/trend, stuck-zero ADC fault detection, opt-in low-duty-cycle `PA1` sampling during `PWR_SLEEP` |
 | Crank protection | Single debounce timer (`crank_ds`) + optional instant mute | Dedicated `IPM_CRANKING` state, crank min-voltage & duration stats, repeated-crank retry guard (`crank_max_retries`), configurable recovery delay |
-| Telemetry & history | Basic `F0` power enum and 16-entry `F3` black-box | Dedicated `0xF6` extension (`F6 00`–`F6 0C`), 8-entry wake/shutdown history, per-state residence counters, active timers |
+| Telemetry & history | Basic `F0` power enum and 24-entry `F3` black-box | Dedicated `0xF6` extension (`F6 00`–`F6 0C`), the last 8 wakes and shutdowns from the 24-entry `F3` log, per-state residence counters, active timers |
 
 **Hardware assumptions preserved (not invented):**
 - No ADC divider ratio, millivolt scale, battery state-of-charge curve, or electrical current limit is hardcoded.
@@ -31,11 +31,11 @@ stateDiagram-v2
     STARTING --> RUNNING : Host boot sequence complete
     RUNNING --> CRANKING : Supply <= low_off (CRANK_PROTECT)
     CRANKING --> RUNNING : Supply >= low_on within crank_max_ds
-    CRANKING --> LOW_BATTERY_SHUTDOWN : Sustained dip or retry limit
+    CRANKING --> LOW_BATTERY_SHUTDOWN : Sustained dip
     RUNNING --> RETAINED_ACCESSORY : ACC off (debounced 500 ms)
     RETAINED_ACCESSORY --> RUNNING : ACC returns
     RETAINED_ACCESSORY --> SUSPEND_PENDING : RAP timeout / driver door / low_batt
-    RETAINED_ACCESSORY --> LOW_BATTERY_SHUTDOWN : Sustained undervoltage
+    RETAINED_ACCESSORY --> LOW_BATTERY_SHUTDOWN : Sustained undervoltage / too many starts
     SUSPEND_PENDING --> WAKE : ACC returns (PWR_ASK/CONFIRM/SETTLE; PWR_SUSPEND finishes first)
     SUSPEND_PENDING --> FAST_SLEEP : Android suspend complete
     SUSPEND_PENDING --> DEEP_SLEEP : Immediate mode / Android timeout / low_batt
@@ -55,13 +55,14 @@ stateDiagram-v2
 
 1. **Bootloader / Hardware Recovery**: `EB 00 01` (when stationary), hardware chord, or trial-mode handover.
 2. **Sustained Undervoltage (`IPM_LOW_BATTERY_SHUTDOWN`)**: Overrides RAP, cranking, fast sleep, and Android suspend retention.
-3. **Engine Crank Ride-Through (`IPM_CRANKING`)**: Short dips within `crank_max_ds` mute audio without dropping host power; escalates to Priority 2 if sustained or `crank_max_retries` is exceeded.
-4. **Ignition Return (`ACC ON`)**: Cancels RAP and `SUSPEND_PENDING`, wakes from `FAST_SLEEP`/`DEEP_SLEEP`, resets cumulative parking and wake-loop lock.
+3. **Engine Crank Ride-Through (`IPM_CRANKING`)**: Short dips within `crank_max_ds` mute audio without dropping host power; escalates to Priority 2 if sustained. After more than `crank_max_retries` dips within 60 s, turning the ignition off in that minute skips RAP and goes to deep sleep at once. With the ignition on nothing changes.
+4. **Ignition Return (`ACC ON`)**: Cancels RAP and `SUSPEND_PENDING`, wakes from `FAST_SLEEP`/`DEEP_SLEEP`, resets cumulative parking and wake-loop lock. The low-battery latch goes only once the supply is no longer low. From sleep the ignition always wakes the unit.
 5. **Driver Door Open during RAP**: Shortens remaining RAP countdown to `rap_door_grace_ds` (never extends an already shorter remaining time; repeated/stale door events are ignored). A door that stays open counts as one event in `F6 06`.
 6. **RAP Timeout / Host `0x7F` / Immediate Mode**: Enters `SUSPEND_PENDING`.
-7. **Android Suspend Negotiation & Bounded Fallback**: `PWR_ASK` → `PWR_CONFIRM` → `PWR_SETTLE` → `PWR_SUSPEND`, bounded by `suspend_timeout_s` (default 120 s).
+7. **Android Suspend Negotiation & Bounded Fallback**: `PWR_ASK` → `PWR_CONFIRM` → `PWR_SETTLE` → `PWR_SUSPEND`, bounded by `suspend_timeout_s` for the whole exchange. Without it the original's limits hold: 120 s to agree, then 125 s to finish.
 8. **Adaptive / Timed Fast Sleep & Max Cumulative Parking**: Transitions `FAST_SLEEP` → `DEEP_SLEEP`.
-9. **Validated CAN-Box Wake & Wake-Loop Guard**: Permits CAN wake only if `CAN_FLAG_WAKE_EXTI` is enabled, battery is not latched low, and unexpected wakes stay within `wake_limit_cnt` per `wake_window_m`. A refused burst is dropped: only new traffic asks again.
+9. **Validated CAN-Box Wake & Wake-Loop Guard**: Permits CAN wake only if `CAN_FLAG_WAKE_EXTI` is enabled, battery is not latched low, and unexpected wakes stay within `wake_limit_cnt` per `wake_window_m`. A refused burst is dropped: only new traffic asks again. The lock lasts `wake_cooldown_s`, twice as long each further time while parked (up to 64 times), and ends only after the bus has been quiet for `wake_cooldown_s`.
+10. **Run after a CAN wake**: At most 30 s, with panel and sound off, so that the host is up when the ignition follows. Turning the ignition on makes it a normal run.
 
 ---
 
@@ -74,7 +75,7 @@ stateDiagram-v2
   - Stale `F1 06` / CAN vehicle states automatically expire after 5 s of silence.
   - Sustained undervoltage immediately overrides RAP and forces `IPM_LOW_BATTERY_SHUTDOWN`.
 - **Vehicles with CAN-box-managed RAP (e.g. Raise CAN-box on 2011 Saab 9-5 NG)**:
-  - Some Raise CAN-boxes already hold the physical ACC output wire high after key-off until the driver door opens. Set `PWR_FLAG_RAP_CAN_ACC` (`0x02`) so the MCU does not stack a second RAP delay on top of the CAN-box's retained ACC signal.
+  - Some Raise CAN-boxes already hold the physical ACC output wire high after key-off until the driver door opens. Set `PWR_FLAG_RAP_CAN_ACC` (`0x02`) so the MCU does not stack a second RAP delay on top of the CAN-box's retained ACC signal: `rap_s` is then not used, and the host is asked to suspend after the stock delay (30 s, or `acc_grace_s` of `F1`).
   - No undocumented Saab CAN IDs or payloads are assumed; door state is consumed exclusively from the documented `F1 06` bridge or user-configured `F5 06` rules.
 
 ---
@@ -87,24 +88,24 @@ All-zero = `PWR_PROF_STOCK` (100% stock-identical). Multi-byte fields are little
 |---|---|---|---|---|
 | `0` | `version` | `u8` | `0` (stock) or `1` | `0` |
 | `1` | `profile` | `u8` | `0` STOCK, `1` ECONOMY, `2` BALANCED, `3` FAST_RESUME, `4` CUSTOM | `0` |
-| `2` | `flags` | `u8` bitmask | Bit `0` RAP_DOOR, `1` RAP_CAN_ACC, `2` ADAPTIVE_SLEEP, `3` SLEEP_ADC, `4` WAKE_LOOP_GUARD, `5` LOW_BATT_DEEP, `6` CRANK_PROTECT; bit `7` reserved (must be `0`) | `0x00` |
-| `3` | `sleep_mode` | `u8` | `0` stock (120 s), `1` immediate, `2` fast_resume, `3` timed_deep, `4` adaptive | `0` |
+| `2` | `flags` | `u8` bitmask | Bit `0` RAP_DOOR, `1` RAP_CAN_ACC, `2` ADAPTIVE_SLEEP (older way to choose sleep mode `4`), `3` SLEEP_ADC, `4` WAKE_LOOP_GUARD, `5` LOW_BATT_DEEP, `6` CRANK_PROTECT, bit `7` reserved (must be `0`) | `0x00` |
+| `3` | `sleep_mode` | `u8` | `0` stock (120 s), `1` immediate, `2` fixed time, `3` same as `2`, `4` adaptive | `0` |
 | `4..5` | `rap_s` | `u16 LE` (s) | `0..1800` (30 min) | `0` (stock 30 s / `F1` grace) |
 | `6` | `rap_door_grace_ds` | `u8` (`0.1 s`) | `0..100` | `0` (`0.1 s`) |
 | `7` | `suspend_timeout_s` | `u8` (s) | `0` or `5..180` | `0` (stock `120 s`) |
 | `8..9` | `fast_sleep_m` | `u16 LE` (min) | `0..1440` (24 h) | `0` (stock `2 min`) |
 | `10` | `max_park_h` | `u8` (hours) | `0..168` (7 days) | `0` (disabled) |
-| `11` | `sleep_adc_s` | `u8` (s) | `0` or `5..255`. After a low sample the next ones follow every second | `0` (disabled / 15 s if flag set) |
-| `12` | `crank_max_ds` | `u8` (`0.1 s`) | `0` or `5..150` | `0` (stock / `F1` `crank_ds`) |
+| `11` | `sleep_adc_s` | `u8` (s) | `0` or `5..255` | `0` (15 s if flag set). After a low or failed sample: 1 s |
+| `12` | `crank_max_ds` | `u8` (`0.1 s`) | `0` or `5..150`: how long a low supply is ridden out | `0` (`low_debounce_ds`, else `F1` `crank_ds`, else 0.5 s) |
 | `13` | `crank_recover_ds` | `u8` (`0.1 s`) | `0` or `2..100` | `0` (stock `1.2 s`) |
 | `14` | `crank_max_retries` | `u8` | `0..10` | `0` (disabled) |
 | `15` | `wake_limit_cnt` | `u8` | `0` or `2..20` | `0` (5 if flag set) |
 | `16` | `wake_window_m` | `u8` (min) | `0..120` | `0` (15 min) |
 | `17` | `wake_cooldown_s` | `u8` (s) | `0` or `5..255` | `0` (60 s) |
 | `18` | `adc_filter_shift` | `u8` | `0..4` (EMA shift) | `0` (raw) |
-| `19` | `low_debounce_ds` | `u8` (`0.1 s`) | `0` or `2..200` | `0` (stock) |
-| `20` | `low_hyst_adc` | `u8` (ADC) | `0` or `2..40`, with `low_off` + it <= 140. The recovery threshold is at most `115`; not used while the mV limits are set | `0` (stock) |
-| `21` | `low_sleep_adc` | `u8` (ADC) | `0` or `40..115`. Three samples in a row at or below it end fast sleep; one healthy sample starts the count again | `0` (use `low_off`) |
+| `19` | `low_debounce_ds` | `u8` (`0.1 s`) | `0` or `2..200`. Older name for `crank_max_ds`, used only without it | `0` |
+| `20` | `low_hyst_adc` | `u8` (ADC) | `0` or `2..40`, with `low_off` + it <= 140. The recovery threshold is at most `115`, so that a healthy battery (about 136) can end a low supply; not used while the mV limits are set | `0` (stock) |
+| `21` | `low_sleep_adc` | `u8` (ADC) | `0` or `40..115`. Three samples in a row at or below it end fast sleep; one healthy sample starts the count again | `0` (about 11.2 V, or the running cut-off if that is higher) |
 | `22..23` | `low_shut_mv` | `u16 LE` (mV) | `0` or `9000..13000` (requires `cal_valid`) | `0` (disabled) |
 | `24..25` | `low_rec_mv` | `u16 LE` (mV) | `0` or `> low_shut_mv .. 14500` | `0` (disabled) |
 | `26..27` | `cal_scale` | `u16 LE` | `0` or `10000..65535` (`mV = adc*scale/256 + off`) | `0` (uncalibrated) |
@@ -121,14 +122,27 @@ All-zero = `PWR_PROF_STOCK` (100% stock-identical). Multi-byte fields are little
 - Builds before 2026-12-27 accepted limits above about 9.3 V but used the uncalibrated default (reading 64, about 5.6 V). **After updating, limits that are already stored take effect.** Check them first.
 - Choose a cut-off below the voltage of the resting battery. With a higher one the panel stays off until the engine charges the battery to `low_rec_mv`. `F6 0B` restores the stock limits at once.
 
+Values that builds before v0.5.0 stored in bytes `31..33` or flag bit `7` had no effect. They are cleared when the settings are loaded, and the rest of the policy stays.
+
+### Battery protection in sleep
+
+- `PWR_FLAG_SLEEP_ADC` is on in every preset except `STOCK`. The unit goes to deep sleep after three low samples in a row. The second and third follow 1 s after the one before.
+- Asleep the limit is separate from the running one, which must let the starter pass. `low_sleep_adc` sets it. Without that it is 11.2 V if the supply is calibrated, else reading 127, which is above what `low_sleep_adc` accepts. **127 is about 11.2 V only by the estimate that 12 V reads 136. It was not measured on a unit.**
+- Three failed measurements in a row also end sleep (reason `10`), because nothing would protect the battery then. A failed one is never taken for a voltage.
+- After a low-battery shutdown the CAN box cannot wake the unit. The ignition can.
+
+### Adaptive sleep
+
+Each of these halves `fast_sleep_m`, down to 2 minutes: a supply within 5 readings of the sleep limit or falling when sleep begins; a last drive shorter than 3 minutes; two or more CAN wakes since the ignition was last on. A hot SoC limits it to 10 minutes.
+
 ### Adaptive Profiles
 
 | Profile | RAP | Sleep Mode | Fast Sleep | Max Park | Sleep ADC | Crank Window |
 |---|---|---|---|---|---|---|
 | `0` `STOCK` | 30 s (stock) | Stock (2 min) | 2 min | Off | Off | 0.5 s |
 | `1` `ECONOMY` | 60 s (door ends) | Immediate deep | 0 min | Off | N/A (immediate deep) | 3.0 s (4 retries) |
-| `2` `BALANCED` | 300 s (5 min) | Adaptive | 30 min base | 48 h | 15 s | 4.0 s (5 retries) |
-| `3` `FAST_RESUME` | 600 s (10 min) | Fast resume | 120 min | 72 h | 10 s | 4.0 s (5 retries) |
+| `2` `BALANCED` | 300 s (5 min, door ends) | Adaptive | 30 min base | 48 h | 15 s | 4.0 s (5 retries) |
+| `3` `FAST_RESUME` | 600 s (10 min, door ends) | Fast resume | 120 min | 72 h | 10 s | 4.0 s (5 retries) |
 | `4` `CUSTOM` | User-defined | User-defined | User-defined | User-defined | User-defined | User-defined |
 
 ---
@@ -137,6 +151,7 @@ All-zero = `PWR_PROF_STOCK` (100% stock-identical). Multi-byte fields are little
 
 - **Implemented**:
   - `slow_down()` switches to 8 MHz HSI, disables PLL, ADC, DMA, USART1/2, TIM3/8, and executes `WFI` between 1 ms SysTick wakes while keeping IWDG (~5 s) fed.
+  - In a sleeping tick only the inputs, the state machine and the clock run. Everything else runs about once a second. By the model this takes about 22% of the 8 MHz clock, against 39% in v0.5.0, or 92% there with calibrated limits. The current was not measured.
   - Optional low-duty-cycle sleep ADC (`PWR_FLAG_SLEEP_ADC`): enables ADC clock, performs one single-shot `PA1` conversion using `SWSTRRCH` (`EXTRSEL=111`), and immediately disables ADC + gates ADC clock back off—no PLL, no DMA, no Android wake. *(Emulated only; actual N32G031 ADC stabilization time `t_STAB` and divider settling must be verified on physical silicon.)*
   - `PA9` rests low when host supply is off; `PA14`/`PA15` float Hi-Z by default in `PWR_DEEP` (or `PA14` low if `CAN_FLAG_PA14_LOW_SLEEP` is set).
 - **Not enabled by default (requires physical current & wake-latency validation)**:

@@ -26,7 +26,7 @@ Host link parameters: `115200 8N1` on `USART1` (`PA9` MCU TX, `PA10` MCU RX).
 | `0xF0` | Host -> MCU -> Host | Health, uptime, stack headroom, storage state, and trial status |
 | `0xF1` | Host -> MCU -> Host | Policy read (`00`), one byte (`01`), all bytes (`04`), SoC temperature (`02`), RGB (`03`), user mute (`05`), host vehicle state (`06`) |
 | `0xF2` | Host -> MCU -> Host | Live 10-channel ADC, GPIO, backlight, SoC temp, and UART2 error snapshot |
-| `0xF3` | Host -> MCU -> Host | Fault `PC`/`LR`, UART2 errors, and 16-entry event black-box log |
+| `0xF3` | Host -> MCU -> Host | Fault `PC`/`LR`, UART2 errors, and 24-entry event black-box log |
 | `0xF4` | Host -> MCU -> Host | Maintenance: policy reset (`01`), features (`02`), clear CAN counts (`03`), confirm image (`04`), status (`05`), macros (`06`/`07`), raw settings (`08`), audio trace (`09`), audio counters (`0A`), audio options (`0B`/`0C`) |
 | `0xF5` | Host -> MCU -> Host | CAN-bus extension: status (`00`), live tap (`01`), bench inject (`02`), config read/write (`03`/`04`), filter/rule CRUD (`05`/`06`), reset (`07`), auto-baud (`08`), loopback self-test (`09`) |
 | `0xF6` | Host -> MCU -> Host | Intelligent Power Management: capabilities (`00`), policy (`01`–`03`, `0B`), live status (`04`), voltage diagnostics (`05`), statistics (`06`), history (`07`), profiles (`08`), calibration (`09`–`0A`), active timers (`0C`) |
@@ -228,8 +228,8 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `2` | `EVT_ACC_ON` | `0` |
 | `3` | `EVT_ACC_OFF` | `0` |
 | `4` | `EVT_LOW_VOLT` | Raw `supply` ADC reading |
-| `5` | `EVT_SLEEP` | `0` |
-| `6` | `EVT_WAKE` | `0` |
+| `5` | `EVT_SLEEP` | The host is suspended or off. Why: `1` ignition off, `2` driver door, `6` low battery, `7` host did not answer, `8` host asked (`7F 00`) |
+| `6` | `EVT_WAKE` | `2` ignition, `3` CAN box |
 | `7` | `EVT_HOST_RESTART` | Power-cycle attempt count |
 | `8` | `EVT_FAN_ON` | SoC temperature (°C) |
 | `9` | `EVT_FAN_OFF` | SoC temperature (°C) |
@@ -243,6 +243,8 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `17` | `EVT_BUS_BAUD` | Auto-baud lock result (`baud / 1200`, saturated at `255`) |
 | `18` | `EVT_BUS_DROP` | CAN queue drops since last rearm: bit `7` clear for RX drops, set for TX drops; bits `6..0` count (`1..127`, saturated) |
 | `19` | `EVT_BUS_BAD` | Damaged CAN frames dropped by checksum filter since last rearm (`1..255`, saturated) |
+| `20` | `EVT_DEEP` | Supply off after sleep. Why: `4` time is up, `5` parking limit, `6` low battery, `10` supply cannot be measured |
+| `21` | `EVT_WAKE_REFUSED` | `9`: the wake-loop guard locked out the CAN box |
 
 A run of the same sound event (`13` or `14`) keeps only its first and its latest entry, so frequent muting does not push other entries out.
 
@@ -318,17 +320,17 @@ All `0xF6` frames are excluded from `heard_in()` trial-mode link proof. When `Po
 
 - `F6 00`: **Capabilities & protocol version**. Replies `F6 00 <proto_ver=1> <policy_ver=1> <policy_size=36> <cap_mask:u32 BE> <max_profile=4> <hist_max=8>`.
 - `F6 01`: **Read complete `PowerPolicy`**. Replies `F6 01` + 36 policy bytes.
-- `F6 02 <offset:0..35> <value>`: **Update one policy byte** atomically (rejects calibration offsets `26..30`). Replies `F6 02 <offset> <value>`.
-- `F6 03 <36 bytes>`: **Write complete validated `PowerPolicy`** atomically (coupled 16-bit mV limits `low_shut_mv`/`low_rec_mv` must be written here; cannot alter calibration bytes except via `F6 0A` or stationary full stock reset). Replies `F6 03 00`.
+- `F6 02 <offset:0..35> <value>`: **Update one policy byte** atomically (rejects calibration offsets `26..30`). Replies `F6 02 <offset> <value>`. Changing a preset makes its profile `4` CUSTOM. Refused as out of range: another preset's number at offset `1` (use `F6 08`), anything but `0` at offsets `31..35`, and flag bit `7`. The mV limits at `22..25` get error `5` without a calibration.
+- `F6 03 <36 bytes>`: **Write complete validated `PowerPolicy`** atomically (coupled 16-bit mV limits `low_shut_mv`/`low_rec_mv` must be written here; cannot alter calibration bytes except via `F6 0A` or stationary full stock reset). Replies `F6 03 00`. If the bytes are not those of the profile they name, the profile becomes `4` CUSTOM. The voltage limits and the calibration do not count for this.
 - `F6 04`: **Live power status (18 bytes)**. `F6 04 <ver=1> <logical:0..10> <prev_logical> <raw_power> <profile> <live_flags> <last_wake> <last_shut> <acc> <door> <adc_raw> <adc_filt> <mv:u16 BE> <trend:i8> <cal_valid>`.
 - `F6 05`: **Supply voltage diagnostics (23 bytes)**. `F6 05 <ver=1> <adc_raw> <adc_filt> <adc_min> <adc_max> <crank_min> <mv_now:u16> <mv_min:u16> <mv_max:u16> <mv_crank:u16> <trend:i8> <cal_valid> <adc_fault> <adc_fault_cnt:u16> <low_batt_events:u16>`.
 - `F6 06`: **Power statistics (69 bytes)**. `F6 06 <ver=1> <ig_transitions:u16> <door_events:u16> <crank_cnt:u16> <crank_last_ms:u16> <crank_max_ms:u16> <susp_ack_ms:u16> <susp_fail:u16> <unexp_wakes:u16> <wake_loops:u16> <park_total_s:u32> <state_sec[11]:11*u32 BE>`.
-- `F6 07`: **Wake and shutdown history**. `F6 07 <ver=1> <count:0..8>` + `count` entries of 8 bytes (`up_s:u32 BE`, `kind:1=wake|2=shut`, `reason`, `state`, `adc`).
-- `F6 08 <profile:0..4>`: **Select power profile** (`0` STOCK, `1` ECONOMY, `2` BALANCED, `3` FAST_RESUME, `4` CUSTOM). Non-stock profiles preserve validated calibration; selecting `0` (`STOCK`) resets all fields to zero (blocked with `F6_ERR_MOVING` while driving if calibrated). Replies `F6 08 <profile>`.
+- `F6 07`: **Wake and shutdown history**. `F6 07 <ver=1> <count:0..8>` + `count` entries of 8 bytes (`up_s:u32 BE`, `kind:1=wake|2=shut`, `reason`, `state`, `adc`). Taken from the event log (`F3`), so many other events in between leave fewer entries. `state` is the one that was left.
+- `F6 08 <profile:0..4>`: **Select power profile** (`0` STOCK, `1` ECONOMY, `2` BALANCED, `3` FAST_RESUME, `4` CUSTOM). Non-stock profiles preserve validated calibration; selecting `0` (`STOCK`) resets all fields to zero (blocked with `F6_ERR_MOVING` while driving if calibrated). Replies `F6 08 <profile>`. Choosing the profile in force writes nothing.
 - `F6 09`: **Read supply calibration (15 bytes)**. `F6 09 <ver=1> <cal_valid> <scale:u16 BE> <offset:i16 BE> <low_shut_mv:u16 BE> <low_rec_mv:u16 BE> <adc_raw> <mv_now:u16 BE>`.
 - `F6 0A <0=arm|1=commit|2=clear> [<scale:u16 BE> <offset:i16 BE>]`: **Two-step maintenance calibration** (blocked while `veh_moving`). First `F6 0A 00` arms for 5 s (`F6 0A 02`); `F6 0A 01 <scale> <offset>` commits (`F6 0A 00`); `F6 0A 02` clears calibration and disables mV thresholds.
-- `F6 0B`: **Reset `PowerPolicy` to stock defaults** (all-zero `PWR_PROF_STOCK`). Replies `F6 0B 00`.
-- `F6 0C`: **Active timers & pending transitions (27 bytes)**. `F6 0C <ver=1> <logical> <rap_rem_ms:u32> <susp_rem_ms:u32> <sleep_rem_ms:u32> <park_rem_s:u32> <crank_elap_ms:u16> <wake_lock_rem_ms:u32> <pending_flags>`.
+- `F6 0B`: **Reset `PowerPolicy` to stock defaults** (all-zero `PWR_PROF_STOCK`). Replies `F6 0B 00`. The calibration goes too, so this is refused with error `4` while driving if there is one.
+- `F6 0C`: **Active timers & pending transitions (27 bytes)**. `F6 0C <ver=1> <logical> <rap_rem_ms:u32> <susp_rem_ms:u32> <sleep_rem_ms:u32> <park_rem_s:u32> <crank_elap_ms:u16> <wake_lock_rem_ms:u32> <pending_flags>`. `susp_rem_ms` counts to the limit in force: `suspend_timeout_s` for the whole exchange, or the original's 120 s to agree and 125 s to finish.
 
 ## Versioning and compatibility policy
 

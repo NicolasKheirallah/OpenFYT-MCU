@@ -1663,16 +1663,9 @@ static void power_mgr_tests(void) {
     quiet.acc=false; run(601000); CHECK(c.power==PWR_ASK);
     SEND(1,0xAA,0x5F); SEND(1,0xAA,0x61); SEND(1,0xAA,0x62); run(5200);
     CHECK(c.power==PWR_SLEEP && c.pm.logical==IPM_FAST_SLEEP && c.out.sleep_adc_s==10);
-    /* Three low sleep ADC samples force DEEP_SLEEP without waking Android. */
+    /* Three low samples in a row force DEEP_SLEEP without waking Android. */
     quiet.supply=45; quiet.supply_sampled=true; run(3); quiet.supply_sampled=false; run(1);
     CHECK(c.power==PWR_DEEP && c.pm.last_shutdown_reason==SHUT_LOW_BATT);
-    /* CAN wake storm: wake_limit_cnt=5 in BALANCED -> 6th unexpected wake trips wake-loop lock! */
-    quiet=saved_q; quiet.acc=true; fresh(); run(2500);
-    SEND(0xF6,8,PWR_PROF_BALANCED); SEND(0xF5,4,0,0,0,CAN_FLAG_WAKE_EXTI,0,0,0,0);
-    for(int w=0;w<5;++w) CHECK(power_mgr_can_wake_allowed(&c));
-    CHECK(!power_mgr_can_wake_allowed(&c));
-    run(1); CHECK(c.pm.wake_loop_trips==1 && c.pm.logical==IPM_FAULT_RECOVERY);
-
     /* 8. F6 04/05/06/07/0C live telemetry & history + F6 0B reset to stock. */
     drain();
     SEND(0xF6,4); drain(); CHECK(out_length==5+18 && out[4]==0xF6 && out[5]==4);
@@ -1709,11 +1702,8 @@ static void power_mgr_tests(void) {
     CHECK(flash[4]==(uint8_t)offsetof(Settings,power_cfg));
     Settings loaded; CHECK(store_load(&loaded)==STORE_OK && power_policy_is_stock(&loaded.power_cfg) && loaded.audio.amp_rest_ds==12);
 
-    /* 11. Additional review-driven coverage: WAKE_WATCHDOG, PWR_FLAG_RAP_CAN_ACC, F6 0A 02 clear,
-     *     adaptive sleep halving, max_park_h, EMA filtering, and PWR_CONFIRM timeout. */
+    /* 11. PWR_FLAG_RAP_CAN_ACC, F6 0A 02 clear, the moving interlock and the PWR_CONFIRM timeout. */
     quiet=saved_q; quiet.acc=true; quiet.supply=140; fresh(); run(2500);
-    power_mgr_set_reset_cause(&c,2);
-    CHECK(c.pm.last_wake_reason==WAKE_WATCHDOG);
     /* Calibration clear (F6 0A 02) and moving interlock on F6 0B when calibrated. */
     SEND(0xF6,0x0A,0); drain(); SEND(0xF6,0x0A,1,0x5A,0x00,0x00,0x00); drain(); CHECK(SAID(0xF6,0x0A,0));
     SEND(0xF1,6,VEH_MOVING,30,0); drain();
@@ -1724,12 +1714,6 @@ static void power_mgr_tests(void) {
     SEND(0xF6,8,PWR_PROF_BALANCED); drain();
     SEND(0xF6,2,2,(uint8_t)(c.set.power_cfg.flags|PWR_FLAG_RAP_CAN_ACC)); drain();
     CHECK(c.set.power_cfg.profile==PWR_PROF_CUSTOM && power_eff_rap_ms(&c)==1000u && !power_rap_keep_on(&c));
-    /* Adaptive sleep halving & max_park_h clamping. */
-    SEND(0xF6,8,PWR_PROF_BALANCED); drain();
-    c.pm.adc_min=70; c.pm.last_run_s=60; c.pm.unexpected_wakes=2;
-    CHECK(power_eff_fast_sleep_ms(&c)<30u*60000u);
-    c.pm.park_total_s=48u*3600u;
-    CHECK(power_eff_fast_sleep_ms(&c)==0u);
     /* PWR_CONFIRM timeout (Android sends 5F then stalls). */
     quiet=saved_q; quiet.acc=true; quiet.supply=140; fresh(); run(2500);
     SEND(1,0xAA,0x60); SEND(0xF6,8,PWR_PROF_ECONOMY); run(100);
@@ -1774,6 +1758,7 @@ static void save_needs_supply(void) {
     start();
     c.set.power_cfg=(PowerPolicy){.version=1,.profile=PWR_PROF_CUSTOM,.cal_scale_hi=0x5A,.cal_flags=1,
         .low_shut_mv_lo=(uint8_t)9100,.low_shut_mv_hi=9100>>8,.low_rec_mv_lo=(uint8_t)9900,.low_rec_mv_hi=9900>>8,.crank_max_ds=150};
+    power_refresh(&c);
     CHECK(settings_valid(&c.set) && power_eff_low_off(&c)>SUPPLY_LOW);
     run(3000);
     quiet.supply=(uint8_t)(power_eff_low_off(&c)-5); c.dirty=true; c.dirty_at=c.now-2000;
@@ -1816,9 +1801,9 @@ static void door_counts_once(void) {
 static void wake_lock_expires_for_good(void) {
     start(); c.set.power_cfg.version=1; c.set.power_cfg.flags=0;
     c.pm.wake_lock_until=(c.now+60000)|1u; c.power=PWR_DEEP; quiet.acc=false;
-    run(1000); CHECK(!power_mgr_can_wake_allowed(&c));
-    run(70000); CHECK(power_mgr_can_wake_allowed(&c));
-    c.now+=0x80000000u; run(5); CHECK(power_mgr_can_wake_allowed(&c));
+    run(1000); CHECK(c.pm.wake_lock_until && c.pm.logical==IPM_FAULT_RECOVERY);
+    run(70000); CHECK(!c.pm.wake_lock_until);
+    c.now+=0x80000000u; run(5); CHECK(!c.pm.wake_lock_until && c.pm.logical==IPM_DEEP_SLEEP);
     quiet.acc=true;
 }
 /* A real frame behind a damaged length byte arrives as soon as it is complete, whether its
@@ -1992,7 +1977,7 @@ static void sleep_and_wake_state(void) {
         CHECK(falls_asleep(0,0)); run(6000);
         quiet.bus_wake=true; run(1); quiet.bus_wake=false; CHECK(c.power==PWR_WAKE);
         run(3000); CHECK(c.power==PWR_RUN && !c.acc);
-        run(290000); CHECK(c.power==PWR_RUN); run(10000); CHECK(c.power==PWR_ASK);
+        run(25000); CHECK(c.power==PWR_RUN); run(3000); CHECK(c.power==PWR_ASK);
         quiet.acc=true;
     }
     /* A door that opens after such a wake counts again. */
@@ -2016,6 +2001,245 @@ static void sleep_and_wake_state(void) {
     quiet=saved_q;
 }
 
+/* -- Power: whole drives and parkings ---------------------------------- */
+#define POLICY_AT(field) offsetof(PowerPolicy,field)
+static uint32_t sampled_at, host_on_ms, bus_every;
+static bool converter_dead, host_mute;
+/* Time passes with a host that answers, a board that samples when asked, and a chattering vehicle bus. */
+static void live(uint32_t ms) {
+    static int was=-1;
+    static bool due;
+    for(;ms;--ms) {
+        quiet.supply_sampled=quiet.supply_failed=false;
+        if(c.power==PWR_SLEEP && c.out.sleep_adc_s && c.now-sampled_at>=c.out.sleep_adc_s*1000u) {
+            sampled_at=c.now; quiet.supply_sampled=!converter_dead; quiet.supply_failed=converter_dead;
+        }
+        quiet.bus_wake=bus_every && c.out.sleep && !(c.now%bus_every);
+        run(1); host_on_ms+=c.out.host_power==PIN_HIGH;
+        if((int)c.power!=was) { was=(int)c.power; due=true; }
+        else if(due) {
+            due=false;
+            if(!host_mute) switch(c.power) {
+            case PWR_RUN: SEND(1,0,0); SEND(1,0xAA,0x60); SEND(1,0,0xC7); break;
+            case PWR_ASK: SEND(1,0xAA,0x5F); break;
+            case PWR_CONFIRM: SEND(1,0xAA,0x61); break;
+            case PWR_SETTLE: SEND(1,0xAA,0x62); break;
+            default: break;
+            }
+        }
+        if(!c.out.sleep) while(core_bus_tx(&c)>=0) {}
+        if(c.tx_head!=c.tx_tail) drain();
+    }
+    quiet.supply_sampled=quiet.supply_failed=quiet.bus_wake=false;
+}
+static bool until(Power power, uint32_t limit) { for(;limit && c.power!=power;--limit) live(1); return c.power==power; }
+static uint32_t park_ms(Power power, uint32_t limit) { uint32_t from=c.now; return until(power,limit) ? c.now-from : UINT32_MAX; }
+static void set(unsigned at, uint8_t value) { SEND(0xF6,2,(uint8_t)at,value); drain(); CHECK(SAID(0xF6,2,(uint8_t)at,value)); }
+static void drive(uint8_t profile) {
+    quiet.acc=true; quiet.supply=140; quiet.bus_wake=false; bus_every=0; converter_dead=host_mute=false;
+    fresh(); sampled_at=0; live(9000);
+    SEND(0xF6,8,profile); drain(); CHECK(SAID(0xF6,8,profile));
+    SEND(0xF5,4,0,0,0,CAN_FLAG_WAKE_EXTI,0,0,0,0); live(200000);
+    CHECK(c.power==PWR_RUN && c.acc && c.out.unmute==PIN_HIGH);
+}
+static void burst(void) { quiet.bus_wake=true; run(1); quiet.bus_wake=false; }
+static uint32_t timer(unsigned at) {
+    drain(); SEND(0xF6,12); drain();
+    return (uint32_t)out[5+at]<<24|(uint32_t)out[6+at]<<16|(uint32_t)out[7+at]<<8|out[8+at];
+}
+static void battery_protection(void) {
+    /* 1. A bus that never rests: the guard ends the wakes, whatever the profile, and the ignition still works. */
+    for(uint8_t profile=PWR_PROF_ECONOMY;profile<=PWR_PROF_FAST_RESUME;++profile) for(unsigned slow=0;slow<2;++slow) {
+        drive(profile); quiet.acc=false; CHECK(until(PWR_SLEEP,700000) || c.power==PWR_DEEP);
+        host_on_ms=0; bus_every=slow ? 97000 : 1000;
+        live(3*3600000u);
+        printf("  parked 3 h, profile %u, bus every %u s: %u wakes, host on %.1f%%\n",profile,bus_every/1000,c.pm.park_wakes,host_on_ms/108000.0);
+        CHECK(host_on_ms<(slow ? 3*3600000u/5 : 3*3600000u/20) && c.pm.wake_loop_trips);
+        bus_every=0; quiet.acc=true; CHECK(until(PWR_RUN,4000) && c.pm.last_wake_reason==WAKE_IGNITION);
+        live(100); CHECK(!c.pm.wake_lock_until && !c.pm.park_wakes);
+    }
+    /* 2. A wake by the bus is short, dark and silent. The ignition makes a normal run of it. */
+    drive(PWR_PROF_FAST_RESUME); quiet.acc=false; CHECK(until(PWR_SLEEP,700000)); live(5000);
+    burst(); CHECK(until(PWR_RUN,4000) && c.pm.last_wake_reason==WAKE_CAN_VALID);
+    for(unsigned i=0;i<290;++i) { live(100); CHECK(c.out.panel==PIN_LOW && c.out.unmute==PIN_LOW && c.power==PWR_RUN); }
+    live(1500); CHECK(c.power>PWR_RUN);
+    CHECK(until(PWR_SLEEP,20000)); burst(); CHECK(until(PWR_RUN,4000)); quiet.acc=true; live(9000);
+    CHECK(c.out.panel==PIN_HIGH); quiet.acc=false; live(500000); CHECK(c.power==PWR_RUN && c.out.panel==PIN_HIGH);
+    /* 3. A flat battery ends sleep: three samples in a row, the second and third a second apart. */
+    drive(PWR_PROF_BALANCED); CHECK(c.pm.lim.low_off==64 && c.pm.lim.sleep_low==127);
+    quiet.acc=false; CHECK(until(PWR_SLEEP,400000)); live(16000);
+    quiet.supply=113; uint32_t took=park_ms(PWR_DEEP,60000); CHECK(took<=17100 && c.pm.last_shutdown_reason==SHUT_LOW_BATT);
+    burst(); live(100); CHECK(c.power==PWR_DEEP);                       /* The bus may not wake it now. */
+    quiet.acc=true; CHECK(until(PWR_RUN,4000)); live(1000); CHECK(!c.pm.low_batt_latched);
+    /* One low sample, or two, are not enough, however long the time between samples. */
+    drive(PWR_PROF_BALANCED); set(POLICY_AT(sleep_adc_s),255); quiet.acc=false; CHECK(until(PWR_SLEEP,400000));
+    for(unsigned n=1;n<3;++n) {
+        while(c.out.sleep_adc_s!=1) { quiet.supply=60; live(1); }
+        if(n==2) { while(c.pm.sleep_bad<2) live(1); }
+        quiet.supply=140; live(1100); CHECK(c.power==PWR_SLEEP && !c.pm.sleep_bad && c.out.sleep_adc_s==255 && !c.low);
+        live(256000); CHECK(c.power==PWR_SLEEP && !c.low);
+    }
+    /* A converter that fails is not a full battery. */
+    drive(PWR_PROF_BALANCED); quiet.acc=false; CHECK(until(PWR_SLEEP,400000)); converter_dead=true;
+    CHECK(park_ms(PWR_DEEP,60000)<=17100 && c.pm.last_shutdown_reason==SHUT_FAULT && c.pm.adc_fault_cnt==3 && !c.pm.low_batt_latched);
+    converter_dead=false;
+    /* The original neither samples nor ages an old reading asleep. */
+    drive(PWR_PROF_STOCK); quiet.acc=false; CHECK(until(PWR_SUSPEND,60000)); live(5000); quiet.supply=60; CHECK(until(PWR_SLEEP,60000));
+    live(60000); CHECK(!c.out.sleep_adc_s && !c.low && c.power==PWR_SLEEP);
+    quiet.supply=140;
+    /* 4. A vehicle that holds the ignition line itself gets no second delay. */
+    drive(PWR_PROF_FAST_RESUME); set(POLICY_AT(flags),c.set.power_cfg.flags|PWR_FLAG_RAP_CAN_ACC);
+    quiet.acc=false; took=park_ms(PWR_ASK,700000); CHECK(took>=1000 && took<=2000);
+    CHECK(until(PWR_SLEEP,60000)); live(1000); burst(); CHECK(until(PWR_RUN,4000)); took=park_ms(PWR_ASK,60000); CHECK(took>=29000 && took<=31000);
+    /* 5. Voltages in force come from the settings once, and with a calibration sleep has its own too. */
+    drive(PWR_PROF_BALANCED); SEND(0xF6,10,0); SEND(0xF6,10,1,0x58,0x3C,0,0); set_limits(9500,10500);
+    CHECK(SAID(0xF6,3,0) && c.pm.lim.low_off==108 && c.pm.lim.sleep_low==127);
+    set(POLICY_AT(low_sleep_adc),115); CHECK(c.pm.lim.sleep_low==115);
+    quiet.supply=100; run(1); CHECK(!core_can_save(&c)); quiet.supply=140; run(1); CHECK(core_can_save(&c));
+}
+static void crank_and_latch(void) {
+    /* Too many starts: at ignition-off the unit goes down at once, although the supply came back. */
+    drive(PWR_PROF_BALANCED);
+    for(unsigned i=0;i<6;++i) { quiet.supply=50; live(500); quiet.supply=140; live(1500); }
+    CHECK(c.pm.low_batt_latched && c.pm.logical==IPM_RUNNING && c.out.unmute==PIN_HIGH);
+    quiet.acc=false; CHECK(park_ms(PWR_ASK,2000)<=510); CHECK(until(PWR_DEEP,20000) && c.pm.last_shutdown_reason==SHUT_LOW_BATT);
+    /* A minute later that is over, and retained power is back. */
+    drive(PWR_PROF_BALANCED);
+    for(unsigned i=0;i<6;++i) { quiet.supply=50; live(500); quiet.supply=140; live(1500); }
+    live(60000); CHECK(!c.pm.low_batt_latched); quiet.acc=false; live(60000); CHECK(c.power==PWR_RUN);
+    /* The ignition does not clear the latch while the supply is still low. */
+    drive(PWR_PROF_BALANCED); quiet.acc=false; live(2000); quiet.supply=50; host_mute=true; CHECK(until(PWR_ASK,10000) && c.pm.low_batt_latched);
+    quiet.acc=true; live(500); CHECK(c.pm.low_batt_latched && c.power==PWR_ASK && c.pm.logical==IPM_LOW_BATTERY_SHUTDOWN);
+    quiet.supply=140; CHECK(until(PWR_RUN,8000)); live(3000); CHECK(!c.pm.low_batt_latched && !c.low);
+    host_mute=false;
+}
+static void sleep_length(void) {
+    /* One dip long ago and starts on a talking bus do not shorten a sleep. A weak battery does. */
+    drive(PWR_PROF_BALANCED); quiet.supply=70; live(50); quiet.supply=140; live(1000);
+    for(unsigned i=0;i<4;++i) { quiet.acc=false; CHECK(until(PWR_SLEEP,400000)); quiet.acc=quiet.bus_wake=true; run(1); quiet.bus_wake=false; live(200000); }
+    CHECK(!c.pm.unexpected_wakes);
+    quiet.acc=false; CHECK(until(PWR_SLEEP,400000) && c.pm.sleep_ms==30*60000u);
+    quiet.acc=true; live(200000); quiet.supply=130; live(20000); quiet.acc=false; CHECK(until(PWR_SLEEP,400000) && c.pm.sleep_ms==15*60000u);
+    quiet.supply=140;
+    /* The older flag asks for the same, and the two fixed modes do not adapt. */
+    for(unsigned mode=SLEEP_MODE_FAST_RESUME;mode<=SLEEP_MODE_TIMED_DEEP;++mode) for(unsigned flag=0;flag<2;++flag) {
+        drive(PWR_PROF_BALANCED); set(POLICY_AT(sleep_mode),(uint8_t)mode);
+        if(!flag) set(POLICY_AT(flags),(uint8_t)(c.set.power_cfg.flags&~PWR_FLAG_ADAPTIVE_SLEEP));
+        quiet.supply=130; live(20000); quiet.acc=false; CHECK(until(PWR_SLEEP,400000) && c.pm.sleep_ms==(flag ? 15u : 30u)*60000u);
+    }
+    /* The parking limit counts every sleep since the ignition and says so. */
+    drive(PWR_PROF_FAST_RESUME); set(POLICY_AT(max_park_h),1); quiet.acc=false; CHECK(until(PWR_SLEEP,700000) && c.pm.sleep_ms==3600000u);
+    live(1800000); burst(); CHECK(until(PWR_RUN,4000)); CHECK(until(PWR_SLEEP,60000));
+    CHECK(c.pm.sleep_ms>1790000u && c.pm.sleep_ms<=1801000u); CHECK(until(PWR_DEEP,1900000) && c.pm.last_shutdown_reason==SHUT_MAX_PARK);
+}
+static void timers_and_history(void) {
+    /* No gap in the sound when the ignition goes off with retained power. */
+    drive(PWR_PROF_BALANCED); SEND(1,0,0); live(5000); CHECK(c.out.mute==PIN_LOW); quiet.acc=false;
+    for(unsigned i=0;i<6000;++i) { live(1); if(c.out.mute!=PIN_LOW || c.out.unmute!=PIN_HIGH) { FAIL("sound gap"); break; } }
+    /* An expired lock does not come back when half the counter's range has passed. */
+    drive(PWR_PROF_BALANCED); set(POLICY_AT(wake_limit_cnt),2); set(POLICY_AT(wake_cooldown_s),5); quiet.acc=false;
+    for(unsigned i=0;i<3;++i) { CHECK(until(PWR_SLEEP,400000)); live(1000); burst(); live(10); CHECK(c.out.sleep==(i==2)); }
+    CHECK(c.pm.logical==IPM_FAULT_RECOVERY && c.pm.wake_loop_trips==1 && c.pm.last_shutdown_reason==SHUT_WAKE_LOOP);
+    live(3000); burst(); live(4000); CHECK(c.pm.wake_lock_until); live(1100); CHECK(!c.pm.wake_lock_until);    /* A burst starts the wait again. */
+    CHECK(c.pm.logical==IPM_FAST_SLEEP && c.pm.wake_loop_trips==1);
+    /* One limit for the whole suspend exchange, and F6 0C counts the same one. */
+    drive(PWR_PROF_BALANCED); host_mute=true; quiet.acc=false; CHECK(until(PWR_ASK,400000)); uint32_t from=c.now;
+    CHECK(timer(7)>59900 && timer(7)<=60000); live(40000); SEND(1,0xAA,0x5F); live(1); CHECK(c.power==PWR_CONFIRM);
+    CHECK(timer(7)<=20000 && timer(7)>19900); CHECK(until(PWR_DEEP,30000) && c.now-from==60000 && c.pm.suspend_failed_cnt==1);
+    CHECK(c.pm.last_shutdown_reason==SHUT_ANDROID_TIMEOUT);
+    drive(PWR_PROF_STOCK); host_mute=true; quiet.acc=false; CHECK(until(PWR_ASK,40000)); live(1000); SEND(1,0xAA,0x5F); from=c.now;
+    CHECK(timer(7)==125000); CHECK(until(PWR_DEEP,130000) && c.now-from==125000);
+    /* Every change of state is in the history once, with its own reason. */
+    drive(PWR_PROF_FAST_RESUME); set(POLICY_AT(fast_sleep_m_lo),1); set(POLICY_AT(rap_s_lo),30); set(POLICY_AT(rap_s_hi),0);
+    quiet.acc=false; CHECK(until(PWR_DEEP,200000)); quiet.acc=true; live(9000);
+    quiet.acc=false; live(1000); SEND(0xF1,6,VEH_DOOR_DRIVER,0,0); CHECK(until(PWR_SLEEP,10000)); quiet.acc=true; live(9000);
+    quiet.acc=false; live(1000); SEND(0x7F,0,0); CHECK(until(PWR_SLEEP,10000));
+    SEND(0xF6,7); drain();
+    static const uint8_t expected[][2]={{PWR_HIST_SHUT,SHUT_ACC_TIMEOUT},{PWR_HIST_SHUT,SHUT_FAST_SLEEP_EXP},{PWR_HIST_WAKE,WAKE_IGNITION},
+        {PWR_HIST_SHUT,SHUT_RAP_DOOR},{PWR_HIST_WAKE,WAKE_IGNITION},{PWR_HIST_SHUT,SHUT_HOST_SOFT}};
+    CHECK(out[7]==6 && out_length==5+4+6*8);
+    for(unsigned i=0;i<6;++i) CHECK(out[8+8*i+4]==expected[i][0] && out[8+8*i+5]==expected[i][1]);
+    quiet.acc=true; for(unsigned i=0;i<4;++i) { quiet.acc=true; live(9000); quiet.acc=false; CHECK(until(PWR_SLEEP,60000)); }
+    SEND(0xF6,7); drain(); CHECK(out[7]>=6 && out[7]<=PWR_HIST_MAX && out_length==5+4+out[7]*8u);
+    /* A restart by the watchdog says so. */
+    core_init(&c,0,"power"); c.health.reset_cause=2; run(1); CHECK(c.pm.last_wake_reason==WAKE_WATCHDOG);
+}
+/* The end of retained power, by time or by the door: silent first, then the amplifier, then the host. */
+static void retained_end(void) {
+    for(unsigned door=0;door<2;++door) {
+        drive(PWR_PROF_BALANCED); SEND(1,0,0); SEND(1,0,0x57); live(9000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+        quiet.acc=false; live(20000); CHECK(c.power==PWR_RUN && c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+        if(door) SEND(0xF1,6,VEH_DOOR_DRIVER,0,0);
+        bool silent=false, was_silent=false, off=false;
+        for(unsigned i=0;i<400000 && c.power==PWR_RUN;++i) {
+            was_silent=silent; live(1); silent=c.out.unmute==PIN_LOW;
+            if(c.out.amp!=PIN_HIGH && !off) { off=true; CHECK(was_silent); }
+        }
+        CHECK(off && c.power==PWR_ASK && !c.pm.rap_closing && c.out.panel==PIN_LOW);
+        /* The ignition can still come back, with sound. */
+        quiet.acc=true; CHECK(until(PWR_RUN,8000)); live(20000); CHECK(c.out.unmute==PIN_HIGH);
+    }
+}
+static void power_settings(void) {
+    quiet.acc=true; quiet.supply=140; fresh(); run(2500);
+    /* A calibration alone changes nothing the original does and makes a custom policy. STOCK removes everything, but not while driving. */
+    SEND(0xF6,10,0); SEND(0xF6,10,1,0x5A,0,0,0); drain(); CHECK(SAID(0xF6,10,0) && c.set.power_cfg.profile==PWR_PROF_CUSTOM);
+    PowerLimits stock; { Core *d=&c; stock=d->pm.lim; } stock.sleep_low=0;
+    SEND(0xF6,8,PWR_PROF_BALANCED); set_limits(11500,12200); CHECK(SAID(0xF6,3,0) && c.set.power_cfg.profile==PWR_PROF_BALANCED);
+    SEND(0xF1,6,VEH_MOVING,30,0); drain();
+    SEND(0xF6,8,PWR_PROF_STOCK); drain(); CHECK(SAID(0xF6,0xFF,8,F6_ERR_MOVING));
+    { static uint8_t w[2+sizeof(PowerPolicy)]={0xF6,3}; send(w,sizeof w); drain(); CHECK(SAID(0xF6,0xFF,3,F6_ERR_MOVING)); }
+    CHECK(c.set.power_cfg.profile==PWR_PROF_BALANCED && power_adc_to_mv(&c.set.power_cfg,140)==12600);
+    SEND(0xF1,6,0,0,0); drain();
+    /* Without the limits and with the calibration, everything is as the original has it. */
+    { PowerPolicy only={.version=PWR_POLICY_VER,.profile=PWR_PROF_CUSTOM,.cal_scale_hi=0x5A,.cal_flags=PWR_CAL_VALID};
+      uint8_t w[2+sizeof only]={0xF6,3}; memcpy(w+2,&only,sizeof only); send(w,sizeof w); drain(); CHECK(SAID(0xF6,3,0)); }
+    PowerLimits again=c.pm.lim; again.sleep_low=0;
+    CHECK(power_adc_to_mv(&c.set.power_cfg,140)==12600 && !memcmp(&stock,&again,sizeof stock) && c.pm.lim.low_off==64);
+    SEND(0xF6,8,PWR_PROF_STOCK); drain(); CHECK(SAID(0xF6,8,0) && power_policy_is_stock(&c.set.power_cfg));
+    SEND(0xF6,10,0); SEND(0xF6,10,1,0x5A,0,0,0); CHECK(c.set.power_cfg.cal_flags==PWR_CAL_VALID);
+    SEND(0xF6,10,0); SEND(0xF6,10,2); drain(); CHECK(SAID(0xF6,10,0) && !c.set.power_cfg.cal_flags && !c.set.power_cfg.cal_scale_hi);
+    SEND(0xF6,10,0); SEND(0xF6,10,1,0x5A,0,0,0); SEND(0xF6,11); CHECK(power_policy_is_stock(&c.set.power_cfg));
+    /* The same profile again writes nothing. */
+    SEND(0xF6,8,PWR_PROF_ECONOMY); CHECK(c.dirty); c.dirty=false; SEND(0xF6,8,PWR_PROF_ECONOMY); set(POLICY_AT(rap_s_lo),60); CHECK(!c.dirty);
+    /* An edited preset is a custom one, until it is the preset again. A name alone is refused. */
+    CHECK(c.set.power_cfg.profile==PWR_PROF_ECONOMY); set(POLICY_AT(rap_s_lo),61); CHECK(c.dirty && c.set.power_cfg.profile==PWR_PROF_CUSTOM);
+    SEND(0xF6,2,1,PWR_PROF_FAST_RESUME); drain(); CHECK(SAID(0xF6,0xFF,2,F6_ERR_RANGE));
+    for(uint8_t at=31;at<36;++at) { SEND(0xF6,2,at,1); drain(); CHECK(SAID(0xF6,0xFF,2,F6_ERR_RANGE)); }
+    SEND(0xF6,2,36,1); drain(); CHECK(SAID(0xF6,0xFF,2,F6_ERR_RANGE));
+    { uint8_t w[2+sizeof(PowerPolicy)]={0xF6,3}; PowerPolicy p={0}; power_policy_profile(&p,PWR_PROF_BALANCED); p.rap_s_lo=1; memcpy(w+2,&p,sizeof p);
+      send(w,sizeof w); drain(); CHECK(SAID(0xF6,3,0) && c.set.power_cfg.profile==PWR_PROF_CUSTOM); }
+    /* What earlier builds stored although nothing used it is refused now, and must not cost the rest of the policy. */
+    { Settings a,b; settings_default(&a); power_policy_profile(&a.power_cfg,PWR_PROF_BALANCED); a.power_cfg.rap_s_lo=7; b=a;
+      a.power_cfg.flags|=PWR_FLAG_CAN_WAKE_VALID; CHECK(!settings_valid(&a)); a.power_cfg.flags=b.power_cfg.flags;
+      a.power_cfg.seq_panel_ds=50; a.power_cfg.seq_fan_off_s=60; CHECK(!settings_valid(&a)); a.power_cfg.flags|=PWR_FLAG_CAN_WAKE_VALID;
+      memset(flash,0xFF,sizeof flash); Settings back; CHECK(store_save(&a)==STORE_OK && store_load(&back)==STORE_OK && !memcmp(&back,&b,sizeof b)); }
+    /* Settings built into an image can set STOCK and keep the calibration of the unit. */
+    { Settings s; settings_default(&s); s.power_cfg.cal_scale_hi=0x5A; s.power_cfg.cal_flags=PWR_CAL_VALID; CHECK(!settings_valid(&s));
+      power_limits_default(&s.power_cfg); CHECK(settings_valid(&s) && s.power_cfg.cal_scale_hi==0x5A && s.power_cfg.profile==PWR_PROF_CUSTOM);
+      settings_default(&s); power_limits_default(&s.power_cfg); CHECK(power_policy_is_stock(&s.power_cfg)); }
+    /* Each limit follows its setting, and the older ones where the newer is not set. */
+    SEND(0xF6,11); const PowerLimits *l=&c.pm.lim;
+    CHECK(l->low_ms==500 && l->ok_ms==1200 && l->rap_ms==30000 && l->door_ms==100 && !l->suspend_ms && !l->sample_s && !l->rap_on);
+    SEND(0xF1,1,2,9); CHECK(l->low_ms==900); set(POLICY_AT(low_debounce_ds),12); CHECK(l->low_ms==1200); set(POLICY_AT(crank_max_ds),30); CHECK(l->low_ms==3000);
+    set(POLICY_AT(crank_recover_ds),20); CHECK(l->ok_ms==2000);
+    SEND(0xF1,1,3,45); CHECK(l->rap_ms==45000 && c.off_limit==45000); set(POLICY_AT(rap_s_lo),90); CHECK(l->rap_ms==90000 && l->rap_on && c.off_limit==90000);
+    set(POLICY_AT(rap_door_grace_ds),7); CHECK(l->door_ms==700); set(POLICY_AT(suspend_timeout_s),20); CHECK(l->suspend_ms==20000);
+    set(POLICY_AT(sleep_adc_s),30); CHECK(!l->sample_s); set(POLICY_AT(flags),PWR_FLAG_SLEEP_ADC); CHECK(l->sample_s==30);
+    set(POLICY_AT(low_hyst_adc),20); CHECK(l->low_off==64 && l->low_on==84); set(POLICY_AT(low_sleep_adc),110); CHECK(l->sleep_low==110);
+    /* The filter ends on the reading itself, from above and from below. */
+    for(uint8_t shift=0;shift<=4;++shift) {
+        set(POLICY_AT(adc_filter_shift),shift);
+        quiet.supply=100; run(300); CHECK(c.pm.adc_filt==100); quiet.supply=140; run(1); CHECK(shift ? c.pm.adc_filt<140 : c.pm.adc_filt==140);
+        run(300); CHECK(c.pm.adc_filt==140); quiet.supply=255; run(300); CHECK(c.pm.adc_filt==255); quiet.supply=140; run(300);
+    }
+}
+static void power_drives(void) {
+    Inputs saved_q=quiet;
+    battery_protection(); crank_and_latch(); sleep_length(); timers_and_history(); retained_end(); power_settings();
+    quiet=saved_q;
+}
+
 /* Supply samples in sleep, at the times the board would take them. */
 static void sleep_samples(const uint8_t *v, unsigned n) {
     while(n-- && c.power==PWR_SLEEP) {
@@ -2030,7 +2254,7 @@ static void low_samples_asleep(void) {
     Inputs saved_q=quiet;
     for(unsigned prof=PWR_PROF_BALANCED;prof<=PWR_PROF_FAST_RESUME;++prof) for(unsigned k=0;k<sizeof runs/sizeof *runs;++k) {
         quiet=saved_q; quiet.acc=true; quiet.supply=140; fresh(); SEND(0xF6,8,(uint8_t)prof);
-        if(!power_eff_sleep_adc_s(&c)) continue;
+        if(!c.pm.lim.sample_s) continue;
         quiet.acc=false; run(300000); CHECK(falls_asleep(0,0) && c.power==PWR_SLEEP); run(1);
         uint8_t normal=c.out.sleep_adc_s; uint16_t events=c.pm.low_batt_events;
         sleep_samples(runs[k].v,1); run(1); CHECK(c.power==PWR_SLEEP && c.out.sleep_adc_s==1);
@@ -2088,18 +2312,9 @@ static void retained_sound(void) {
     quiet=saved_q;
 }
 
-/* Phase 3 audit hardening: PWR-007, PWR-009, PWR-010, CAN-005, INF-002. */
+/* Phase 3 audit hardening: PWR-009, PWR-010, CAN-005, INF-002. PWR-007 is in sleep_length. */
 static void phase3_hardening(void) {
     Inputs saved_q=quiet;
-
-    /* PWR-007: a brief dip or old unexpected wakes must not halve adaptive sleep after a normal drive. */
-    quiet=saved_q; quiet.acc=true; quiet.supply=140; fresh(); SEND(0xF6,8,PWR_PROF_BALANCED);
-    quiet.supply=60; run(200); quiet.supply=140; run(200000);
-    CHECK(power_eff_fast_sleep_ms(&c)==30u*60000u);
-    c.pm.unexpected_wakes=4; c.pm.wake_win_cnt=4;
-    CHECK(power_eff_fast_sleep_ms(&c)==15u*60000u);
-    quiet.acc=false; run(1000); quiet.acc=true; run(200000);
-    CHECK(c.pm.unexpected_wakes==4 && c.pm.wake_win_cnt==0 && power_eff_fast_sleep_ms(&c)==30u*60000u);
 
     /* PWR-009: failed sleep ADC samples count as faults and enter deep sleep after three in a row. */
     quiet=saved_q; quiet.acc=true; quiet.supply=140; fresh(); SEND(0xF6,8,PWR_PROF_BALANCED);
@@ -2111,7 +2326,7 @@ static void phase3_hardening(void) {
     }
     /* One good sample clears the failure streak. */
     quiet.supply=140; quiet.supply_sampled=true; run(1); quiet.supply_sampled=false;
-    CHECK(c.power==PWR_SLEEP && c.pm.sleep_adc_fail_cnt==0);
+    CHECK(c.power==PWR_SLEEP && c.pm.sleep_bad==0);
     /* Three failures in a row force deep sleep. */
     for(unsigned i=0;i<3;++i) { quiet.supply_failed=true; run(1); quiet.supply_failed=false; }
     run(2); CHECK(c.power==PWR_DEEP && c.pm.last_shutdown_reason==SHUT_FAULT && c.pm.adc_fault_cnt==faults0+5);
@@ -2159,12 +2374,16 @@ static void phase3_hardening(void) {
     quiet=saved_q;
 }
 
-int main(void) {
-    audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
-    audio_regressions(); hardening(); power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state();
-    low_samples_asleep(); fallback_ack(); retained_sound(); phase3_hardening();
-    link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
-    adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands(); regressions();
+/* All of it, or one half, so that both can run at the same time. */
+int main(int argc, char **argv) {
+    bool power=argc<2 || !strcmp(argv[1],"power"), rest=argc<2 || !strcmp(argv[1],"rest");
+    if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); }
+    if(rest) {
+        audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
+        audio_regressions(); hardening(); fallback_ack();
+        link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
+        adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands(); regressions();
+    }
     if(failures) printf("%d failures\n",failures); else puts("core and storage: ok");
     return failures!=0;
 }

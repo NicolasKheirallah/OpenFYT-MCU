@@ -106,7 +106,7 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
 | `F1` | OpenFYT policy and control, see [the protocol](../docs/protocol.md). **Not original** | Echo, new state, or `F1 FF sub offset` when refused |
 | `F2` | Live ADC, GPIO, backlight, SoC temp, UART2 and audio snapshot. **Not original** | `F2 01` + 68 bytes |
-| `F3` | Crash (`PC`, `LR`) and 16-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
+| `F3` | Crash (`PC`, `LR`) and 24-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
 | `F4` | Maintenance `01`–`0C`, see [the protocol](../docs/protocol.md). **Not original** | `F4` + sub-command + result |
 
 Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` (year, month, day, hour, minute, second) sets a clock in the original with no visible effect. OpenFYT counts the time of day from it in every power state and uses it only for the night settings.

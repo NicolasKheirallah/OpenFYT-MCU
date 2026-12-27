@@ -77,7 +77,7 @@ Record measured bench current in every state before enabling long-duration sleep
    - Verify after 3 consecutive low samples (~12 s: initial 10 s interval + 2×1 s confirmation samples) that `PB14` drops to `LOW` (`DEEP_SLEEP`) **without** waking Android.
 4. **Wake-Source & Wake-Loop Protection**:
    - Confirm ignition wakes cleanly from both `FAST_SLEEP` and `DEEP_SLEEP`.
-   - With `CAN_FLAG_WAKE_EXTI` enabled, inject >5 rapid CAN wake bursts without `ACC`: verify wake-loop guard locks out further CAN wakes (after waking via `ACC`, `power-stats` reports `wake_loops >= 1` and `power-history` records `shut(wake_loop)`). Note that `USART1` is off during sleep, so `control.py` can only be polled after waking.
+   - With `CAN_FLAG_WAKE_EXTI` enabled, inject >5 rapid CAN wake bursts without `ACC`: verify wake-loop guard locks out further CAN wakes (after waking via `ACC`, `power-stats` reports `wake_loops >= 1` and `power-history` records `shut(wake_loop)`). Note that `USART1` is off during sleep, so `control.py` can only be polled after waking. Each run after a CAN wake must stay dark and silent and end after about 30 s.
 5. **Amplifier Sequencing & Reverse Camera**:
    - Scope `PB6`, `PA13`, `PB13` during RAP → suspend and during crank dip to confirm pop-free mute-before-amp-off ordering.
    - Assert `REV` (`PB2`) during startup and RAP to confirm `PA8` camera signal responds promptly.

@@ -191,7 +191,7 @@ These lower the risk but cannot recover every failure, such as a damaged bootloa
 |---|---|
 | `F0` | Health: reset cause, storage, uptime, fault counts, free stack, trial state |
 | `F2` | Live analog inputs, pins, supply, temperature, CAN-box counters and mute reason |
-| `F3` | Last fault address and a 16-entry event log |
+| `F3` | Last fault address and a 24-entry event log |
 | `F4` | Reset settings, feature query, clear counters, confirm a trial image, status, steering-key macros, raw settings export |
 | Steering-key macros | 8 slots: mute, fan, backlight, infrared, ignore or remap on a short, long or double press |
 | `control.py` | Watch, configure and install from a computer |

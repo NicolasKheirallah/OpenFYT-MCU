@@ -795,5 +795,61 @@ public final class CompanionTests {
         String fdDump = UsbCanBridge.exportCandump(java.util.Collections.singletonList(
                 new OpenFytProtocol.CanTapFrame(false, 500, 1, binFd)));
         assert fdDump.contains("123##00102030405060708090A0B0C") : fdDump;
+
+        // AdbTelemetry: JSON snapshot, JSONL logcat lines, ring-buffer cap, escaping, file export
+        AdbTelemetry adb = new AdbTelemetry();
+        adb.setFytStatus("connected \"ok\"\nline2", true);
+        adb.setSerialStatus("USB 115200", true);
+        adb.setMcuVersion("OpenFYT-v0.5.0");
+        adb.recordFeatures(new OpenFytProtocol.FeatureInfo(0x00FFFFFFL, "v0.5.0"));
+        adb.recordHealth(new OpenFytProtocol.HealthReport(1, 1, 3, 2, 0, 1024, 42, 0, 0, true, 1, 2, 20, 0), 1000L);
+        byte[] adbF2 = new byte[58];
+        adbF2[0] = (byte) 0xF2; adbF2[1] = 1; adbF2[2] = (byte) 140; adbF2[3] = (byte) 200;
+        adbF2[4] = (byte) 255; adbF2[5] = (byte) 255; adbF2[6] = (byte) 255;
+        for (int i = 7; i < 13; i++) adbF2[i] = (byte) 255;
+        adbF2[13] = 1; adbF2[14] = 0x3F; adbF2[15] = 50; adbF2[16] = 60;
+        adbF2[27] = 1; adbF2[28] = (byte) 0x80; // 38400
+        adbF2[38] = 1; // canRx = 65536
+        OpenFytProtocol.DiagSnapshot adbDiag = OpenFytProtocol.decodeDiag(adbF2);
+        String diagJson = adb.recordDiag(adbDiag, 1001L);
+        assert diagJson != null && diagJson.contains("\"panel\":[255,255]") && diagJson.contains("\"steering\":[255,255,255,255,255,255]")
+                && diagJson.contains("\"baud\":38400") && diagJson.contains("\"canRx\":65536") : diagJson;
+        adb.recordCanStatus(csVeh, 1002L);
+        adb.recordCanRules(rules);
+        adb.recordCanFilters(filts);
+        String fytLine = adb.recordFytSignal("can", 12, "[1, 2]", 1003L);
+        assert fytLine.contains("\"kind\":\"can\"") && fytLine.contains("\"code\":12") : fytLine;
+        for (int i = 0; i < AdbTelemetry.MAX_TAP_FRAMES + 5; i++) {
+            byte[] frame = new byte[]{0x2E, 0x20, 2, (byte) (i & 0xFF), 1, (byte) 0xDB};
+            String tapLine = adb.recordCanTap(new OpenFytProtocol.CanTapFrame(false, i, 1, frame), 2000L + i);
+            assert tapLine != null && tapLine.contains("\"dir\":\"RX\"") && tapLine.contains("\"hex\":\"2E 20 02");
+        }
+        assert adb.tapCount() == AdbTelemetry.MAX_TAP_FRAMES && adb.tapTotal() == AdbTelemetry.MAX_TAP_FRAMES + 5;
+        String snap = adb.snapshotJson(3000L);
+        assert snap.contains("\"schema\":\"openfyt-adb-v1\"")
+                && snap.contains("connected \\\"ok\\\"\\nline2")
+                && snap.contains("\"mcuVersion\":\"OpenFYT-v0.5.0\"")
+                && snap.contains("\"tapCount\":256")
+                && snap.contains("\"tapTotal\":261")
+                && snap.contains("\"fytSignals\":[{\"wallMs\":1003") : snap;
+        try {
+            java.io.File tmpDir = java.nio.file.Files.createTempDirectory("openfyt-adb-test").toFile();
+            try {
+                String exp = adb.exportToDir(tmpDir, 3001L);
+                assert exp.contains("\"ok\":true") && exp.contains("snapshot.json") && exp.contains("can_tap.jsonl") : exp;
+                java.io.File snapF = new java.io.File(tmpDir, "snapshot.json");
+                java.io.File tapF = new java.io.File(tmpDir, "can_tap.jsonl");
+                assert snapF.isFile() && snapF.length() > 100 && tapF.isFile() && tapF.length() > 100;
+                String tapLines = new String(java.nio.file.Files.readAllBytes(tapF.toPath()), StandardCharsets.UTF_8);
+                assert tapLines.split("\n").length == AdbTelemetry.MAX_TAP_FRAMES;
+            } finally {
+                new java.io.File(tmpDir, "snapshot.json").delete();
+                new java.io.File(tmpDir, "can_tap.jsonl").delete();
+                tmpDir.delete();
+            }
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+        assert adb.clearTapFrames() == AdbTelemetry.MAX_TAP_FRAMES && adb.tapCount() == 0;
     }
 }

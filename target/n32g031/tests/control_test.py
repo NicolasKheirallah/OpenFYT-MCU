@@ -120,6 +120,7 @@ with tempfile.TemporaryDirectory() as tmp:
 assert 'crc=ok' in control.decode_can_frame(bytes([0x2E, 0x20, 2, 1, 1, 0xDB]))
 assert 'crc16=ok' in control.decode_can_frame(bytes([0xFD, 5, 0x20, 1, 2, 0x00, 0x28]))
 assert 'bus_drop(tx:3)' in control.describe(bytes([0xF3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 5, 18, 0x83]))
+assert 'deep(max_park)' in control.describe(bytes([0xF3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 5, 20, 5]))
 assert 'bus_bad(bad:2)' in control.describe(bytes([0xF3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 5, 19, 2]))
 assert control.describe(b'\x01\0\0\x32').endswith('ignition off')
 assert control.describe(b'\x34\x05\x02').endswith('key 5 long')

@@ -15,10 +15,20 @@ Same application sources on both sides, Clang 23.1.0 or Arm GCC 16.2.0 with LLD 
 
 The Clang example now fits with 1,292 physical bytes remaining. Only 268 of those are available for ordinary development. Include this build in size reviews. The full-feature default alone understates the pressure by 372 bytes.
 
+After these measurements the power management was rewritten: Clang 47,236 bytes, 47,608 with the example settings; GCC 47,212 and 47,568. Its tables fill the space after the vectors to 319 of 320 bytes, so the pin table of `board.c` is back in the main region.
+
+Four Clang options were then added in `toolchain()` of `build.py`, on that same source. GCC builds do not change.
+
+| Build | Before | After | Saved | Margin before | Margin after |
+|---|---:|---:|---:|---:|---:|
+| Clang | 47,236 | 46,060 | 1,176 | 892 | 2,068 |
+| Clang with example settings | 47,608 | 46,420 | 1,188 | 520 | 1,708 |
+
 ## Where the savings came from
 
 1. The first 512 bytes contain 192 bytes of vectors and previously held 129 bytes of power tables. The linker now places selected immutable baud, frame sync, timer offset, source, pin and color tables there too. The region after the vectors now uses 317 of 320 bytes including alignment. Relinking the original Clang objects alone reduced the image to 47,692 bytes, saving 188. GCC saved 192. Keep the overflow assertion. Check the map after toolchain upgrades because compiler-generated names can change.
 2. Compiling only Clang's `core.c` with `-fno-jump-tables` saved another 204 bytes. GCC already uses this option. Comparisons can change dispatch latency. Check busy UART traffic and control-loop timing on hardware before release.
+3. `-fno-jump-tables` for every Clang file, `-inline-threshold=-10`, `-disable-lsr` and `-consthoist-gep` saved another 1,176 bytes. The last three follow `-mllvm`: they are internal to Clang, so measure again after an upgrade. Without one of them the image is 46,644, 46,672 or 46,188 bytes in that order, and inline thresholds of −20, −15, −5 and 0 were all larger than −10. In the emulator a control tick awake takes 2,362 instructions instead of 2,395, and a millisecond asleep 1,092 instead of 1,039. The effect on standby current was not measured.
 
 The fixed header still begins at offset 0x200, the integrity fields at 0x304 and reset code at 0x340. Clang's BSS remained 5,128 bytes and retained state 28 bytes. The settings journal, trial rollback log and stock settings occupy separate pages and remain intact.
 
@@ -31,7 +41,7 @@ The optimized Clang map attributes 28,332 bytes of linked code and constants to 
 | 1 | Host command dispatch (3,348 bytes) and power commands (1,984) | Group cases that share length checks and response layouts. Compare every accepted and malformed packet, including silent rejection, side effects and byte order. Measure table bytes as well as code. |
 | 2 | Core tick (3,656), board main (3,052) and outputs (2,216) | Use the disassembly to identify repeated operations. Extract one repeated sequence at a time and check stack high-water usage, GPIO ordering, wake latency and CAN reception. Keep volatile accesses in order. |
 | 3 | CAN service | The watchdog and baud probe have identical five-byte initialization frames. Share the constant while keeping independent timers. The two one-byte ACK constants offer little space. Check the final image because alignment can absorb small savings. |
-| 4 | Toolchain | Recheck optimization choices on each supported compiler. An exploratory Clang build with inlining disabled grew by over 700 bytes. LTO could not be evaluated with LLVM 23 bitcode and LLD 19. Retest with matching versions and verify the early integrity code and fixed fields. |
+| 4 | Toolchain | Recheck optimization choices on each supported compiler. An exploratory Clang build with inlining disabled grew by over 700 bytes. On the source before v0.5.0, compiling core, audio and power management as one file, or reordering `Core` by how often each field is used, saved nothing on top of the options above. LTO could not be evaluated with LLVM 23 bitcode and LLD 19. Retest with matching versions and verify the early integrity code and fixed fields. |
 
 Removing host tests, Android code or documentation cannot shrink this image. The build already garbage-collects unused sections. Larger buffers in BSS cost RAM, and reducing them could lose frames. Avoid reclaiming log pages or raising the release budget to meet a size target.
 
