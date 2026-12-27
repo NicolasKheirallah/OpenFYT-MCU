@@ -249,16 +249,16 @@ LINES.update({
 })
 
 ACCEPTED = {
-    'antenna and short ignition loss': (r'final pins B6 0/1|C13=1 at .*',
+    'antenna and short ignition loss': (r'final pins B6 0/1|C13=1 at .*|audio edge sequence differs \(2/3 edges\)',
         'the original skips the early return of the sound only just after a start'),
-    'heartbeat and ignition off': (r'A13=1 at 1511/\d+ ms', 'the ignition loss is recognized within 11 ms of the 10 s mark, so either order can win'),
+    'heartbeat and ignition off': (r'A13=1 at 1511/\d+ ms|audio edge sequence differs \(2/2 edges\)', 'the ignition loss is recognized within 11 ms of the 10 s mark, so either order can win'),
     'cmd init': (r'audio frame sequence differs|frames only in original: \[\]; only here: .*',
                  'a restarted host gets the full state again instead of silence'),
-    'host never answers': (r'final pins .*|frames only in original: .*|.* at \d+/\d+ ms',
+    'host never answers': (r'final pins .*|frames only in original: .*|.* at \d+/\d+ ms|audio edge sequence differs .*|light duty .*',
                            'the unit switches fully off instead of power-cycling the host for as long as '
                            'the ignition stays off'),
     'silent host retry limit': (r'(B15|C13)=[01] at \d+/\d+ ms', 'each step up to 3 s earlier, same number of retries'),
-    'host power cycle': (r'A13=1 at .*', 'the line shared with the debug port is driven 1.3 s earlier'),
+    'host power cycle': (r'(audio )?A13=1 (at|edge) \d+/\d+ ms', 'the line shared with the debug port is driven 1.3 s earlier'),
 }
 
 # The original sends its clock, 0D with six bytes, once after a full power cycle of the host.
@@ -277,10 +277,16 @@ ACCEPTED['sound: state request while the amp is on'] = (
     'the original answers only the second request, 3 s later, and the second mute ends as much later')
 for late in ('10 ms after soft off', 'while the host restarts'):
     ACCEPTED['sound: amp on ' + late] = ('audio frame sequence differs', 'the command is answered and saved, but the amplifier stays off as in the original')
+ACCEPTED['amplifier and wake'] = (r'audio B13 width 10\d\d\d/10\d\d\d ms',
+    'the amplifier starts 6.5 s after the state request, the original 6 to 7 s after it')
+ACCEPTED['ignition back while settling'] = (r'audio edge sequence differs \(14/12 edges\)',
+    'with the ignition already back the sleep ends at once, in the original after 0.35 s')
+ACCEPTED['wake without key pulse'] = (r'audio (F0|F1|A12|A13|B13)(=[01] edge| width) \d+/\d+ ms',
+    'the original wakes about 1 s later when the ignition returns during sleep')
 ACCEPTED['host panel, state request again'] = ACCEPTED['cmd init']
 ACCEPTED.update({name: (r'audio frame sequence differs', 'the original sends the idle and call replies twice')
-                 for name in ('idle notice', 'idle notice over a call', 'idle notice while suspended')})
-ACCEPTED['cmd touch'] = (r'A11 burst at 102/1 ms', 'the code is sent at once; the original waits about 0.1 s')
+                 for name in ('idle notice', 'idle notice over a call', 'idle notice while suspended', 'call twice')})
+ACCEPTED['cmd touch'] = (r'A11 burst at 102/\d ms', 'the code is sent at once; the original waits about 0.1 s')
 
 
 def settled(machine):
@@ -373,11 +379,11 @@ def audio_differences(name, stock, ours):
                 tones.append([edge[0], 'A12', 1])
             tones.append([edge[0], 'A12', 0])
             last = edge[0]
-        # Lines released together for sleep have no order.
+        # Lines set together at power-on, or released together for sleep, have no order.
         first = 0
         for i in range(1, len(tones) + 1):
             if i == len(tones) or tones[i][0] - tones[first][0] > 3:
-                if any(e[2] is None for e in tones[first:i]):
+                if tones[first][0] < 60 and name in COLD or any(e[2] is None for e in tones[first:i]):
                     tones[first:i] = sorted(tones[first:i], key=lambda e: e[1])
                 first = i
     if [v for _, v in left['frames']] != [v for _, v in right['frames']]:
@@ -397,13 +403,14 @@ def audio_differences(name, stock, ours):
                 sx, sy = x - left['request_ms'], y - right['request_ms']
                 if not (6000 <= sx <= 7000 and abs(sy - 6500) <= 60 and abs(sx - sy) <= 500):
                     issues.append('amp rise after request %d/%d ms' % (sx, sy))
-        elif abs(x - y) > max(60, x * 0.01):
+        elif abs(x - y) > max(100, x * 0.01):          # The original counts these delays in steps of 100 ms.
             issues.append('audio %s=%s edge %d/%d ms' % (pin, value, x, y))
         if pin in previous:
             prev_x, prev_y, prev_startup = previous[pin]
             # The first PB13 pulse can be shorter by exactly the permitted change in rise time.
             dx, dy = x - prev_x, y - prev_y
-            tolerance = 5 if pin == 'A12' and value == 0 else max(15, dx * 0.03)
+            # The mute line is taken over 10 s after power-on, and the start itself takes 40 ms longer here.
+            tolerance = 5 if pin == 'A12' and value == 0 else max(60 if pin == 'A13' else 15, dx * 0.03)
             if not (startup or prev_startup) and abs(dx - dy) > tolerance:
                 issues.append('audio %s width %d/%d ms' % (pin, dx, dy))
         previous[pin] = x, y, startup
@@ -445,7 +452,9 @@ def describe(name, stock, ours):
     if cuts[0] != cuts[1]:
         problems.append('host supply cut %d/%d times' % tuple(cuts))
     # The three color duties may be a few steps of a slow fade apart. Elsewhere only brightness counts.
-    if stock[2][0] != ours[2][0] or 'lights' in name and any(abs(a - b) > 40 for a, b in zip(stock[2], ours[2])):
+    # Asleep the timers are off here, and the panel line is released in both.
+    asleep = first.get('C13') == second.get('C13') == 'None' and not any(ours[2])
+    if not asleep and stock[2][0] != ours[2][0] or 'lights' in name and any(abs(a - b) > 40 for a, b in zip(stock[2], ours[2])):
         problems.append('light duty %s/%s' % (stock[2], ours[2]))
     if stock[3] != ours[3]:
         problems.append('adapter bytes %s/%s' % (stock[3], ours[3]))
