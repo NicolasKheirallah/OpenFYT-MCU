@@ -66,22 +66,31 @@ public final class GitHubReleaseChecker {
             this.assets = Collections.unmodifiableList(assets);
         }
 
-        /** Picks the best matching Stm32ud*.bin asset, preferring E60 if currentMcuVersion mentions E60. */
+        /**
+         * The update file for the installed branch and camera tag: Stm32ud[_BRANCH][_E60].bin, where a
+         * name without a branch means NOR. Null if the release has none or the installed version is unknown.
+         */
         public Asset findStm32Asset(String currentMcuVersion) {
-            boolean wantE60 = currentMcuVersion != null
-                    && currentMcuVersion.toUpperCase(Locale.US).contains("E60");
-            Asset exact = null;
-            Asset e60 = null;
-            Asset fallback = null;
-            for (Asset a : assets) {
-                String lower = a.name.toLowerCase(Locale.US);
-                if (!lower.endsWith(".bin") || !lower.contains("stm32ud")) continue;
-                if (lower.equals("stm32ud.bin")) exact = a;
-                if (lower.contains("e60") && e60 == null) e60 = a;
-                if (fallback == null) fallback = a;
-            }
-            if (wantE60 && e60 != null) return e60;
-            return exact != null ? exact : (fallback != null ? fallback : e60);
+            String branch = UpdateValidator.branchOf(currentMcuVersion == null ? "" : currentMcuVersion);
+            if (branch == null) return null;
+            String wanted = "stm32ud" + (branch.equalsIgnoreCase("NOR") ? "" : "_" + branch)
+                    + (currentMcuVersion.toUpperCase(Locale.US).contains("E60") ? "_e60" : "") + ".bin";
+            return named(wanted);
+        }
+
+        /** The signature published for a file, or null. */
+        public Asset findSignature(Asset of) {
+            return named(of.name + ".sig");
+        }
+
+        private Asset named(String name) {
+            for (Asset a : assets) if (a.name.equalsIgnoreCase(name)) return a;
+            return null;
+        }
+
+        private boolean hasFirmware() {
+            for (Asset a : assets) if (a.name.toLowerCase(Locale.US).matches("stm32ud.*\\.bin")) return true;
+            return false;
         }
 
         public Asset findApkAsset() {
@@ -129,6 +138,11 @@ public final class GitHubReleaseChecker {
         return httpGetBytes(asset.downloadUrl, "application/octet-stream", UpdateValidator.LIMIT + 1);
     }
 
+    /** The published signature, or null if there is none. */
+    public static byte[] downloadSignature(Asset signature) throws IOException {
+        return signature == null ? null : httpGetBytes(signature.downloadUrl, "application/octet-stream", 1024);
+    }
+
     public static CheckResult evaluateReleases(List<Release> releases,
                                                String currentAppVersion,
                                                String currentMcuVersion) {
@@ -139,12 +153,9 @@ public final class GitHubReleaseChecker {
 
         for (Release r : releases) {
             if (latestAny == null) latestAny = r;
-            if (latestFirmware == null) {
-                Asset stm = r.findStm32Asset(currentMcuVersion);
-                if (stm != null) {
-                    latestFirmware = r;
-                    firmwareAsset = stm;
-                }
+            if (latestFirmware == null && r.hasFirmware()) {
+                latestFirmware = r;
+                firmwareAsset = r.findStm32Asset(currentMcuVersion);   // Null: nothing for this unit.
             }
             if (latestCompanion == null) {
                 if (r.findApkAsset() != null || r.tagName.toLowerCase(Locale.US).startsWith("companion-")) {
@@ -183,22 +194,22 @@ public final class GitHubReleaseChecker {
         }
         if (start < 0) return null;
         List<Integer> parts = new ArrayList<>();
-        int cur = 0;
+        long cur = 0;
         boolean inNum = false;
         for (int i = start; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c >= '0' && c <= '9') {
-                cur = cur * 10 + (c - '0');
+                cur = Math.min(Integer.MAX_VALUE, cur * 10 + (c - '0'));
                 inNum = true;
             } else if (c == '.' && inNum) {
-                parts.add(cur);
+                parts.add((int) cur);
                 cur = 0;
                 inNum = false;
             } else {
                 break;
             }
         }
-        if (inNum) parts.add(cur);
+        if (inNum) parts.add((int) cur);
         if (parts.isEmpty()) return null;
         int[] out = new int[parts.size()];
         for (int i = 0; i < parts.size(); i++) out[i] = parts.get(i);
@@ -308,8 +319,10 @@ public final class GitHubReleaseChecker {
 
     /** Minimal RFC 8259 JSON parser for pure-JVM + Android compatibility without external deps. */
     private static final class JsonParser {
+        private static final int MAX_DEPTH = 64;
         private final String s;
         private int pos;
+        private int depth;
 
         JsonParser(String s) { this.s = s == null ? "" : s; }
 
@@ -335,10 +348,11 @@ public final class GitHubReleaseChecker {
         }
 
         private Map<String, Object> parseObject() throws IOException {
+            if (++depth > MAX_DEPTH) throw new IOException("JSON nesting too deep");
             pos++; // '{'
             Map<String, Object> map = new LinkedHashMap<>();
             skipWs();
-            if (pos < s.length() && s.charAt(pos) == '}') { pos++; return map; }
+            if (pos < s.length() && s.charAt(pos) == '}') { pos++; depth--; return map; }
             while (true) {
                 skipWs();
                 if (pos >= s.length() || s.charAt(pos) != '"') throw new IOException("Expected string key");
@@ -350,22 +364,23 @@ public final class GitHubReleaseChecker {
                 skipWs();
                 if (pos >= s.length()) throw new IOException("Unterminated object");
                 char c = s.charAt(pos++);
-                if (c == '}') return map;
+                if (c == '}') { depth--; return map; }
                 if (c != ',') throw new IOException("Expected ',' or '}'");
             }
         }
 
         private List<Object> parseArray() throws IOException {
+            if (++depth > MAX_DEPTH) throw new IOException("JSON nesting too deep");
             pos++; // '['
             List<Object> list = new ArrayList<>();
             skipWs();
-            if (pos < s.length() && s.charAt(pos) == ']') { pos++; return list; }
+            if (pos < s.length() && s.charAt(pos) == ']') { pos++; depth--; return list; }
             while (true) {
                 list.add(parseValue());
                 skipWs();
                 if (pos >= s.length()) throw new IOException("Unterminated array");
                 char c = s.charAt(pos++);
-                if (c == ']') return list;
+                if (c == ']') { depth--; return list; }
                 if (c != ',') throw new IOException("Expected ',' or ']'");
             }
         }
@@ -388,7 +403,11 @@ public final class GitHubReleaseChecker {
                         case 't': sb.append('\t'); break;
                         case 'u':
                             if (pos + 4 > s.length()) throw new IOException("Bad unicode escape");
-                            sb.append((char) Integer.parseInt(s.substring(pos, pos + 4), 16));
+                            try {
+                                sb.append((char) Integer.parseInt(s.substring(pos, pos + 4), 16));
+                            } catch (NumberFormatException nfe) {
+                                throw new IOException("Bad unicode escape");
+                            }
                             pos += 4;
                             break;
                         default:

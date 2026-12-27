@@ -5,6 +5,10 @@ A lost or late key release makes the host repeat the key, so volume runs to its 
 import sys
 from pathlib import Path
 
+from elftools.elf.elffile import ELFFile
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
+
 from rig import USART2, Machine, heard, ready, standalone
 
 BYTE_MS = 10 / 38.4
@@ -334,10 +338,167 @@ def test_can_hardening_and_f5(app):
     m4.send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C)
     m4.run(80)
     assert b'\x2e\x81\x01\x01\x7c' in bytes(m4.sent2), bytes(m4.sent2)
-    print('can hardening / F5 / auto-baud / loopback / vbox: ok', flush=True)
+    # 9. Other frame formats (5A A5, AA 55, 55 AA, FD 8-bit & 16-bit) arrive intact in 1 block.
+    m5 = Machine(confirmed(app), uart2_rate=3.84)
+    m5.analog[1] = 110 << 4
+    ready(m5)
+    for sample in (
+        bytes([0x5A, 0xA5, 3, 0x12, 1, 2, 3, 0x1A]),
+        bytes([0xAA, 0x55, 3, 0x12, 1, 2, 3, 0x1A]),
+        bytes([0x55, 0xAA, 3, 0x12, 1, 2, 3, 0x1A]),
+        bytes([0xFD, 5, 1, 0x31, 0, 0x37]),
+        bytes([0xFD, 5, 0x20, 1, 2, 0x00, 0x28]),  # 16-bit checksum
+    ):
+        t0 = mark(m5)
+        m5.bus(sample, idle=True)
+        m5.run(10)
+        assert blocks(m5, t0) == [sample], (sample.hex(), blocks(m5, t0))
+    # 10. Ignition returns during PWR_ASK (30 s after ACC off): CAN data is NOT dropped.
+    m5.set_input('B', 12, 1)
+    m5.run(31000)
+    t0 = mark(m5)
+    m5.bus(PRESS, idle=True)
+    m5.set_input('B', 12, 0)
+    m5.run(20)
+    m5.bus(RELEASE, idle=True)
+    m5.run(20)
+    assert b''.join(blocks(m5, t0)) == PRESS + RELEASE, blocks(m5, t0)
+    # 11. Unconfirmed image first 10 s: discarded early TX bytes are NOT counted in bus_sent.
+    m6 = Machine(standalone(app), uart2_rate=3.84)
+    m6.analog[1] = 110 << 4
+    m6.run(3000)
+    m6.set_input('B', 12, 0)
+    m6.run(2500)
+    m6.send(1, 0xAA, 0x60)
+    m6.run(200)
+    m6.send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C)
+    m6.run(50)
+    d6 = diag(m6)
+    assert int.from_bytes(d6[45:49], 'big') == 0, 'discarded SWD-window TX counted as sent'
+    print('can hardening / F5 / auto-baud / loopback / vbox / formats / acc: ok', flush=True)
 
 
-def main(app):
+def suspend(m, traffic=False):
+    """Ignition off and a host that agrees, with a frame every 60 ms until the clock is slowed if asked."""
+    m.set_input('B', 12, 1)
+    end, due = m.now + 45000, m.now
+    while m.now < end and (m.regs.get(0x40021004, 0) & 3) != 0:
+        if traffic and m.now >= due:
+            m.bus(PRESS, idle=True)
+            due += 60
+        m.run(5)
+        for p in m.take():
+            if p[:3] == b'\x01\x00\x89' and 0x53 <= p[3] <= 0x55:
+                m.send(1, 0xAA, {0x53: 0x5F, 0x54: 0x61, 0x55: 0x62}[p[3]])
+    assert (m.regs.get(0x40021004, 0) & 3) == 0, 'did not fall asleep'
+
+
+def halts(m, ms):
+    """How often the core executes WFI in that time."""
+    code = bytes(m.uc.mem_read(0x08002000, 0xC000))
+    count = [0]
+
+    def hit(uc, address, size, data):
+        count[0] += 1
+    hooks = [m.uc.hook_add(UC_HOOK_CODE, hit, begin=0x08002000 + i, end=0x08002000 + i)
+             for i in range(0, len(code), 2) if code[i:i + 2] == b'\x30\xbf']
+    m.uc.ctl_flush_tb()
+    m.run(ms)
+    for hook in hooks:
+        m.uc.hook_del(hook)
+    return count[0]
+
+
+def test_halts_asleep_after_late_frame(app):
+    """An acknowledgement still due when the port closes must not keep the core running."""
+    rates = []
+    for late in (False, True):
+        m = Machine(confirmed(app), uart2_rate=3.84)
+        m.analog[1] = 140 << 4
+        ready(m)
+        m.send(0xF1, 1, 3, 1)
+        m.send(0xF5, 4, 0, 0, 100, 0, 0, 0, 0, 0)
+        m.send(0xE9, *PRESS)                        # The first byte gives PA14 to the port.
+        m.run(50)
+        suspend(m, late)
+        m.run(300)
+        rates.append(halts(m, 100))
+    assert rates[0] >= 90 and rates[1] >= 90, 'WFI in 100 ms asleep: %d, after a late frame %d' % tuple(rates)
+    print('halts asleep after a late frame: ok', flush=True)
+
+
+def test_refused_wake_is_not_kept(app):
+    """A burst that the wake-loop guard refuses counts once and asks no more when the lock ends."""
+    def burst():
+        for _ in range(5):
+            m.set_input('A', 15, 0)
+            m.run(1)
+            m.set_input('A', 15, 1)
+            m.run(1)
+
+    def slow():
+        return (m.regs.get(0x40021004, 0) & 3) == 0
+    m = Machine(confirmed(app), uart2_rate=3.84)
+    m.analog[1] = 140 << 4
+    m.set_input('A', 15, 1)
+    ready(m)
+    m.send(0xF1, 1, 3, 1)
+    m.send(0xF5, 4, 0, 0, 0, 16, 0, 0, 0, 0)        # CAN_FLAG_WAKE_EXTI
+    for offset, value in ((2, 16), (15, 2), (16, 1), (17, 5)):      # Guard on, two wakes a minute, locked for 5 s.
+        m.send(0xF6, 2, offset, value)
+    m.run(50)
+    for _ in range(2):
+        suspend(m)
+        m.run(100)
+        burst()
+        m.run(50)
+        assert not slow(), 'an allowed burst did not wake the unit'
+        m.run(2000)
+        m.take()
+    suspend(m)
+    m.run(100)
+    burst()
+    m.run(11000)
+    assert slow(), 'a refused burst woke the unit later'
+    m.set_input('B', 12, 0)
+    m.run(3000)
+    m.take()
+    m.send(0xF6, 6)
+    m.run(50)
+    stats = next(p for p in m.take() if p[:2] == b'\xf6\x06')
+    wakes, trips = (int.from_bytes(stats[i:i + 2], 'big') for i in (17, 19))
+    assert (wakes, trips) == (3, 1), 'wakes %d, refusals %d' % (wakes, trips)
+    print('refused wake is not kept: ok', flush=True)
+
+
+def test_cost_of_bad_input(app, elf):
+    """No input may cost much more than ordinary frames. At 115200 baud a byte lasts 87 us, or 4,166 cycles."""
+    with open(elf, 'rb') as stream:
+        table = ELFFile(stream).get_section_by_name('.symtab')
+        core, receive = (table.get_symbol_by_name(n)[0]['st_value'] for n in ('core', 'core_bus'))
+    m = ready(Machine(standalone(app)))
+    uc, stop, count = m.uc, 0x08002000, [0]
+    uc.hook_add(UC_HOOK_CODE, lambda *a: count.__setitem__(0, count[0] + 1))
+    uc.ctl_flush_tb()
+    stack = uc.reg_read(UC_ARM_REG_SP)
+
+    def cost(value):
+        count[0] = 0
+        for register, content in ((UC_ARM_REG_SP, stack - 64 & ~7), (UC_ARM_REG_R0, core), (UC_ARM_REG_R1, value), (UC_ARM_REG_LR, stop | 1)):
+            uc.reg_write(register, content)
+        uc.emu_start(receive | 1, stop, count=100000)
+        return count[0]
+    long = b'\x2e\x20\xf8'                       # Announces 252 bytes. What follows looks like frames.
+    for name, data in (('ordinary frames', OTHER * 20), ('zeros', bytes(300)), ('AA 55', b'\xaa\x55' * 300), ('55 AA', b'\x55\xaa' * 300),
+                       ('nested lengths', (b'\x2e\x20\x7e' + b'\x2e\x7e' * 63) * 4), ('long, 2E', (long + b'\x2e' * 249) * 2),
+                       ('long, AA 55', (long + b'\xaa\x55' * 124 + b'\xaa') * 2), ('long, 55 AA', (long + b'\x55\xaa' * 124 + b'\x55') * 2)):
+        costs = [cost(v) for v in data]
+        average = sum(costs) // len(costs)
+        assert average <= 800 and max(costs) <= 6000, '%s: %d instructions per byte, at most %d' % (name, average, max(costs))
+    print('cost of bad input: ok', flush=True)
+
+
+def main(app, elf):
     busy = [(4 * i, PRESS if i == 20 else RELEASE if i == 45 else OTHER) for i in range(120)]
     single = [(0, PRESS), (90, RELEASE), (300, PRESS), (308, RELEASE)]
     for name, events in (('single keys', single), ('busy line', busy)):
@@ -345,10 +506,13 @@ def main(app):
             print('%s, %s: at most %.1f ms late' % (name, fault, deliver(app, events, flag)), flush=True)
     test_tx_pa14_and_long_frame(app)
     test_early_tx_and_sleep_with_can_traffic(app)
+    test_halts_asleep_after_late_frame(app)
+    test_refused_wake_is_not_kept(app)
+    test_cost_of_bad_input(app, elf)
     test_gaps_stalls_and_overflow(app)
     test_baud_under_traffic(app)
     test_can_hardening_and_f5(app)
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]).read_bytes())
+    main(Path(sys.argv[1]).read_bytes(), Path(sys.argv[1]).with_name('openfyt.elf'))

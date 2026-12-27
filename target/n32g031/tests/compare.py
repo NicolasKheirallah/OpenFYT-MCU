@@ -103,6 +103,32 @@ SCENARIOS.update({
     'reverse': [wait(3000), level('B', 2, 0), wait(3000), level('B', 2, 1), wait(3000)],
     'adapter send': [wait(3000), send(0xE9, 0x2E, 1, 2, 3), wait(200)],
     'adapter receive': [wait(3000), send(0xE9, 1), wait(100), lambda m: m.bus(b'\x2e\x81\x01\x00\x7d'), wait(200)],
+    'adapter receive fd': [wait(3000), lambda m: m.bus(b'\xfd\x05\x24\x01\x00\x20'), wait(30),
+                           lambda m: m.bus(b'\xfd\x05\x20\x01\x02\x00\x28'), wait(200)],
+    'adapter receive fc': [wait(3000), lambda m: m.bus(b'\xfc\x05\x01\x31\x00\x37'), wait(200)],
+    'adapter receive aa': [wait(3000), lambda m: m.bus(b'\xaa\x55\x03\x12\x01\x02\x03\x1a'), wait(30),
+                           lambda m: m.bus(b'\x5a\xa5\x03\x12\x01\x02\x03\x1a'), wait(200)],
+    'adapter receive unframed': [wait(3000), lambda m: m.bus(b'\x11\x22\x33\x44\x55\x66\x77'), wait(200)],
+    'adapter receive long': [wait(3000), lambda m: m.bus(bytes([0x2E, 0x30, 48]) + bytes(range(48)) +
+                             bytes([(~(0x30 + 48 + sum(range(48)))) & 0xFF])), wait(200)],
+    'adapter busy line': [wait(3000)] + [step for i in range(6) for step in (
+                          lambda m, k=i: m.bus(bytes([0x2E, 0x20, 2, k, 1, (~(0x20 + 2 + k + 1)) & 0xFF])),
+                          send(0xE9, 0xFF), wait(10))] + [wait(200)],
+    'adapter baud 19200': [wait(3000), send(0x67, 0x00, 0x4B, 0x00), wait(50),
+                           send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C), wait(50),
+                           lambda m: m.bus(b'\x2e\x81\x01\x00\x7d'), wait(200)],
+    'adapter baud 57600': [wait(3000), send(0x67, 0x00, 0xE1, 0x00), wait(50),
+                           send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C), wait(50),
+                           lambda m: m.bus(b'\x2e\x81\x01\x00\x7d'), wait(200)],
+    'adapter baud 115200': [wait(3000), send(0x67, 0x01, 0xC2, 0x00), wait(50),
+                            send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C), wait(50),
+                            lambda m: m.bus(b'\x2e\x81\x01\x00\x7d'), wait(200)],
+    'adapter ignition off on': [wait(3000), lambda m: m.bus(b'\x2e\x81\x01\x00\x7d'), wait(100),
+                                send(0xE9, 0xFF), wait(100),
+                                level('B', 12, 1), wait(3000), level('B', 12, 0), wait(3000),
+                                send(1, 0xAA, 0x60), wait(100),
+                                lambda m: m.bus(b'\x2e\x20\x02\x01\x01\xdb'), wait(100),
+                                send(0xE9, 0xFF), wait(200)],
     'adapter long send': [wait(3000), send(0xE9, *(i & 0xFF for i in range(270))), wait(300)],
     'protocol repeated': [send(0x61, 1, 2), wait(100), send(1, 0x7A, 5), wait(100), send(0x61, 1, 2), wait(700)],
     'steering learn': LEARN,
@@ -379,12 +405,20 @@ def audio_differences(name, stock, ours):
                 tones.append([edge[0], 'A12', 1])
             tones.append([edge[0], 'A12', 0])
             last = edge[0]
-        # Lines set together at power-on, or released together for sleep, have no order.
-        first = 0
+        # Lines set together at power-on, released together for sleep, or driven back together on wake have no order.
+        first, released = 0, set()
         for i in range(1, len(tones) + 1):
             if i == len(tones) or tones[i][0] - tones[first][0] > 3:
-                if tones[first][0] < 60 and name in COLD or any(e[2] is None for e in tones[first:i]):
-                    tones[first:i] = sorted(tones[first:i], key=lambda e: e[1])
+                group = tones[first:i]
+                if (tones[first][0] < 60 and name in COLD
+                        or any(e[2] is None for e in group)
+                        or (len(group) > 1 and any(e[1] in released for e in group))):
+                    tones[first:i] = sorted(group, key=lambda e: e[1])
+                for _, pin, val in group:
+                    if val is None:
+                        released.add(pin)
+                    else:
+                        released.discard(pin)
                 first = i
     if [v for _, v in left['frames']] != [v for _, v in right['frames']]:
         issues.append('audio frame sequence differs')
@@ -431,11 +465,16 @@ def unique_results(items):
 def describe(name, stock, ours):
     problems = audio_differences(name, stock, ours)
     version = re.compile('^e0')
-    a = [t for _, t in stock[0] if not version.match(t)]
-    b = [t for _, t in ours[0] if not version.match(t)]
+    a = [t for _, t in stock[0] if not version.match(t) and not t.startswith('e9')]
+    b = [t for _, t in ours[0] if not version.match(t) and not t.startswith('e9')]
     if sorted(set(a)) != sorted(set(b)):
         problems.append('frames only in original: %s; only here: %s' %
                         (sorted(set(a) - set(b)), sorted(set(b) - set(a))))
+    # Compare CAN RX (0xE9) as an ordered byte stream: stock batches every 6 ms while OpenFYT keeps frames whole.
+    rx_a = ''.join(t[2:] for _, t in stock[0] if t.startswith('e9'))
+    rx_b = ''.join(t[2:] for _, t in ours[0] if t.startswith('e9'))
+    if rx_a != rx_b:
+        problems.append('adapter rx bytes %s/%s' % (rx_a, rx_b))
     before, after = steady(stock[1]), steady(ours[1])
     first, second = settle(before), settle(after)
     keys = sorted(k for k in set(first) | set(second) if str(first.get(k)) != str(second.get(k)))

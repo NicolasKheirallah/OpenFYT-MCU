@@ -168,6 +168,23 @@ static void write_failure(void) {
     blank(); failing=1; trial_init(&t,1);
     CHECK(run(2*TRIAL_MS,false)==(long)TRIAL_MS);
     trial_init(&t,1); CHECK(run(PROOF,true)==-1 && state()==(0x80|TRIAL_PASSED));
+    /* Transient failure on TRIAL_CONFIRMED must not mark TRIAL_PASSED or burn the reserved last slot. */
+    blank(); trial_init(&t,2);
+    CHECK(run(TRIAL_SLICE,false)==-1);
+    failing=1;
+    CHECK(run(PROOF,true)==-1 && state()!=TRIAL_PASSED);
+    failing=0;
+    CHECK(run(1,true)==-1 && state()==TRIAL_PASSED);
+    trial_init(&t,2); CHECK(state()==TRIAL_PASSED);
+    /* Fill page up to WORDS-1, fail trial_confirm once, then succeed on retry. */
+    blank(); trial_init(&t,3);
+    CHECK(run(TRIAL_SLICE,false)==-1);
+    t.next=PAGE_WORDS-1;
+    failing=1;
+    CHECK(!trial_confirm(&t) && t.next==PAGE_WORDS-1 && state()!=TRIAL_PASSED);
+    failing=0;
+    CHECK(trial_confirm(&t) && state()==TRIAL_PASSED);
+    trial_init(&t,3); CHECK(state()==TRIAL_PASSED);
 }
 /* Cut every operation of a script that claims pages, erases, spends, falls and confirms.
  * Image 100 is never confirmed by the host, so it must never read as confirmed. */

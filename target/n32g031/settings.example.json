@@ -1,0 +1,24 @@
+{
+  "schema": "openfyt.settings/1",
+  "note": "Every value here is the original's. Copy the file, delete the sections you do not want to set, and change the rest.",
+  "policy": {
+    "low_off": 0, "low_on": 0, "crank_ds": 0, "acc_grace_s": 0,
+    "fan_on_c": 0, "fan_off_c": 0, "fan_failsafe_s": 0, "overtemp_c": 0,
+    "mute_lead_ds": 0, "unmute_lag_ds": 0, "amp_on_ds": 0, "amp_off_ds": 0, "temp_mute_ds": 0, "beep_ms_10": 0,
+    "night_floor": 0, "fade_ms_10": 0, "rgb": [255, 255, 255], "rgb_night_pct": 0,
+    "key_tol": 0, "dblclick_ds": 0, "bus_sum": 0,
+    "flags": []
+  },
+  "audio": {
+    "source_gain": [], "call_gain": null, "reverse_gain": null,
+    "gain_mute_10ms": 0, "source_mute_10ms": 0, "reverse_lag_ds": 0,
+    "amp_rest_ds": 0, "amp_start_ds": 0, "amp_warm_ds": 0,
+    "flags": []
+  },
+  "power": { "profile": "stock" },
+  "can": {
+    "profile": "auto", "uart_mode": "8n1", "auto_ack_ms": 0, "silent_s": 0, "stuck_key_ds": 0,
+    "flags": [], "rules": [], "filters": []
+  },
+  "macros": []
+}

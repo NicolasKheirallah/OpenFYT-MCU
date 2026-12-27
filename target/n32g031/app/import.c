@@ -6,7 +6,11 @@ enum { VALUES=124, TABLE=2*VALUES, SLOTS=STOCK_PAGE/4-2, ERASED=-1,
        AT_LINES=0, AT_MASK=3, AT_BITS=4, AT_STEER_OPT=6, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_BACKLIGHT=158, AT_GAIN=159,
        AT_PANEL=160, AT_THRESHOLD=218, AT_WINDOW=220, AT_MODE=224, AT_MARKER=244,
        MARKER=0x56, UPDATING=0xA9, NEAR=4 };
-typedef struct { uint8_t at[TABLE]; bool stored[VALUES]; } Table;
+/* Bitset for 124 stored flags (16 B instead of 124 B) to cut peak stack use during import. */
+typedef struct { uint8_t at[TABLE]; uint32_t stored[(VALUES+31)/32]; } Table;
+
+static bool stored_get(const Table *t, unsigned k) { return (t->stored[k>>5]&(1u<<(k&31u)))!=0; }
+static void stored_set(Table *t, unsigned k) { t->stored[k>>5]|=1u<<(k&31u); }
 
 static uint32_t word(unsigned page, unsigned index) { return flash_read(STOCK_BASE+page*STOCK_PAGE+index*4); }
 static bool claimed(unsigned page) { return word(page,0)==0xEEEEu; }
@@ -24,29 +28,32 @@ static int in_force(void) {
 /* False for a page the original cannot have written: an unknown key, or a gap. */
 static bool read_page(unsigned page, Table *t) {
     for(unsigned i=0;i<TABLE;++i) t->at[i]=0xFF;
-    for(unsigned k=0;k<VALUES;++k) t->stored[k]=false;
+    for(unsigned i=0;i<sizeof t->stored/sizeof *t->stored;++i) t->stored[i]=0;
     bool ended=false;
     for(unsigned slot=0;slot<SLOTS;++slot) {
         uint32_t record=word(page,2+slot), key=record>>16;
         if(record==UINT32_MAX) { ended=true; continue; }
         if(ended || key>=VALUES) return false;
         t->at[2*key]=(uint8_t)(record>>8); t->at[2*key+1]=(uint8_t)record;
-        t->stored[key]=true;
+        stored_set(t,key);
     }
     return true;
 }
 static bool has(const Table *t, unsigned offset, unsigned count) {
-    for(unsigned i=offset;i<offset+count;++i) if(!t->stored[i/2]) return false;
+    for(unsigned i=offset;i<offset+count;++i) if(!stored_get(t,i/2)) return false;
     return true;
 }
 /* A copy that was still being made must agree with its source, apart from the one change
  * that started it. Otherwise the source was partly erased. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static bool agrees(unsigned copy, const Table *t) {
     Table other;
     if(!read_page(copy,&other)) return false;
     unsigned differences=0;
     for(unsigned k=0;k<VALUES;++k)
-        if(other.stored[k] && (!t->stored[k] || other.at[2*k]!=t->at[2*k] || other.at[2*k+1]!=t->at[2*k+1]))
+        if(stored_get(&other,k) && (!stored_get(t,k) || other.at[2*k]!=t->at[2*k] || other.at[2*k+1]!=t->at[2*k+1]))
             ++differences;
     return differences<2;
 }

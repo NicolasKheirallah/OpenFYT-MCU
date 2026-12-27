@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SerialLink {
     public static final String ACTION_USB_PERMISSION = "org.openfyt.companion.USB_PERMISSION";
+    private static final String PERMISSION_INTERNAL = "org.openfyt.companion.permission.INTERNAL";
 
     public interface Listener {
         void onSerialStatus(String status, boolean connected);
@@ -52,38 +53,60 @@ public final class SerialLink {
     private boolean receiverRegistered;
     private volatile UsbDeviceConnection conn;
     private final ThreadPoolExecutor writer = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(16), r -> new Thread(r, "OpenFYT-Write"));
-    private UsbInterface iface;
+            new ArrayBlockingQueue<>(16), r -> {
+                Thread t = new Thread(r, "OpenFYT-Write");
+                t.setDaemon(true);
+                return t;
+            });
+    {
+        writer.allowCoreThreadTimeOut(true);
+    }
+    private UsbInterface iface, ctrlIface;
     private UsbEndpoint epIn, epOut;
     private UsbDevice activeDevice;
     private Thread reader;
     private String lastStatus = "USB-UART: Idle";
     private boolean lastConnected = false;
 
+    /** The answer to our permission request. Asks Android for the result and does not trust the intent. */
+    private final BroadcastReceiver permissionReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            UsbDevice dev = intent != null ? intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) : null;
+            UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
+            if (dev == null || mgr == null || isConnected()) return;
+            if (mgr.hasPermission(dev)) runOnWorker(() -> openDevice(mgr, dev));
+            else postStatus("USB permission denied", false);
+        }
+    };
+
+    /** Only the system can send these two actions. */
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
             String action = intent != null ? intent.getAction() : null;
-            if (ACTION_USB_PERMISSION.equals(action)) {
-                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
-                if (granted && dev != null) {
-                    UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
-                    if (mgr != null) openDevice(mgr, dev);
-                } else {
-                    postStatus("USB permission denied", false);
-                }
-            } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+            if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
                 if (!isConnected()) connectFirstUsb();
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
                 UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
                 if (dev != null && activeDevice != null && dev.getDeviceId() == activeDevice.getDeviceId()) {
-                    closeConnection();
-                    postStatus("USB-UART disconnected", false);
+                    runOnWorker(() -> {
+                        closeConnection();
+                        postStatus("USB-UART disconnected", false);
+                    });
                 }
             }
         }
     };
+
+    private void runOnWorker(Runnable task) {
+        try {
+            writer.execute(task);
+        } catch (RejectedExecutionException full) {
+            writer.getQueue().clear();
+            try { writer.execute(task); } catch (RejectedExecutionException ignored) {}
+        }
+    }
 
     private SerialLink(Context appContext) {
         this.context = appContext;
@@ -111,21 +134,33 @@ public final class SerialLink {
 
     private void registerReceiver() {
         if (receiverRegistered) return;
+        IntentFilter answer = new IntentFilter(ACTION_USB_PERMISSION);
         IntentFilter f = new IntentFilter();
-        f.addAction(ACTION_USB_PERMISSION);
         f.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(usbReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            context.registerReceiver(permissionReceiver, answer, Context.RECEIVER_NOT_EXPORTED);
         } else {
             context.registerReceiver(usbReceiver, f);
+            // No such flag before Android 13: only a sender signed with our key holds this permission.
+            context.registerReceiver(permissionReceiver, answer, PERMISSION_INTERNAL, null);
         }
         receiverRegistered = true;
     }
 
     public boolean isConnected() { return running && conn != null && epOut != null; }
 
-    public synchronized void connectFirstUsb() {
+    public void connectFirstUsb() {
+        connectFirstUsb(true);
+    }
+
+    public void connectFirstUsb(boolean allowPrompt) {
+        if (isConnected()) return;
+        runOnWorker(() -> connectFirstUsbBlocking(allowPrompt));
+    }
+
+    private synchronized void connectFirstUsbBlocking(boolean allowPrompt) {
         if (isConnected()) return;
         closeConnection();
         UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
@@ -144,6 +179,10 @@ public final class SerialLink {
             }
         }
         if (needsPerm != null) {
+            if (!allowPrompt) {
+                postStatus("USB-UART awaiting permission", false);
+                return;
+            }
             postStatus("Requesting USB-UART permission…", false);
             Intent permIntent = new Intent(ACTION_USB_PERMISSION);
             permIntent.setPackage(context.getPackageName());
@@ -163,17 +202,23 @@ public final class SerialLink {
         return cdcControl(dev) >= 0;
     }
 
-    /** Number of the CDC-ACM control interface, or -1. */
-    private static int cdcControl(UsbDevice dev) {
+    private static UsbInterface cdcControlInterface(UsbDevice dev) {
         for (int i = 0; i < dev.getInterfaceCount(); i++) {
             UsbInterface uif = dev.getInterface(i);
-            if (uif.getInterfaceClass() == UsbConstants.USB_CLASS_COMM && uif.getInterfaceSubclass() == 2) return uif.getId();
+            if (uif.getInterfaceClass() == UsbConstants.USB_CLASS_COMM && uif.getInterfaceSubclass() == 2) return uif;
         }
-        return -1;
+        return null;
+    }
+
+    /** Number of the CDC-ACM control interface, or -1. */
+    private static int cdcControl(UsbDevice dev) {
+        UsbInterface uif = cdcControlInterface(dev);
+        return uif != null ? uif.getId() : -1;
     }
 
     private synchronized boolean openDevice(UsbManager mgr, UsbDevice dev) {
         closeConnection();
+        UsbInterface cdcCtrl = cdcControlInterface(dev);
         for (int i = 0; i < dev.getInterfaceCount(); i++) {
             UsbInterface uif = dev.getInterface(i);
             UsbEndpoint inEp = null, outEp = null;
@@ -187,11 +232,22 @@ public final class SerialLink {
             boolean data = dev.getVendorId() == 0x10C4 || dev.getVendorId() == 0x1A86 || dev.getVendorId() == 0x0403
                     || uif.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA;
             if (data && inEp != null && outEp != null) {
-                UsbDeviceConnection c = mgr.openDevice(dev);
+                UsbDeviceConnection c;
+                try {
+                    c = mgr.openDevice(dev);
+                } catch (SecurityException refused) {      // Permission withdrawn or adapter unplugged.
+                    postStatus("USB permission denied", false);
+                    return false;
+                }
                 if (c != null && c.claimInterface(uif, true)) {
+                    UsbInterface claimedCtrl = null;
+                    if (cdcCtrl != null && cdcCtrl != uif && c.claimInterface(cdcCtrl, true)) {
+                        claimedCtrl = cdcCtrl;
+                    }
                     configure115200(c, dev, uif);
                     this.conn = c;
                     this.iface = uif;
+                    this.ctrlIface = claimedCtrl;
                     this.epIn = inEp;
                     this.epOut = outEp;
                     this.activeDevice = dev;
@@ -250,6 +306,10 @@ public final class SerialLink {
     public boolean send(byte[] framed) { return send(framed, null); }
 
     public boolean send(byte[] framed, java.util.function.BooleanSupplier valid) {
+        return send(framed, valid, null);
+    }
+
+    boolean send(byte[] framed, java.util.function.BooleanSupplier valid, Runnable failed) {
         UsbDeviceConnection c = conn;
         UsbEndpoint out = epOut;
         if (!running || c == null || out == null) return false;
@@ -258,7 +318,13 @@ public final class SerialLink {
                 if (running && c == conn && (valid == null || valid.getAsBoolean())) {
                     // A detached device or a short transfer leaves the command unconfirmed.
                     // Never automatically replay writes against a replacement connection.
-                    c.bulkTransfer(out, framed, framed.length, 300);
+                    int written;
+                    try {
+                        written = c.bulkTransfer(out, framed, framed.length, 300);
+                    } catch (RuntimeException detached) {
+                        written = -1;
+                    }
+                    if (written != framed.length && failed != null) ui.post(failed);
                 }
             });
             return true;
@@ -275,7 +341,12 @@ public final class SerialLink {
             byte[] buf = new byte[512];
             ByteArrayOutputStream acc = new ByteArrayOutputStream();
             while (running && c == conn) {
-                int n = c.bulkTransfer(in, buf, buf.length, 150);
+                int n;
+                try {
+                    n = c.bulkTransfer(in, buf, buf.length, 150);
+                } catch (RuntimeException detached) {
+                    break;
+                }
                 if (n > 0) {
                     if (dev != null && dev.getVendorId() == 0x0403) {
                         int pkt = Math.max(64, in.getMaxPacketSize());
@@ -309,11 +380,18 @@ public final class SerialLink {
         writer.getQueue().clear();
         lastConnected = false;
         lastStatus = "USB-UART: Idle";
-        if (reader != null) {
-            reader.interrupt();
-            reader = null;
+        Thread r = reader;
+        reader = null;
+        if (r != null) {
+            r.interrupt();
+            if (r != Thread.currentThread()) {
+                try { r.join(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
         }
         if (conn != null) {
+            if (ctrlIface != null) {
+                try { conn.releaseInterface(ctrlIface); } catch (Exception ignored) {}
+            }
             if (iface != null) {
                 try { conn.releaseInterface(iface); } catch (Exception ignored) {}
             }
@@ -321,17 +399,22 @@ public final class SerialLink {
             conn = null;
         }
         iface = null;
+        ctrlIface = null;
         epIn = null;
         epOut = null;
         activeDevice = null;
     }
 
-    public synchronized void close() {
-        closeConnection();
-        if (receiverRegistered) {
-            try { context.unregisterReceiver(usbReceiver); } catch (Exception ignored) {}
-            receiverRegistered = false;
+    public void close() {
+        synchronized (this) {
+            if (receiverRegistered) {
+                try { context.unregisterReceiver(usbReceiver); } catch (Exception ignored) {}
+                try { context.unregisterReceiver(permissionReceiver); } catch (Exception ignored) {}
+                receiverRegistered = false;
+            }
         }
+        writer.getQueue().clear();
+        runOnWorker(this::closeConnection);
     }
 
     private void postStatus(String msg, boolean ok) {

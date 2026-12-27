@@ -22,13 +22,19 @@ OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB fl
 
 ## Building firmware images
 
-Standard build (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_V:0.4_OpenFYT`):
+Standard build (`<date> NOR_53_L7870_N32P48F64_3G_V:0.5_OpenFYT`):
 
 ```sh
 python3 target/n32g031/build.py out
 ```
 
-360-camera variant (`2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT`):
+The same build with GNU `arm-none-eabi-gcc` `-Os` instead of Clang `-Oz` (tested in the emulator only):
+
+```sh
+python3 target/n32g031/build.py out-gcc --compiler gcc
+```
+
+360-camera variant (`<date> NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT`):
 
 ```sh
 python3 target/n32g031/build.py out-e60 --e60
@@ -50,10 +56,12 @@ python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --mat
 Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
 
 ```sh
-python3 target/n32g031/build.py out-custom --version "2026.12.26 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT"
+python3 target/n32g031/build.py out-custom --version "2026.12.27 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT"
 ```
 
-Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and enforces a hard 48 KiB (`0xC000`) application size limit.
+Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and fails if the application is larger than 48,128 bytes (47 KiB of the 48 KiB region). `--max-size` sets another limit, and `--without power,can,macros,audio-log` leaves optional parts out. See [the firmware README](../target/n32g031/README.md#leave-parts-out).
+
+The date and time in the version text are those of the last commit that changed the firmware, in UTC. With uncommitted changes they are those of the newest source file. Two builds of the same commit with different options have the same text; the image ID in `F4 05` tells them apart. Build releases from a full clone, because a shallow one can give a later date. `stamp-variant` keeps the date and version number of its input.
 
 ## Verifying update files and USB sticks
 
@@ -129,6 +137,12 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 ```
 
 ### Sound and amplifier
+
+See the [implementation checklist](audio-checklist.md) and [board measurement plan](audio-board-validation.md). A high PB13 indicates a commanded output. To check for silence look at both PB6 and PA13, then check Android volume and the selected source. The MCU cannot sense sound from a speaker.
+
+**Reverse options.** Hardware mute silences every speaker source, including alerts. Reverse gain uses a hardware code with no verified ordering. Both follow the wire and valid reverse inputs from CAN or the host. For a separate, temporary Android option, enable live polling and select **Audio → Lower Android media in reverse**. It follows the physical reverse input in the diagnostic frame and requests transient audio focus on this Android device. The player can lower volume, pause or ignore the request. This feature does not write a volume setting. It releases focus on reverse exit, a reported call or mute, disconnect, or when the app stops. A 3.5 s gap between reports disables the switch. With two-second polling, a short reversal may not be observed.
+
+**Profiles.** Choosing a profile reads the current policy and changes the amplifier delays and selected amplifier flag. It replaces the separate audio options, including gain overrides. Back up first. Restoring an audio backup also restores the complete policy. Policy and audio options use separate verified writes. If the second fails, refresh both before retrying. A successful readback confirms MCU memory. Wait for save status to clear before restarting.
 
 ```sh
 # Why there is no sound, in words

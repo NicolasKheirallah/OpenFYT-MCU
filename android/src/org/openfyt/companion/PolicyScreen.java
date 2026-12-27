@@ -25,6 +25,8 @@ public final class PolicyScreen {
         void onRestoreBackup();
         void onResetStock();
         void onPolicyValidationError(String error);
+        void onReadMacros();
+        void onSetMacro(int slot, int key, int trigger, int action, int arg);
     }
 
     public final LinearLayout root;
@@ -53,6 +55,10 @@ public final class PolicyScreen {
 
     private final M3Components.SliderRow failSafe, overtemp, busSum;
     private final M3Components.SwitchRow delaySingle;
+    private final TextView macroListView;
+    private final android.widget.EditText macroInput;
+    private final View macroSaveBtn, macroReadBtn;
+    private int powerLowHystAdc = 0;
     private boolean dirty = false;
 
     public PolicyScreen(Context ctx, Actions actions) {
@@ -95,7 +101,7 @@ public final class PolicyScreen {
         chipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipRow = new LinearLayout(ctx);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] catNames = {"Power & Sleep", "Thermal & Fan", "Audio & Amp", "Display & RGB", "Steering & Bus"};
+        String[] catNames = {"F1 Power & Sleep", "Thermal & Fan", "Audio & Amp", "Display & RGB", "Steering & Bus"};
         for (int i = 0; i < catNames.length; i++) {
             final int idx = i;
             catChips[i] = new M3Components.FilterChip(ctx, catNames[i], i == 0, v -> selectCategory(idx));
@@ -110,7 +116,7 @@ public final class PolicyScreen {
         // --- Category 0: Power & Sleep ---
         LinearLayout pPower = new LinearLayout(ctx);
         pPower.setOrientation(LinearLayout.VERTICAL);
-        sCrankDs = addSlider(pPower, "Crank-dip ride-through", "Keep head unit alive during starter voltage dips",
+        sCrankDs = addSlider(pPower, "Crank-dip ride-through", "Fallback when F6 ride-through and low debounce are zero",
                 0, 100, 1, 0, v -> v == 0 ? "Stock (0.5 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAccGrace = addSlider(pPower, "ACC-off grace delay", "Wait time before entering sleep after ignition off",
                 0, 120, 1, 0, v -> v == 0 ? "Stock (30 s)" : (v + " s"));
@@ -149,20 +155,20 @@ public final class PolicyScreen {
         // --- Category 2: Audio & Amp ---
         LinearLayout pAudio = new LinearLayout(ctx);
         pAudio.setOrientation(LinearLayout.VERTICAL);
-        sMuteLead = addSlider(pAudio, "Amplifier hold at power-off", "Keep the amplifier on this long after the mute when the ignition goes off",
-                0, 255, 1, 0, v -> v == 0 ? "Stock (0.1 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+        sMuteLead = addSlider(pAudio, "Amplifier hold at power-off", "After ignition loss, low supply, soft off or restart, the longer of this hold and the AMP OFF delay applies",
+                0, 255, 1, 0, v -> v == 0 ? "Stock (0.1 s on power loss, immediate on soft off or restart)" : String.format(Locale.US, "%.1f s", v / 10f));
         sUnmuteLag = addSlider(pAudio, "Unmute delay", "Any set value also applies when Android comes up. Stock then unmutes at once",
                 0, 255, 1, 0, v -> v == 0 ? "Stock (0.9 s, none at Android start)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOnDs = addSlider(pAudio, "AMP ON → unmute delay", "Settle time after enabling external amplifier before unmuting",
                 0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOffDs = addSlider(pAudio, "Mute → AMP OFF delay", "Hold mute before cutting external amplifier power",
                 0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
-        sTempMuteDs = addSlider(pAudio, "Temporary mute duration", "Duration of transient 01 AA 71 pop-suppression mute",
+        sTempMuteDs = addSlider(pAudio, "Temporary mute duration", "01 AA 71 mutes PB6 for this duration. PA13 stays muted 2.05 s longer.",
                 0, 100, 1, 0, v -> v == 0 ? "Stock (2.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sBeepMs = addSlider(pAudio, "Key-beep pulse duration", "Length of tactile panel beep tone",
                 0, 50, 1, 0, v -> v == 0 ? "Stock (60 ms)" : ((v * 10) + " ms"));
         swAmpAlwaysOn = addSwitch(pAudio, "Auto-enable external amplifier trigger",
-                "Turn the amplifier on without a request from Android, 6.5 s after Android starts. An amp-off command still turns it off", false);
+                "Start the amplifier after the host requests state. The default delay is 6.5 s. An explicit AMP OFF overrides this setting.", false);
         swRevMute = addSwitch(pAudio, "Mute speakers in reverse gear",
                 "Mutes all sound in reverse, including parking tones and navigation that play through the speakers", false);
         catPanels[2] = pAudio;
@@ -255,6 +261,35 @@ public final class PolicyScreen {
         delaySingle = addSwitch(pBus, "Delay single tap", "Wait for the double-click window to close", false);
         busSum = addSlider(pBus, "CAN-box checksum", "Checksum rule for framed CAN-box protocols when checking is enabled",
                 0, 4, 1, 0, v -> new String[]{"Sum − 1", "Unchecked", "Sum", "XOR", "~Sum"}[v]);
+
+        // Steering-Wheel Key Macros (F4 06 / 07)
+        LinearLayout macroCard = M3Components.outlinedCard(ctx, M3Tokens.SURFACE_CONTAINER_LOW, M3Tokens.R_LG, 14);
+        macroCard.addView(M3Components.text(ctx, "Steering-Wheel Key Macros (0xF4 06 / 07)", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
+        M3Components.addGap(ctx, macroCard, 6);
+        macroListView = M3Components.monoBlock(ctx, "Tap Read Macros to fetch the 8 steering-key macro slots.");
+        macroCard.addView(macroListView);
+        M3Components.addGap(ctx, macroCard, 8);
+        macroCard.addView(M3Components.text(ctx,
+                "Format: slot(0-7),key(0-17),trigger(1=short 2=long 3=dbl),action(0=free 1=mute 2=fan 3=bl 4=ir 5=ignore 6=remap),arg",
+                M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, false));
+        M3Components.addGap(ctx, macroCard, 6);
+        macroInput = new android.widget.EditText(ctx);
+        macroInput.setHint("e.g. 0,3,2,1,0 (slot 0: key 3 long -> toggle mute)");
+        macroInput.setTextColor(M3Tokens.ON_SURFACE);
+        macroInput.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
+        macroInput.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
+        macroInput.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10));
+        macroCard.addView(macroInput);
+        M3Components.addGap(ctx, macroCard, 8);
+        LinearLayout macroBtns = new LinearLayout(ctx);
+        macroBtns.setOrientation(LinearLayout.HORIZONTAL);
+        macroReadBtn = M3Components.outlinedButton(ctx, "Read Macros", R.drawable.ic_refresh, v -> actions.onReadMacros());
+        macroBtns.addView(macroReadBtn);
+        M3Components.addGap(ctx, macroBtns, 8);
+        macroSaveBtn = M3Components.tonalButton(ctx, "Save Macro Slot", 0, v -> emitMacro());
+        macroBtns.addView(macroSaveBtn);
+        macroCard.addView(macroBtns);
+        pBus.addView(macroCard);
         catPanels[4] = pBus;
 
         for (int i = 0; i < catPanels.length; i++) {
@@ -302,7 +337,7 @@ public final class PolicyScreen {
         return row;
     }
 
-    private void selectCategory(int idx) {
+    void selectCategory(int idx) {
         if (idx == activeCat) return;
         activeCat = idx;
         for (int i = 0; i < catChips.length; i++) {
@@ -417,6 +452,53 @@ public final class PolicyScreen {
         markSynced("Read from MCU");
     }
 
+    public void setPowerLowHystAdc(int hyst) {
+        powerLowHystAdc = Math.max(0, hyst);
+    }
+
+    public void setMacrosSupported(boolean supported) {
+        macroReadBtn.setEnabled(supported);
+        macroSaveBtn.setEnabled(supported);
+        macroReadBtn.setAlpha(supported ? 1f : 0.45f);
+        macroSaveBtn.setAlpha(supported ? 1f : 0.45f);
+        if (!supported) macroListView.setText("Steering macros disabled in this firmware build (--without macros).");
+    }
+
+    public void updateMacros(java.util.List<OpenFytProtocol.MacroEntry> list) {
+        if (list == null || list.isEmpty()) {
+            macroListView.setText("No macro slots returned.");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(list.get(i).describe());
+        }
+        macroListView.setText(sb.toString());
+    }
+
+    private void emitMacro() {
+        String[] p = macroInput.getText().toString().trim().split("[,\\s]+");
+        if (p.length < 4) {
+            actions.onPolicyValidationError("Macro needs slot,key,trigger,action[,arg]");
+            return;
+        }
+        try {
+            int slot = Integer.parseInt(p[0]);
+            int key = Integer.parseInt(p[1]);
+            int trig = Integer.parseInt(p[2]);
+            int act = Integer.parseInt(p[3]);
+            int arg = p.length >= 5 ? Integer.parseInt(p[4]) : 0;
+            if (slot < 0 || slot > 7 || key < 0 || key > 17 || trig < 0 || trig > 3 || act < 0 || act > 6 || arg < 0 || arg > 255) {
+                actions.onPolicyValidationError("Macro value out of range");
+                return;
+            }
+            actions.onSetMacro(slot, key, trig, act, arg);
+        } catch (NumberFormatException e) {
+            actions.onPolicyValidationError("Invalid number in macro");
+        }
+    }
+
     private void emitApply() {
         int flags = (swGamma.isChecked() ? OpenFytProtocol.POLICY_GAMMA : 0)
                 | (swCrankMute.isChecked() ? OpenFytProtocol.POLICY_CRANK_MUTE : 0)
@@ -451,7 +533,7 @@ public final class PolicyScreen {
         candidate[19] = sTempMuteDs.getValue();
         candidate[20] = sBeepMs.getValue();
 
-        String err = OpenFytProtocol.validatePolicyValues(candidate);
+        String err = OpenFytProtocol.validatePolicyValues(candidate, powerLowHystAdc);
         if (err != null) {
             dirtyChip.update(ctx, R.drawable.ic_warning, err,
                     M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER);

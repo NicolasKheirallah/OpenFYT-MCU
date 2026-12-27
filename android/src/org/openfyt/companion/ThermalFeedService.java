@@ -24,6 +24,7 @@ public final class ThermalFeedService extends Service {
     private static final int NOTIF_ID = 4102;
     private static final long INTERVAL_MS = 5000L;
 
+    /** Whether any instance runs, for the switch on the dashboard. Each instance stops its own loop. */
     private static volatile boolean active = false;
 
     public static boolean isRunning() {
@@ -44,35 +45,18 @@ public final class ThermalFeedService extends Service {
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private int lastSentTemp = -1;
-
-    private final Runnable pollTask = new Runnable() {
-        @Override
-        public void run() {
-            if (!active) return;
-            reader.execute(() -> {
-                int temp = ThermalReader.readSocTempC();
-                handler.post(() -> feed(temp));
-            });
-        }
-    };
-
-    private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final PollLoop loop = new PollLoop(handler::postDelayed, ThermalReader::readSocTempC, this::feed, INTERVAL_MS);
+    private String lastNotificationText;
 
     private void feed(int temp) {
-            if (!active) return;
-            SerialLink link = SerialLink.shared(ThermalFeedService.this);
-            if (!link.isConnected()) link.connectFirstUsb();
-            if (temp >= 0 && link.isConnected()) {
-                link.send(OpenFytProtocol.cmdSocTemp(temp));
-                if (temp != lastSentTemp) {
-                    lastSentTemp = temp;
-                    updateNotification("SoC " + temp + " °C · Feeding MCU every 5s");
-                }
-            } else if (temp >= 0) {
-                updateNotification("SoC " + temp + " °C · Waiting for USB-UART");
-            }
-            handler.postDelayed(pollTask, INTERVAL_MS);
+        SerialLink link = SerialLink.shared(this);
+        if (!link.isConnected()) link.connectFirstUsb(false);
+        if (temp >= 0 && link.isConnected()) {
+            link.send(OpenFytProtocol.cmdSocTemp(temp));
+            updateNotificationIfChanged("SoC " + temp + " °C · Feeding MCU every 5s");
+        } else if (temp >= 0) {
+            updateNotificationIfChanged("SoC " + temp + " °C · Waiting for USB-UART");
+        }
     }
 
     @Override
@@ -84,6 +68,7 @@ public final class ThermalFeedService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            BootReceiver.setEnabled(this, false);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -106,16 +91,15 @@ public final class ThermalFeedService extends Service {
                 return START_NOT_STICKY;
             }
         }
-        handler.removeCallbacks(pollTask);
-        handler.post(pollTask);
+        loop.start();
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
         active = false;
+        loop.stop();
         handler.removeCallbacksAndMessages(null);
-        reader.shutdown();
         // With no screen open nothing else would release the adapter.
         if (!MainActivity.alive) SerialLink.shared(this).close();
         super.onDestroy();
@@ -160,7 +144,9 @@ public final class ThermalFeedService extends Service {
         return b.build();
     }
 
-    private void updateNotification(String text) {
+    private void updateNotificationIfChanged(String text) {
+        if (text.equals(lastNotificationText)) return;
+        lastNotificationText = text;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTIF_ID, buildNotification(text));

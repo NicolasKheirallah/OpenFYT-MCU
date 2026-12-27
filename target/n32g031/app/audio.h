@@ -9,6 +9,7 @@ bool audio_options_valid(const AudioOptions *options);
 /* The ignition is on and nothing is on its way down. Only then may the amplifier start. */
 bool audio_up(const Core *c);
 /* The gain for the present source, call and gear. */
+bool audio_reverse(const Core *c);
 uint8_t audio_gain(const Core *c);
 /* Milliseconds between the host's state request and the amplifier. */
 uint32_t audio_amp_delay(const Core *c);

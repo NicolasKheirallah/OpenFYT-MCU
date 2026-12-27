@@ -7,6 +7,8 @@
 
 enum { LINE=200, SENT=16384, WORDS=48, LIMIT=86400000 };
 static const char *const phases[]={"off","supply","host","run","ask","confirm","settle","suspend","sleep","deep","wake"};
+static const char *const ipm_names[]={"off","starting","running","cranking","retained_accessory","suspend_pending",
+    "fast_sleep","deep_sleep","low_battery_shutdown","wake","fault_recovery"};
 static const char *const names[]={"supply","host","key","a8","sound","panel","acc","fan","sleep","mute","amp","antenna","beep","gain0","gain1"};
 
 typedef struct {
@@ -76,6 +78,7 @@ static void tick(Run *r) {
     Power before=r->core.power;
     if(r->host) answer(r);
     core_tick(&r->core,&r->in);
+    r->in.supply_sampled=false;
     if(r->trace_audio) audio_edges(r,false);
     r->core.out.save=false; r->core.out.infrared=0;
     for(int v;(v=core_host_tx(&r->core))>=0;) {
@@ -183,7 +186,13 @@ static const char *execute(Run *r, char **word, unsigned count, bool *held) {
         if(!value(word[3],10,100,&n)) return "0 to 100";
         *held=r->core.out.backlight==n; return 0;
     }
-    if(!strcmp(what,"supply") && count==3) { if(!value(word[2],10,255,&n)) return "0 to 255"; r->in.supply=(uint8_t)n; return 0; }
+    if(!strcmp(what,"supply") && count==3) { if(!value(word[2],10,255,&n)) return "0 to 255"; r->in.supply=(uint8_t)n; r->in.supply_sampled=true; return 0; }
+    if(!strcmp(what,"bus_wake") && count==3) return flag(word[2],&r->in.bus_wake) ? 0 : "on or off";
+    if(!strcmp(what,"expect") && count==4 && !strcmp(word[2],"ipm")) {
+        for(unsigned i=0;i<sizeof ipm_names/sizeof *ipm_names;++i)
+            if(!strcmp(word[3],ipm_names[i])) { *held=r->core.pm.logical==i; return 0; }
+        return "unknown ipm state";
+    }
     if(!strcmp(what,"steering") && count==4) {
         if(!value(word[2],10,CHANNELS-1,&k) || !value(word[3],10,255,&n)) return "channel and level";
         r->in.steering[k]=(uint8_t)n; return 0;
@@ -193,7 +202,8 @@ static const char *execute(Run *r, char **word, unsigned count, bool *held) {
         Settings kept=r->core.set; uint32_t now=r->core.now;
         core_init(&r->core,&kept,"scenario");
         r->core.now=now; r->core.since=now;
-        r->alive_at=now; r->length=r->answered=0;
+        r->core.pm.sec_at=now; r->core.pm.trend_at=now; r->core.pm.sec_primed=true;
+        r->alive_at=now; r->length=r->answered=r->bus_sent_len=0;
         say(r,"reset"); return 0;
     }
     if(!strcmp(what,"expect") && count==4 && !strcmp(word[2],"power")) {

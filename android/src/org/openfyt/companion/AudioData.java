@@ -105,6 +105,27 @@ final class AudioData {
         return out;
     }
 
+    // A changed flag must not revert a different switch set by another client.
+    static int[] mergeFlags(int[] baseline, int[] edited, int[] current, int index) {
+        int[] out = merge(baseline, edited, current);
+        int changed = baseline[index] ^ edited[index];
+        out[index] = (current[index] & ~changed) | (edited[index] & changed);
+        return out;
+    }
+
+    static int[] mergeOptions(int[] baseline, int[] edited, int[] current) {
+        int[] out = mergeFlags(baseline, edited, current, FLAGS);
+        // A slot is one (source, gain) pair. Mixing bytes can change the wrong source.
+        for (int i = 0; i < CALL_GAIN; i += 2) {
+            boolean ours = edited[i] != baseline[i] || edited[i+1] != baseline[i+1];
+            boolean theirs = current[i] != baseline[i] || current[i+1] != baseline[i+1];
+            if (ours && theirs && (current[i] != edited[i] || current[i+1] != edited[i+1])) return null;
+            if (out[i+1] != 0) for (int j = 0; j < i; j += 2)
+                if (out[j+1] != 0 && out[j] == out[i]) return null;
+        }
+        return out;
+    }
+
     static List<String> warnings(int[] policy, int[] v) {
         List<String> w = new ArrayList<>();
         if (policy != null && policy.length >= 21) {
@@ -176,7 +197,7 @@ final class AudioData {
         long before = -1;
         for (Entry e : list) {
             s.append(String.format(Locale.US, "%10.3f s  ", e.ms / 1000.0));
-            s.append(before < 0 ? "          " : String.format(Locale.US, "+%-9d", e.ms - before)).append(text(e)).append('\n');
+            s.append(before < 0 ? "          " : String.format(Locale.US, "+%-9d", (e.ms - before) & 0xFFFFFFFFL)).append(text(e)).append('\n');
             before = e.ms;
         }
         return s.length() > 0 ? s.toString() : "No changes recorded";
@@ -196,6 +217,11 @@ final class AudioData {
     private static String reading(byte b) { return (b & 255) == 255 ? "none" : "ADC " + (b & 255); }
 
     /** Everything that keeps the sound off, in plain sentences. */
+    static boolean canDuck(DiagSnapshot d) {
+        return d != null && d.extendedAudio && d.acc() && d.reverse() && d.call == 0
+                && d.unmuted() && !d.secondMute() && (d.audioFlags & 7) == 0 && d.muteReason == 0;
+    }
+
     static List<String> why(DiagSnapshot d) {
         List<String> s = new ArrayList<>();
         if (d == null) { s.add("Unknown. Connect the USB-UART adapter and refresh."); return s; }

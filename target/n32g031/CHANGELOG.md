@@ -1,13 +1,26 @@
 # OpenFYT MCU Firmware Changelog
 
-All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF5`), flash storage, emulator, and bench tools.
+All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
-## [Unreleased]
+## [mcu-v0.5.0] - 2026-12-27
+
+### CAN review fixes
+- **Firmware version is now `V:0.5`** (`build.py` `RELEASE`), so images read `..._V:0.5_OpenFYT`.
+- **Corrupted length byte no longer stalls later frames:** when a long expected length is followed by checksum-valid frames, the parser resynchronises at once instead of waiting 29–47 ms.
+- **`FD`/`FC`/`FE` frames with a 16-bit checksum** are kept whole (they were split one byte short and arrived about 2 ms late).
+- **Black-box log gains `EVT_BUS_DROP` (18) and `EVT_BUS_BAD` (19)** for RX/TX queue drops and damaged frames, once per rearm. `EVT_BUS_ERR` is unchanged.
+- **`F2` reports the real hardware baud** instead of the requested one while a baud change is pending.
+- **`BUS_TX_LIMIT` raised from 640 to 896 bytes** to absorb bursts on a busy line. A box sending non-stop at 115200 can still exceed the host link; use the `F5 05` dedup/drop filters.
+- **Under `POLICY_BUS_CHECK`, an incomplete frame is given up to 60 ms** before it is dropped, so a flash-write stall mid-frame no longer loses it.
+- **`core_bus_reset` counts all discarded bytes**, not only complete frames.
+- **Stock opcodes `74` and `E4`** are accepted and stored (`media_raw`, `media_time`, `e4_arg`), with no output and no pin change. The stock side effects were not reproduced because nothing shows what they do. Opcodes `40`, `42`, `43` are empty in stock and stay ignored.
+- **`control.py`:** decodes 16-bit-checksum `FD` frames and the new events, shows `bus_sum` modes `xor` and `~sum`, and reports a CAN link state (`no_data`, `android_silent`, `tx_pin_off`, `fault`, `active`) in `diag`.
+- **Tests:** FD frames of both checksum widths, corrupted length recovery, the new events, the reported baud, other frame formats, ignition return during the shutdown question, and discarded early TX bytes not counted as sent. `compare.py` now treats lines driven together on wake as unordered.
 
 ### Added
 - **PVD flash-write voltage gate:** Enabled N32G031 PVD (~2.7 V) in `board.c` so `flash_erase()` and `flash_program()` refuse writes during brownout.
 - **68-byte `0xF2` extended audio diagnostics:** Appended bytes `58..67` (`audio_flags`, `amp_state`, `source`, `call`, `amp_remaining`, `pa13_remaining`, `pa13_cause`, `settings_state`) in `send_diag()`.
-- **Expanded `0xF4 02` capability mask:** Raised to `0x007FFFFF` (bits `0..22`) covering post-v0.4 audio/safety features plus `0xF5` CAN extensions, protocol profiles/auto-ACK, `F1 06` vehicle state bridge, and MCU CAN signal rules/traffic shaping.
+- **Expanded `0xF4 02` capability mask:** Raised to `0x00FFFFFF` (bits `0..23`) covering post-v0.4 audio/safety features plus `0xF5` CAN extensions, protocol profiles/auto-ACK, `F1 06` vehicle state bridge, MCU CAN signal rules/traffic shaping, audio options and log, and `0xF6` power management. A build that leaves parts out clears their bits.
 - **Full CAN-bus (`USART2`) protocol & hardware overhaul (`0xF5`, `0xF1 06`):**
   - **100% FYT CAN-box wire protocol coverage:** Profiles `0..12` (`Auto`, `2E`, `5A A5`, `AA 55 [L,T]/[T,L]`, `55 AA [L,T]/[T,L]`, `FD/FC/FE`, `Raw`, `SLCAN`, `A5 5A`, `STX..ETX`, and OpenFYT compact binary CAN-FD `AA FD` with CRC-8 SMBus); smart `Auto` `[L,T]`/`[T,L]` disambiguation; `bus_sum` `0..4` (`sum-1`, unchecked, `sum`, `XOR`, `~sum`); `USART2` `1200..921600` bps and `8N1`/`8E1`/`8O1`/`8N2`; `BUS_RX_SIZE` expanded to `264 B`.
   - **Silicon & transport hardening:** `bus_handler()` `RXDNE`+error ISR-storm guard (`ERRIEN` mask/re-arm), DMA CH4 `HTXF4`+`TXCF4` IRQ (`dma_bus_handler`, IRQ 10) monotonic multi-wrap overflow tracking, `USART1` `IDLEIEN` (`host_handler`, IRQ 16) low-latency WFI wakeup, zero-copy single-ring `bus_tx` (reclaiming 64 B SRAM), atomic `UART1` status clear, 4-slot `0x67` baud queue, 15 ms tick-based `PA14` `TXC` wait, Hi-Z `PA14`/`PA15` dark-sleep hygiene (with `CAN_FLAG_PA14_LOW_SLEEP` opt-in), `PWR_ASK`..`PWR_SUSPEND` bidirectional ACK forwarding, DMA HWM tracking, early SWD-window TX discard accounting, and stack-local cold-start `Settings` load.
@@ -16,32 +29,71 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
   - **CLI, bench & emulator upgrades:** Added `can-*` commands (including `can-loopback`, `can-filter`, `can-rule`, `can-replay`) and full protocol decoders to `control.py`; added `0xE9` CAN analysis and timestamped `0xFF` ACK RTT latency stats (`min`/`median`/`max`/`p99`) to `bench.py`; modeled `RXDNE` hold, peer-baud `FE`, `HTXF4`/DMA IRQ 10, `USART1` IDLE IRQ 16, and `VirtualCanBox` (100 ms ACK timeout / 4× retries) in `machine.py`; added `scenarios/can.txt` and expanded `core_test.c`, `bus_test.py`, `control_test.py`, and `bench_test.py`.
 - **Flash wear telemetry:** Added `saves` counter in `Core`, appended to `0xF4 05` status replies (23 bytes total).
 - **Extended protocol & features:** Atomic whole-policy write (`0xF1 04`), explicit idempotent user mute (`0xF1 05`), explicit `F1 FF` NACK replies, steering-wheel key macros (`0xF4 06`/`07`), raw settings readout (`0xF4 08`), wide 32-bit uptime black-box (`0xF3 02`), `EVT_OVERTEMP`, host UART1 error counters, fault `IPSR`/`SP` capture, and `ILL` Schmitt hysteresis.
-- **Bench tooling & emulator fidelity:** Modeled `PWR` PVD and configurable flash-erase latency (`erase_ms`) in `machine.py`; added `--jsonl <file>` structured capture logging to `control.py`; added `size_budget` (40 KiB soft / 48 KiB hard), `pvd_blocks_flash`, `erase_latency_rx`, `TIM3`/`TIM8` sleep checks, 228 B ↔ 260 B settings downgrade matrix, malformed-frame fuzzing, and 49.7-day tick-wrap tests.
+- **Bench tooling & emulator fidelity:** Modeled `PWR` PVD and configurable flash-erase latency (`erase_ms`) in `machine.py`; added `--jsonl <file>` structured capture logging to `control.py`; added `size_budget`, `pvd_blocks_flash`, `erase_latency_rx`, `TIM3`/`TIM8` sleep checks, 228 B ↔ 260 B settings downgrade matrix, malformed-frame fuzzing, and 49.7-day tick-wrap tests.
 
+- **Power management (`0xF6`, `power_mgr.c`, feature bit `23`):** Retained accessory power, sleep profiles, supply calibration, crank and wake-loop protection, statistics and history. Stock behavior until configured. See [docs/power-management.md](../../docs/power-management.md). Checked in the model only.
 - **Audio options, timeline and counters:** `0xF4 09`–`0C`, `F2` bytes `68..69`, feature bit `22`, `audio.c`. Gain per source, call and reverse, mutes around gain and source changes, amplifier start, rest and restart delays. All off by default. Checked in the model only.
+- **GCC build:** `build.py --compiler gcc` (or `OPENFYT_COMPILER=gcc`) builds with `arm-none-eabi-gcc -Os`, without LTO. Clang `-Oz` stays the default. Emulator only.
+- **Smaller image:** About 1.4 KB less with Clang (47,672 to 46,236 bytes when it was made). The start-up CRC table is now made in the idle receive buffers instead of stored in flash (about 2.5 ms slower to start in the model), power-manager constants fill the space before the image fields, and both builds use `-fshort-enums`.
+- **Settings built into the image:** `build.py --settings FILE` puts chosen `policy`, `audio`, `power`, `can` and `macros` settings into the image, so no link to the controller is needed to set them. See `settings.example.json` and "Build your settings into the image" in the README.
+  - The unit applies them once, at the first start, and keeps what is changed later until an image with other settings comes. Learned keys, brightness and the voltage calibration are not touched.
+  - The build refuses unknown names and values out of range. A power cut leaves the old settings or the new, never a mix.
+  - They take up to about 370 bytes, and the code for them 52 bytes in an image without settings. The health report has a new storage state `5`, and a record with the mark is 412 bytes, which older builds do not read.
+  - New tests `n32g031-preset` and `n32g031-preset-image`. Checked in host tests and the model only.
+- **Optional parts and a size limit:** `build.py --without power,can,macros,audio-log` (or `all`) leaves parts out. With Clang the full image is 47,528 bytes, and leaving a part out frees 4,608 (`power`), 5,628 (`can`), 420 (`macros`) or 1,148 (`audio-log`) bytes, 11,596 in all. Everything is included by default.
+  - Without a part the firmware behaves as with that part's settings at zero, its requests get no answer and its `F4 02` bits are clear. Settings stored for it stay in flash for a later build.
+  - The build fails above 48,128 bytes (47 KiB of the 48 KiB region) and then leaves no image behind. `--max-size` sets another limit.
+  - New tests `n32g031-features` and `n32g031-features-image` compare the trimmed builds with the full one. Checked in host tests and the model only.
 - **`control.py` sound commands:** `why`, `audio-trace`, `audio-stats`, `audio-config`, `audio-test`.
 
 ### Fixed
+- **Power and sleep state (audit PWR-001, 002, 005, 006, CAN-002, 004; host tests and emulator only):**
+  - Calibrated voltage limits are now applied. Before, a cut-off above about 9.3 V was accepted but replaced by about 5.6 V. **Limits already stored take effect after the update.** A pair that the calibration cannot represent is refused.
+  - `F1 01` and `F1 04` check the policy against the power policy, so an accepted write can no longer make the stored settings invalid. A stored record with one bad part loses only that part.
+  - A CAN acknowledgement still due when the unit falls asleep no longer keeps the controller from halting.
+  - A door opened before sleep no longer shortens the run after a wake by the CAN box.
+  - The CAN silence watchdog counts from the ignition and not from before sleep, and any received byte ends the alarm, also in the raw profile.
+  - A CAN burst that the wake-loop guard refuses is counted once and does not wake the unit later.
+- **Second part of the audit (PWR-003, PWR-004, CAN-001, CAN-003, REL-001; host tests and emulator only):**
+  - One low supply reading in sleep no longer forces deep sleep and so a cold start. It takes three samples in a row, and after a low one the next follow every second.
+  - With retained power on, the sound no longer drops for 4.4 s after ignition-off. Without it the sound still stops at once.
+  - The fallback CAN acknowledgement counts from the first unanswered frame. Before, it was never sent while frames kept arriving faster than the delay.
+  - A test now limits the processor time for malformed CAN input.
+  - The version text carries the date and time of the last commit that changed the firmware. Before, every build had the same one. `stamp-variant` keeps the date and number of its input and refuses an image with a custom text.
 - The backlight stayed nearly off after a suspend and wake, because the duty was not written again.
 - After reverse the real source or call is reported instead of "none".
 - As in the original: sources, calls and soft off are ignored in reverse, a user mute is lifted for reverse, a supply dip counts for at least 1.1 s, and a beep within 0.1 s of the last is ignored.
 - The amplifier no longer starts on a command that arrives while power is going.
+- CAN-box fixes (verified in C unit tests and emulator; not tested on hardware):
+  - CAN signal rules for handbrake and reverse now expire after 5 s of silence and clear on ignition off; handbrake reporting is fail-closed with the physical wire.
+  - CAN SWC rules now recognize key-code `0` releases, and the stuck-key guard latches without re-reporting a held key.
+  - Immediate auto-ACK now uses a counted dedup window so back-to-back host `0xFF` ACKs do not put extra ACKs on the wire.
+  - `F5 08` auto-baud locks only on checksum-valid frames with zero new framing errors and queries a quiet box after 150 ms.
+  - `POLICY_BUS_CHECK` scales flush timeouts at low baud rates (e.g. 1200 bps) and tolerates mid-frame stalls up to 60 ms without dropping frames.
+  - `FD/FC/FE` frames with 16-bit checksums (`len+2`) are framed and validated whole without leaving a trailing checksum byte behind, and `core_bus_reset()` accounts for discarded raw/unframed bytes.
+
+- Power, settings and CAN-box fixes (model and emulator only):
+  - With a wide `low_hyst_adc` the supply had to reach 140 counts to end the low state, more than a 12 V battery gives. The limit is now 115.
+  - Writing an unchanged value with `F4 01`, `F4 07`, `F5 04`-`07`, `F6 03`, `F6 08` or `F6 0B` no longer erases flash.
+  - A save is no longer started below the supply threshold in force when calibration raises it above 64.
+  - `F4 03` during `F5 08` no longer stalls the baud search.
+  - A door that stays open after ignition off counts as one door event, not one for every CAN frame.
+  - An expired wake lock no longer blocks CAN wake-ups again after about 25 days.
+  - The last byte of `F5 00` is written explicitly as `0`.
 
 ### Changed
+- **Less stack at start:** `core_init` clears the controller state in place. Building an empty copy on the stack first ran into other memory in a development build.
+- **Stock comparison:** `compare.py` also compares CAN-box receive bytes, more frame types and baud rates. It accepts the known timing differences and ignores the order of lines released or restored together for sleep.
+- **Less work per millisecond (cycle model, not measured on hardware):** asleep 4,777 to 3,149 cycles a millisecond of the 8,000 available. A damaged 300-byte host frame takes 1 ms instead of 12. A 252-byte CAN-box frame takes 4.5 ms of processing instead of 33, and one full of start bytes 54 ms instead of 826, because the search for a real frame behind a damaged length only runs when one can have ended. Costs about 460 bytes of flash and 32 of RAM.
 - **Sleep power management:** Quiesced `TIM3` and `TIM8` PWM timers and gated their RCC clocks in `slow_down()`, restoring them in `speed_up()`.
 - **Two-step `0xF4 04` bench confirmation:** First call arms and replies `F4 04 02`; a matching second call within 5 s commits confirmation.
 - **Settings persistence:** Added flash save throttling/retry and older-page fallback while keeping learned steering keys intact.
 - **`control_test.py`:** Handled sandboxed PTY `os.ttyname()` errors cleanly.
 
 ### Known issues
-Found in a CAN-box review on 2026-12-27. Reproduced with a C harness on `core.c`; not tested on hardware. The first four need a CAN signal rule or auto-ACK to be configured.
-- A handbrake state taken from a CAN signal rule never expires and overrides the wire: after the wire is released and the CAN-box goes silent, the host is still told the car is parked.
-- A reverse state taken from a CAN signal rule latches: the camera stays in reverse if the CAN-box goes silent, even after an ignition cycle.
-- An SWC rule misses a release sent as key code `0`, so the next press of that key is ignored.
-- With the stuck-key guard on, a key held for 15 s is reported 3 times.
-- Immediate auto-ACK suppresses only one host `0xFF` per window: 2 frames and 2 host ACKs put 3 ACKs on the wire.
-- `F5 08` auto-baud can lock after one frame with a bad checksum, and fails on a CAN-box that is quiet.
-- With `POLICY_BUS_CHECK` on, frames are dropped at 1200 baud, and a frame split by a 40 ms stall is dropped.
+- CAN input full of frame-start bytes still costs about 12 times as much processor time as an ordinary frame in the cycle model (54 against 4.5 ms for 252 bytes). The audit inputs now stay below 500 instructions a byte on average.
+
+Unconfirmed on a vehicle: the sticky CAN volume key fix on the Saab 9-5 Raise box, and electrical noise / clock accuracy at high baud rates.
 
 ## [mcu-v0.4.0] - 2026-12-26
 

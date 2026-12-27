@@ -30,6 +30,8 @@ public final class UpdateValidator {
         public final int totalSize;
         public final int appSize;
         public final int blocks;
+        /** What F4 05 reports while this image runs, or -1 for a stock image. */
+        public final long imageId;
         public final String sha256;
         public final String family;
         public final String product;
@@ -38,13 +40,14 @@ public final class UpdateValidator {
         public final List<String> warnings;
 
         Result(boolean valid, boolean hasL7870, boolean isOpenFyt, int totalSize, int appSize, int blocks,
-               String sha256, String family, String product, String version, String error, List<String> warnings) {
+               long imageId, String sha256, String family, String product, String version, String error, List<String> warnings) {
             this.valid = valid;
             this.hasL7870 = hasL7870;
             this.isOpenFyt = isOpenFyt;
             this.totalSize = totalSize;
             this.appSize = appSize;
             this.blocks = blocks;
+            this.imageId = imageId;
             this.sha256 = sha256;
             this.family = family;
             this.product = product;
@@ -56,8 +59,7 @@ public final class UpdateValidator {
 
     private UpdateValidator() {}
 
-    public static boolean signed(File file, String key) {
-        File signature = new File(file.getPath() + ".sig");
+    public static boolean signed(File file, File signature, String key) {
         if (key.isEmpty() || signature.length() == 0 || signature.length() > 1024 || file.length() > 49153)
             return false;
         try {
@@ -141,6 +143,7 @@ public final class UpdateValidator {
         if (!version.contains("E60") && !isOpenFyt) warnings.add("Version lacks E60 tag");
         int blocks = (appLen + BLOCK - 1) / BLOCK;
         return new Result(hasL7870, hasL7870, isOpenFyt, data.length, appLen, blocks,
+                isOpenFyt ? u32le(data, CHECK_END - 4) : -1,
                 sha256Hex(data), family, product, version, hasL7870 ? null : "Missing _L7870_ platform tag", warnings);
     }
 
@@ -158,6 +161,8 @@ public final class UpdateValidator {
         }
         if (installed.contains("E60") && !candidate.contains("E60")) {
             out.add("Installed MCU has E60 (360° camera) tag, but candidate file lacks E60");
+        } else if (candidate.contains("E60") && !installed.contains("E60")) {
+            out.add("Candidate file has E60 (360° camera) tag, but installed MCU lacks E60");
         }
         String instDate = dateOf(installed), candDate = dateOf(candidate);
         if (instDate != null && candDate != null && candDate.compareTo(instDate) < 0) {
@@ -166,7 +171,8 @@ public final class UpdateValidator {
         return out;
     }
 
-    private static String branchOf(String ver) {
+    /** The part before _53_, such as NOR or SHTU, or null. */
+    static String branchOf(String ver) {
         int idx = ver.indexOf("_53_");
         if (idx <= 0) return null;
         int start = ver.lastIndexOf(' ', idx);
@@ -174,13 +180,13 @@ public final class UpdateValidator {
     }
 
     private static String dateOf(String ver) {
-        if (ver.length() < 10) return null;
-        String d = ver.substring(0, 10);
-        return d.matches("\\d{4}\\.\\d{2}\\.\\d{2}") ? d : null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^\\d{4}\\.\\d{2}\\.\\d{2}( \\d{2}:\\d{2}:\\d{2})?").matcher(ver);
+        return m.find() ? m.group() : null;
     }
 
     private static Result fail(String err) {
-        return new Result(false, false, false, 0, 0, 0, "", "", "", "", err, new ArrayList<>());
+        return new Result(false, false, false, 0, 0, 0, -1, "", "", "", "", err, new ArrayList<>());
     }
 
     private static boolean matchesAt(byte[] data, int off, byte[] needle) {

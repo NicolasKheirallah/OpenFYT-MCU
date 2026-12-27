@@ -9,8 +9,8 @@ enum { STORE_PAGES=4, STORE_PAGE=512, STORE_VERSION=1 };
 #ifndef STORE_BASE
 #define STORE_BASE 0x0800E000u
 #endif
-/* IMPORTED is only reported: this start converted the original firmware's settings. */
-typedef enum { STORE_EMPTY, STORE_OK, STORE_FAILED, STORE_FOREIGN, STORE_IMPORTED } StoreStatus;
+/* Only reported: this start converted the original firmware's settings, or applied those built into the image. */
+typedef enum { STORE_EMPTY, STORE_OK, STORE_FAILED, STORE_FOREIGN, STORE_IMPORTED, STORE_PRESET } StoreStatus;
 StoreStatus store_load(Settings *settings);
 /* No complete record of any version. EMPTY alone only means none that this one can read. */
 bool store_blank(void);

@@ -19,6 +19,8 @@ public final class BlackboxScreen {
         void onRefreshBlackbox();
         void onClearCanCounters();
         void onCopyBlackbox(String report);
+        void onBenchConfirm(long imageId);
+        void onDumpRawSettings();
     }
 
     public final LinearLayout root;
@@ -28,9 +30,11 @@ public final class BlackboxScreen {
     private final M3Components.StatusChip faultChip;
     private final TextView faultRegistersView;
     private final TextView uartErrView;
+    private final TextView hostStatusView;
     private final TextView featureMaskSub;
     private final LinearLayout capabilityChipsHost;
     private final TextView featureVersionView;
+    private final LinearLayout benchConfirmBtn;
     private final LinearLayout timelineHost;
     private final TextView timelineCountLabel;
 
@@ -67,6 +71,9 @@ public final class BlackboxScreen {
         M3Components.addGap(ctx, faultCard, 10);
         uartErrView = M3Components.tabularText(ctx, "UART2 bus errors (ORE/FE/NE): —", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         faultCard.addView(uartErrView);
+        hostStatusView = M3Components.tabularText(ctx, "Host UART1 (ORE/FE/OVF): — · Reset flags: — · Save failures: —", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        hostStatusView.setPadding(0, M3Tokens.dp(ctx, 4), 0, 0);
+        faultCard.addView(hostStatusView);
         left.addView(faultCard);
 
         M3Components.addGap(ctx, left, 12);
@@ -100,6 +107,17 @@ public final class BlackboxScreen {
         btnRow.addView(btnSpacer);
         btnRow.addView(M3Components.outlinedDangerButton(ctx, "Reset Bus Counters", 0, v -> confirmClearCan()));
         left.addView(btnRow);
+
+        M3Components.addGap(ctx, left, 8);
+        LinearLayout maintRow = new LinearLayout(ctx);
+        maintRow.setOrientation(LinearLayout.HORIZONTAL);
+        maintRow.setGravity(Gravity.CENTER_VERTICAL);
+        benchConfirmBtn = M3Components.tonalButton(ctx, "Confirm Trial (F4 04)", 0, v -> confirmBenchTrial());
+        M3Components.setPillButtonEnabled(benchConfirmBtn, false);
+        maintRow.addView(benchConfirmBtn);
+        M3Components.addGap(ctx, maintRow, 8);
+        maintRow.addView(M3Components.outlinedButton(ctx, "Dump Raw Settings (F4 08)", 0, v -> actions.onDumpRawSettings()));
+        left.addView(maintRow);
 
         columns.addView(left);
 
@@ -174,10 +192,53 @@ public final class BlackboxScreen {
     }
 
     private OpenFytProtocol.StatusReport lastStatus;
+    private OpenFytProtocol.HealthReport lastHealth;
+
+    public void updateHealth(OpenFytProtocol.HealthReport h) {
+        lastHealth = h;
+        refreshBenchConfirm();
+    }
 
     public void updateStatus(OpenFytProtocol.StatusReport st) {
         lastStatus = st;
+        hostStatusView.setText(String.format(Locale.US,
+                "Host UART1 ORE %d · FE %d · OVF %d · Reset 0x%02X · Save fails %d · ID %08X",
+                st.uartOre, st.uartFe, st.uartOvf, st.resetFlags, st.saveFailures, st.imageId));
+        refreshBenchConfirm();
         if (lastBlackbox != null) updateBlackbox(lastBlackbox);
+    }
+
+    private void refreshBenchConfirm() {
+        boolean onTrial = lastHealth != null && lastHealth.hasTrial && (lastHealth.trialState & 0x7F) != 1;
+        M3Components.setPillButtonEnabled(benchConfirmBtn, onTrial && lastStatus != null);
+    }
+
+    private void confirmBenchTrial() {
+        if (lastStatus == null) return;
+        final long id = lastStatus.imageId;
+        new AlertDialog.Builder(ctx)
+                .setTitle("Bench-Confirm Trial Image?")
+                .setMessage(String.format(Locale.US,
+                        "Ends trial mode for image ID %08X using two-step F4 04 confirmation. "
+                        + "Use only on a bench: this vouches for a host link that has not proven itself.", id))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Confirm Image", (d, w) -> actions.onBenchConfirm(id))
+                .show();
+    }
+
+    public void showRawSettings(byte[] payload) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 2; i < payload.length; i++) {
+            if (i > 2) sb.append((i - 2) % 16 == 0 ? '\n' : ' ');
+            sb.append(String.format(Locale.US, "%02X", payload[i] & 0xFF));
+        }
+        String hex = sb.toString();
+        new AlertDialog.Builder(ctx)
+                .setTitle("Raw MCU Settings (F4 08, " + (payload.length - 2) + " B)")
+                .setMessage(hex)
+                .setPositiveButton("Copy Hex", (d, w) -> actions.onCopyBlackbox(hex))
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     public void updateBlackbox(OpenFytProtocol.BlackboxLog bb) {
@@ -235,7 +296,7 @@ public final class BlackboxScreen {
         } else if ("MUTE".equals(name)) {
             badgeBg = e.arg == 0 ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.SECONDARY_CONTAINER;
             badgeFg = e.arg == 0 ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_SECONDARY_CONTAINER;
-        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "BUS_LOST".equals(name) || "BUS_BAUD".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name)) {
+        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "BUS_LOST".equals(name) || "BUS_BAUD".equals(name) || "BUS_DROP".equals(name) || "BUS_BAD".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name)) {
             badgeBg = M3Tokens.WARNING_CONTAINER;
             badgeFg = M3Tokens.ON_WARNING_CONTAINER;
         } else if ("BOOTLOADER".equals(name) || "OVERTEMP".equals(name)) {
@@ -282,6 +343,8 @@ public final class BlackboxScreen {
         if ("BUS_ERR".equals(name)) return OpenFytProtocol.decodeBusErrArg(arg);
         if ("BUS_LOST".equals(name)) return "Silent for " + arg + " s";
         if ("BUS_BAUD".equals(name)) return (arg * 1200) + " bps";
+        if ("BUS_DROP".equals(name)) return OpenFytProtocol.decodeBusDropArg(arg);
+        if ("BUS_BAD".equals(name)) return "Damaged frames ×" + arg;
         if ("CRANK_MUTE".equals(name)) return M3Components.formatSupplyVolts(arg) + " dip";
         if ("AMP".equals(name)) return OpenFytProtocol.decodeAmpReason(arg);
         if ("MUTE".equals(name)) return OpenFytProtocol.decodeMuteReason(arg);

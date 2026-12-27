@@ -50,6 +50,7 @@ public final class DashboardScreen {
     }
     private final Context ctx;
 
+    final TextView intelligent;
     // Tile 1: Power & Uptime
     private final TextView powerValue, powerSub;
     private final M3Components.StatusChip powerChip;
@@ -80,6 +81,7 @@ public final class DashboardScreen {
     private final M3Components.SegmentedToggle antToggle;
     private final M3Components.SegmentedToggle fanToggle;
     private final TextView[] gainButtons = new TextView[4];
+    private final TextView gainLbl;
     private final M3Components.SliderRow brightnessSlider;
 
     // Collapsible Raw Diagnostics with animated vector chevron
@@ -89,8 +91,10 @@ public final class DashboardScreen {
     private boolean rawExpanded = false;
 
     private String lastMcuVersion = "";
+    private String lastFanModeLabel = null;
     private OpenFytProtocol.HealthReport lastHealth;
     private OpenFytProtocol.DiagSnapshot lastDiag;
+    private OpenFytProtocol.CanStatus lastCan;
     private final Map<Integer, String> mainSignals = new TreeMap<>();
 
     public DashboardScreen(Context ctx, Actions actions) {
@@ -115,6 +119,10 @@ public final class DashboardScreen {
         powerCard.addView(powerValue);
         powerSub = M3Components.tabularText(ctx, "Connect USB-UART or tap Refresh for live MCU health", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         powerCard.addView(powerSub);
+        intelligent = M3Components.text(ctx, "Power  ›", 16, M3Tokens.PRIMARY, true);
+        intelligent.setMinimumHeight(M3Tokens.dp(ctx, 52));
+        intelligent.setGravity(Gravity.CENTER_VERTICAL);
+        powerCard.addView(intelligent);
         row1.addView(powerCard);
 
         // Tile 2: Thermal & Fan
@@ -168,7 +176,7 @@ public final class DashboardScreen {
         canValue = M3Components.tabularText(ctx, "—", M3Tokens.TYPE_DISPLAY_SM, M3Tokens.ON_SURFACE, true);
         canValue.setPadding(0, M3Tokens.dp(ctx, 8), 0, M3Tokens.dp(ctx, 4));
         canCard.addView(canValue);
-        canSub = M3Components.tabularText(ctx, "Baud rate · RX/TX totals · framing error counters", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        canSub = M3Components.tabularText(ctx, "Baud rate · RX/TX totals · serial error & drop counters", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         canCard.addView(canSub);
         row2.addView(canCard);
         root.addView(row2);
@@ -243,7 +251,7 @@ public final class DashboardScreen {
         LinearLayout gainWrap = new LinearLayout(ctx);
         gainWrap.setOrientation(LinearLayout.HORIZONTAL);
         gainWrap.setGravity(Gravity.CENTER_VERTICAL);
-        TextView gainLbl = M3Components.text(ctx, "Hardware Audio Gain (PF0/PF1)", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true);
+        gainLbl = M3Components.text(ctx, "Hardware Audio Gain (PF0/PF1)", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true);
         gainLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         gainWrap.addView(gainLbl);
 
@@ -458,7 +466,8 @@ public final class DashboardScreen {
 
     public void updateFanMode(int mode, boolean hot) {
         String label = mode == 2 ? "Fail-safe · No fresh temperature" : mode == 1 ? "Automatic · Feed active" : "Manual";
-        thermalSub.setText(label + (hot ? " · High temperature" : ""));
+        lastFanModeLabel = label + (hot ? " · High temperature" : "");
+        thermalSub.setText(lastFanModeLabel);
     }
 
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
@@ -469,7 +478,7 @@ public final class DashboardScreen {
                 d.fanOn() ? "Fan ON" : "Fan OFF",
                 d.fanOn() ? M3Tokens.TERTIARY_CONTAINER : M3Tokens.SURFACE_CONTAINER_HIGH,
                 d.fanOn() ? M3Tokens.ON_TERTIARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
-        thermalSub.setText("Waiting for fan mode");
+        if (lastFanModeLabel == null) thermalSub.setText("Waiting for fan mode");
 
         supplyValue.setText(String.format(Locale.US, "%d%% Backlight", d.backlight));
         accChip.update(ctx,
@@ -489,39 +498,36 @@ public final class DashboardScreen {
         fanToggle.setRightSelected(!d.fanOn());
         brightnessSlider.setValue(d.backlight, false);
         setGainSelected(d.hasAudioDiag ? d.gain : -1);
+        gainLbl.setText(d.gainNow >= 0 && d.gainNow != d.gain
+                ? String.format(Locale.US, "Hardware Audio Gain (PF0/PF1) · active G%d", d.gainNow)
+                : "Hardware Audio Gain (PF0/PF1)");
         muteReasonView.setText(d.gates());
         muteReasonView.setTextColor(!d.unmuted() || d.secondMute() ? M3Tokens.WARNING : M3Tokens.ON_SURFACE_VARIANT);
         ampStateView.setText(d.amplifier());
         audioBusy(audioBusy);
 
-        if (d.hasCanStats) {
-            canValue.setText(String.format(Locale.US, "%d bps", d.baud));
-            int dropped = d.canRxDropped + d.canTxDropped;
-            boolean ok = d.busErrors == 0 && d.busOvf == 0 && d.canDamaged == 0 && dropped == 0;
-            String chipLabel = ok ? "0 errors"
-                    : d.busErrors > 0 ? (d.busErrors + " err")
-                    : d.busOvf > 0 ? (d.busOvf + " ovf")
-                    : dropped > 0 ? (dropped + " dropped")
-                    : (d.canDamaged + " bad");
-            canChip.update(ctx,
-                    ok ? R.drawable.ic_check_circle : R.drawable.ic_warning,
-                    chipLabel,
-                    ok ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
-                    ok ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
-            if (d.hasCanTotals) {
-                canSub.setText(String.format(Locale.US,
-                        "RX %.1f KB · TX %.1f KB · TX pin %s",
-                        d.canRx / 1024f, d.canSent / 1024f, d.canTxPin ? "ON" : "OFF"));
-            } else {
-                canSub.setText(String.format(Locale.US,
-                        "RX %d B · TX %d B · UART2 errors %d",
-                        d.busRxBytes, d.busTxBytes, d.busErrors));
-            }
-        } else {
-            canValue.setText(String.format(Locale.US, "%d err", d.busErrors));
-            canSub.setText("UART2 bus counters active");
-        }
+        updateCanTile();
         rebuildRawDiag();
+    }
+
+    public void updateCanStatus(OpenFytProtocol.CanStatus s) {
+        lastCan = s;
+        if (lastDiag != null) updateCanTile();
+    }
+
+    private void updateCanTile() {
+        OpenFytProtocol.CanTileState tile = OpenFytProtocol.canTileState(lastDiag, lastCan);
+        canValue.setText(tile.value);
+        canSub.setText(tile.subtitle);
+        int icon = tile.severity == OpenFytProtocol.CanTileState.SEVERITY_OK ? R.drawable.ic_check_circle
+                : tile.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN ? R.drawable.ic_warning : 0;
+        int bg = tile.severity == OpenFytProtocol.CanTileState.SEVERITY_OK ? M3Tokens.SUCCESS_CONTAINER
+                : tile.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN ? M3Tokens.WARNING_CONTAINER
+                : M3Tokens.SURFACE_CONTAINER_HIGH;
+        int fg = tile.severity == OpenFytProtocol.CanTileState.SEVERITY_OK ? M3Tokens.ON_SUCCESS_CONTAINER
+                : tile.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN ? M3Tokens.ON_WARNING_CONTAINER
+                : M3Tokens.ON_SURFACE_VARIANT;
+        canChip.update(ctx, icon, tile.chipLabel, bg, fg);
     }
 
     private void rebuildRawDiag() {
@@ -555,6 +561,7 @@ public final class DashboardScreen {
                     d.panelOn() ? "ON" : "OFF", d.accOut() ? "ON" : "OFF"));
             raw.append("\nAudio: ").append(d.gates()).append(" | ").append(d.amplifier());
             if (d.hasAudioDiag) raw.append(String.format(Locale.US, " | gain=%d | mute_reason=0x%02X", d.gain, d.muteReason));
+            if (d.gainNow >= 0) raw.append(String.format(Locale.US, " | gain_now=%d | mute_more=0x%02X", d.gainNow, d.muteMore));
             if (d.extendedAudio) raw.append(String.format(Locale.US,
                     "\nUser mute=%s | Buzzer=%s | AMP request=%s | Source=0x%02X | Call=%d | %s",
                     d.userMuted(), d.beepEnabled(), d.ampRequested(), d.source, d.call, d.storageStatus()));

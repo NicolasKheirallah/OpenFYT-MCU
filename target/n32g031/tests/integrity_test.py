@@ -144,8 +144,9 @@ def in_check(address):
     """True inside the functions that walk the image."""
     with open(BIN.with_name('openfyt.elf'), 'rb') as stream:
         table = ELFFile(stream).get_section_by_name('.symtab')
-        spans = [(s['st_value'] & ~1, s['st_size']) for name in ('image_valid', 'over')
-                 for s in table.get_symbol_by_name(name) or ()]
+        # GCC adds a suffix to a function that it has specialized, such as over.isra.0.
+        spans = [(s['st_value'] & ~1, s['st_size']) for s in table.iter_symbols()
+                 if s['st_info']['type'] == 'STT_FUNC' and s.name.split('.')[0] in ('image_valid', 'over')]
     return any(start <= address < start + size for start, size in spans)
 
 

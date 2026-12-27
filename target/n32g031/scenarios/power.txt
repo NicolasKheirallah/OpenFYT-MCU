@@ -1,0 +1,50 @@
+# Intelligent Power Management (0xF6): RAP, driver door, crank dip, and sleep sequencing.
+0 acc on
+0 host on
+2200 expect power run
+2200 expect ipm running
+2200 send 01 00 00
+2200 send 01 00 C7
+2200 send F6 08 02
+5500 expect panel on
+5500 expect sound on
+
+# Short starter crank dip (0.6 s): enters CRANKING without dropping host power, then recovers.
+6000 supply 45
+6300 expect ipm cranking
+6300 expect power run
+6600 supply 140
+6700 expect ipm running
+
+# Ignition off: enters RETAINED_ACCESSORY keeping panel and audio live.
+7000 acc off
+7700 expect power run
+7700 expect ipm retained_accessory
+7700 expect panel on
+7700 expect sound on
+
+# Driver door opens via F1 06: accelerates suspend after 0.2 s grace.
+8000 send F1 06 08 00 00
+8300 expect power settle
+8300 expect ipm suspend_pending
+
+# Host acknowledges suspend and enters FAST_SLEEP (11201 + 5100 ms = 16301 ms).
+17000 expect power sleep
+17000 expect ipm fast_sleep
+17000 expect supply on
+17000 expect host off
+
+# Two low supply samples in sleep are not enough. A healthy one starts the count again.
+18000 supply 45
+18005 supply 45
+18007 expect power sleep
+18010 supply 140
+18015 expect power sleep
+
+# Three in a row -> DEEP_SLEEP.
+18020 supply 45
+18025 supply 45
+18027 expect power sleep
+18030 supply 45
+18035 expect power deep
+18035 expect supply off

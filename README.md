@@ -154,7 +154,7 @@ The companion app uses a dark interface based on Material 3, designed for 1280×
 | `target/n32g031/tests/` | Host C unit tests, scenario tests, and Cortex-M0 emulator tests |
 | `prototype/` | Host power simulator (`openfyt-sim`), trace diffing tools, portable runtime, and virtual Cortex-M0 harness |
 | `specifications/` | Formal contracts for power lifecycle, host link, settings storage, and JSONL trace schema |
-| `docs/` | User guide, stock comparison, extended protocol reference, bring-up runbook, and audit status |
+| `docs/` | User guide, stock comparison, extended protocol reference, bring-up runbook, bench plans, and engineering audit |
 
 ## Verification and CI
 
@@ -162,7 +162,7 @@ GitHub Actions ([.github/workflows/test.yml](.github/workflows/test.yml)) runs t
 
 - Debug and Release host builds with both GCC and Clang (`-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror`).
 - AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-sanitize-recover=all`) across all host C tests, including settings storage, stock import, and trial mode power-cut suites.
-- Freestanding Cortex-M0 firmware build (enforcing the 48 KiB flash budget) and emulator suites (`n32g031-image`, `n32g031-integrity`, `n32g031-import-image`, `n32g031-trial-image`).
+- Freestanding Cortex-M0 firmware build (enforcing the 47 KiB image limit) and emulator suites (`n32g031-image`, `n32g031-integrity`, `n32g031-import-image`, `n32g031-trial-image`).
 
 ## Contributing and license
 

@@ -25,7 +25,7 @@ from pathlib import Path
 BLOCK = 256
 FAMILY = b'N32G031.Page0_5K.Flash64K.FYT.'
 MAGIC, CHECK_AT, CHECK_END = b'OFCK', 0x304, 0x310
-STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original')
+STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original', 'set by the image')
 
 FORBIDDEN_USB_FILES = {
     'allappupdatea13.bin': '2000x1200 app package risks breaking 1280x720 LVDS display scaling',
@@ -141,7 +141,11 @@ def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=Fa
         family_str = 'N32G031.Page0_5K.Flash64K.FYT.%s.*' % fam_tag
         product_str = cstr(image, 0x240, 64) or 'FYT-3000'
         use_e60 = e60
-    version_str = '2026.12.26 00:00:00 %s_53_L7870_N32P48F64_3G%s_V:0.4_OpenFYT' % (branch, '_E60' if use_e60 else '')
+    # The date and number stay: they identify the build, which is the same code.
+    old = re.fullmatch(r'([\d.]+ [\d:]+) \w+?(_53_L7870_N32P48F64_3G)(?:_E60)?(_V:.+)', cstr(image, 0x280, 128))
+    if not old:
+        raise BenchError('the input has a custom version text; build the variant with build.py --version instead')
+    version_str = '%s %s%s%s%s' % (old[1], branch, old[2], '_E60' if use_e60 else '', old[3])
     fam_b = family_str.encode('ascii')
     prod_b = product_str.encode('ascii')
     ver_b = version_str.encode('ascii')
@@ -565,6 +569,7 @@ def main(argv=None):
     c.add_argument('--json', action='store_true')
     c.add_argument('--host', type=Path, help='capture of SoC->MCU line (PA10)')
     c.add_argument('--mcu', type=Path, help='capture of MCU->SoC line (PA9)')
+    c.add_argument('--jsonl', type=Path, help='structured JSONL capture file')
     c.add_argument('--hex', action='store_true', help='treat input files as whitespace-separated hex bytes')
     c.add_argument('--frames', action='store_true', help='print every decoded frame')
 
@@ -630,11 +635,11 @@ def main(argv=None):
         return 0
 
     if args.cmd == 'inspect-capture':
-        if not args.host and not args.mcu:
-            parser.error('provide at least one of --host or --mcu')
+        if not args.host and not args.mcu and not args.jsonl:
+            parser.error('provide at least one of --host, --mcu, or --jsonl')
         try:
-            res = inspect_capture(args.host, args.mcu, args.hex)
-        except (OSError, BenchError, UnicodeError) as err:
+            res = inspect_capture(args.host, args.mcu, args.hex, jsonl_path=args.jsonl)
+        except (OSError, BenchError, UnicodeError, ValueError) as err:
             print('FAIL: %s' % err, file=sys.stderr)
             return 1
         update = res['saw_handover'] or res['ec_block_count'] or res['ea_statuses']

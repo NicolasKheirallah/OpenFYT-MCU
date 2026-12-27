@@ -213,10 +213,8 @@ public final class M3Components {
         return pillButton(ctx, label, iconRes, M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER, 0, onClick);
     }
 
-    /** Formats raw FYT supply ADC into approximate vehicle voltage alongside raw ADC. */
     public static String formatSupplyVolts(int adc) {
-        float volts = adc * 0.0887f;
-        return String.format(java.util.Locale.US, "~%.1f V (%d ADC)", volts, adc);
+        return adc + " ADC";
     }
 
     /** Status pill with icon + text so color is never the sole indicator. */

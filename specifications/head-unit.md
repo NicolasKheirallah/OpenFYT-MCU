@@ -43,7 +43,7 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 
 Observed on the original in the emulator, and followed here unless [listed below](#deliberate-differences).
 
-1. The amplifier comes on 6 to 7 s after the host first asks for the state, however early it was requested. Later requests act at once. After an ignition return the original restores it by itself, again 6 to 7 s after the state request.
+1. The original restores a saved request after 6 to 7 s. A fresh explicit ON command late in that interval can start it earlier. After an ignition return the original restores it by itself, again 6 to 7 s after the state request.
 2. Ignition off and low supply mute the sound, then turn the amplifier off 0.1 s later. Soft off and a host restart turn both off together. Mutes do not affect the amplifier. PA13 mutes separately, see [below](#sound-antenna-amplifier-and-handbrake).
 3. Ignition off, low supply and soft off end a mute by the user, with `01 00 00 03`.
 4. `01 AA 60` and `56` end the mute of `71`. Only `56` also ends one by the user.
@@ -125,7 +125,7 @@ Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are report
 - The mute line goes high at once when the ignition or supply drops, on soft off and when the host's power is cut. It goes low 3 s after the host asks for the full state, unless the host wants silence. A dip too short to count heals after 3.9 s. One under 5 ms is ignored (original: under 4 ms).
 - A supply that counted as low, even briefly, stays low for at least 1.1 s and then needs 1.2 s to recover.
 - `01 AA 71` silences both mute lines at once. They lift by themselves, PB6 after 2.9 s, on `01 AA 60` or on a state request, PA13 after 5 s.
-- The amplifier comes on 6.5 s after the host first asks for the full state (original: 6 to 7 s), and at once on `57` later on. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle. A command that arrives while power is going is saved but does not start it.
+- A saved amplifier request takes effect 6.5 s after the first full-state query with power up. Under stock timing a new `57` at or after 4.5 s can start it immediately. With an explicit start or warm delay, even a configured 6.5 s, the entire delay applies. Repeated state queries do not restart the wait. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle. A command that arrives while power is going is saved but does not start it.
 - The antenna comes on once the host has asked for the full state, returns with the panel and goes off 3 s after the ignition or supply is lost.
 - `01 00 06 n` reports the handbrake: 1 on, 0 off. The host allows video on 1. With reporting off it is always 1.
 - **An unconnected handbrake line reads as on, as in the original.** The input cannot tell the two apart. Until the line has been steady for 50 ms after a start it counts as off.
@@ -147,6 +147,22 @@ Observed with the original 2026.07.21 build. The unit's earlier 2023.10.19 build
 - `76 n` silences PA13 for 10 ms plus 100 ms for each step above 1. `30` lifts it. Neither ends a silence set with `A2`.
 
 ### Sound source
+
+Source codes are hexadecimal. Gain overrides use the **reported** value in the second column. No media application or physical input is inferred from a number alone.
+
+| Command after `01 00` | Report after `01 00 04` |
+|---|---|
+| `10` | `00` (idle) |
+| `11`, `12` | `02`, `01` respectively |
+| `14`, `15` | `04`, `05` respectively |
+| `17` or `1E` | `07` |
+| `18` | `08` |
+| `19` or `1F` | `09` |
+| `1A`, `1B` | `15`, `0E` respectively |
+| `23`–`26` | `20`–`23` in order |
+| `28`–`2C` | `41`–`45` in order |
+
+`1C` toggles the call. The other gaps in this range have no source mapping in the controller.
 
 `01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s, and until 0.9 s after a change that comes in that time. Leaving it for any source but `07` (`01 00 17` or `1E`) sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored. In reverse every source, the call command and the soft off (`01 00 01`) are ignored.
 

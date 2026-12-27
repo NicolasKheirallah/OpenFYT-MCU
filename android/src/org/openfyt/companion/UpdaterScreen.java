@@ -23,7 +23,7 @@ public final class UpdaterScreen {
     public interface Actions {
         void onPickFile();
         void onCheckGitHubReleases();
-        void onDownloadGitHubFirmware(GitHubReleaseChecker.Asset asset);
+        void onDownloadGitHubFirmware(GitHubReleaseChecker.Asset asset, GitHubReleaseChecker.Asset signature);
         void onOpenUrl(String url);
         String onExecuteRouteBFlash(File validatedFile);
         void onNotify(String message);
@@ -51,7 +51,9 @@ public final class UpdaterScreen {
     private long receivedAt;
     private final Runnable expire = () -> updateDiag(null);
     private final java.util.List<String> imageWarnings = new java.util.ArrayList<>();
-    private GitHubReleaseChecker.Asset latestFirmwareAsset;
+    private GitHubReleaseChecker.Asset latestFirmwareAsset, latestSignature;
+    private File stagedFile;
+    private long validatedId = -1;
     private String latestReleaseUrl = GitHubReleaseChecker.RELEASES_WEB;
 
     public void close() { root.removeCallbacks(expire); }
@@ -67,8 +69,30 @@ public final class UpdaterScreen {
             resultBanner.setText("Verified post-flash: MCU now reports " + version);
         }
     }
+    /** The image ID from F4 05. The unit restarts during an update, so the expected ID is stored. */
+    public void setImageId(long running) {
+        long expected = prefs().getLong("expectedImage", -1);
+        if (expected < 0) return;
+        boolean same = running == expected;
+        if (same) prefs().edit().remove("expectedImage").apply();
+        resultBanner.setVisibility(View.VISIBLE);
+        resultBanner.setTextColor(same ? M3Tokens.SUCCESS : M3Tokens.WARNING);
+        resultBanner.setText(String.format(Locale.US, same ? "Verified: the MCU runs the update image (ID %08X)"
+                : "The MCU does not run the last update image. Running ID %08X, expected %08X.", running, expected));
+    }
+
+    private android.content.SharedPreferences prefs() {
+        return ctx.getSharedPreferences("updater", Context.MODE_PRIVATE);
+    }
+
     /** One update per app run: com.syu.ms reports no result, so a second tap must not follow. */
-    public void lockAfterDispatch() { preFlashVersion = mcuVersion; dispatched = true; updateFlashButtonState(); }
+    public void lockAfterDispatch() {
+        if (validatedId >= 0) prefs().edit().putLong("expectedImage", validatedId).apply();
+        else prefs().edit().remove("expectedImage").apply();       // A stock image has no ID.
+        preFlashVersion = mcuVersion;
+        dispatched = true;
+        updateFlashButtonState();
+    }
 
     private boolean fresh() {
         return lastDiag != null && android.os.SystemClock.elapsedRealtime() - receivedAt < 5000;
@@ -91,7 +115,7 @@ public final class UpdaterScreen {
                 || !vehicleReady() || (needsAck() && !warningAck.isChecked())) return false;
         UpdateValidator.Result now = UpdateValidator.validateFile(file);
         return now.valid && validatedHash.equals(now.sha256)
-                && (ReleaseKey.RSA.isEmpty() || UpdateValidator.signed(file, ReleaseKey.RSA));
+                && (ReleaseKey.RSA.isEmpty() || UpdateValidator.signed(file, signatureOf(file), ReleaseKey.RSA));
     }
 
     public void showResult(String status) {
@@ -181,7 +205,7 @@ public final class UpdaterScreen {
         relBtnRow.addView(checkReleasesBtn);
         M3Components.addGap(ctx, relBtnRow, 8);
         downloadReleaseBtn = M3Components.filledButton(ctx, "Download Stm32ud.bin", R.drawable.ic_nav_update, v -> {
-            if (latestFirmwareAsset != null) actions.onDownloadGitHubFirmware(latestFirmwareAsset);
+            if (latestFirmwareAsset != null) actions.onDownloadGitHubFirmware(latestFirmwareAsset, latestSignature);
         });
         downloadReleaseBtn.setVisibility(View.GONE);
         relBtnRow.addView(downloadReleaseBtn);
@@ -338,6 +362,7 @@ public final class UpdaterScreen {
     public void setReleaseResult(GitHubReleaseChecker.CheckResult res, String currentAppVersion) {
         setReleaseChecking(false);
         latestFirmwareAsset = res.firmwareAsset;
+        latestSignature = res.firmwareAsset != null ? res.latestFirmware.findSignature(res.firmwareAsset) : null;
         GitHubReleaseChecker.Release display = res.latestFirmware != null ? res.latestFirmware : res.latestAny;
         latestReleaseUrl = display != null && !display.htmlUrl.isEmpty()
                 ? display.htmlUrl : GitHubReleaseChecker.RELEASES_WEB;
@@ -361,7 +386,9 @@ public final class UpdaterScreen {
         } else {
             sb.append("Latest release: ").append(res.latestAny.tagName);
             if (!res.latestAny.shortDate().isEmpty()) sb.append(" (").append(res.latestAny.shortDate()).append(")");
-            sb.append(" · No Stm32ud.bin asset attached.");
+            sb.append(res.latestFirmware == null ? " · No update file attached."
+                    : mcuVersion == null || mcuVersion.isEmpty() ? " · Installed MCU version unknown, so no update file is offered."
+                    : " · No update file for this unit's variant.");
             downloadReleaseBtn.setVisibility(View.GONE);
         }
         if (res.latestCompanion != null) {
@@ -442,6 +469,16 @@ public final class UpdaterScreen {
         warningBox.setVisibility(View.VISIBLE);
     }
 
+    /** A copy made by Staging, which keeps the signature elsewhere. */
+    public void setStagedAndValidate(File file) {
+        stagedFile = file;
+        setPathAndValidate(file.getAbsolutePath());
+    }
+
+    private File signatureOf(File file) {
+        return file.equals(stagedFile) ? Staging.signature(ctx) : new File(file.getPath() + ".sig");
+    }
+
     public void setPathAndValidate(String path) {
         pathInput.setText(path);
         validateCurrentPath();
@@ -473,14 +510,17 @@ public final class UpdaterScreen {
             return;
         }
 
-        if (!ReleaseKey.RSA.isEmpty() && !UpdateValidator.signed(f, ReleaseKey.RSA)) {
+        if (!ReleaseKey.RSA.isEmpty() && !UpdateValidator.signed(f, signatureOf(f), ReleaseKey.RSA)) {
             overallChip.update(ctx, R.drawable.ic_warning, "Signature failed", M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER);
-            digestFooter.setText("Missing or invalid .sig beside the update file");
+            digestFooter.setText(signatureOf(f).isFile()
+                    ? "The signature does not match this file and the OpenFYT release key"
+                    : "No signature. Select the update file together with its .sig file");
             updateWarningBox();
             updateFlashButtonState();
             return;
         }
         validatedHash = res.sha256;
+        validatedId = res.imageId;
         validatedFile = f;
         overallChip.update(ctx, R.drawable.ic_check_circle, "File OK", M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
         chkChecksum.setState(ctx, 1, "Pass", String.format(Locale.US, "%d B (%d blocks · 0xFF checksum)", res.totalSize, res.blocks));

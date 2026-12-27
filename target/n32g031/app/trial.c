@@ -58,11 +58,12 @@ static void claim(Trial *t) {
     t->page=page; t->next=HEADER;
 }
 /* The last word is kept for a confirmation, so a full log can still end the trial. */
-static void append(Trial *t, uint32_t value) {
+static bool append(Trial *t, uint32_t value) {
     if(!t->claimed) claim(t);
-    if(!t->page || t->next>=(value==TRIAL_CONFIRMED ? WORDS : WORDS-1)) return;
-    (void)flash_program(t->page+t->next*4u,value);
-    ++t->next;
+    if(!t->page || t->next>=(value==TRIAL_CONFIRMED ? WORDS : WORDS-1)) return false;
+    bool ok=flash_program(t->page+t->next*4u,value);
+    if(ok || word(t->page,t->next)!=BLANK) ++t->next;
+    return ok;
 }
 static void forget(Trial *t) {
     t->talked=0; t->until_prompt=t->window=0; t->kinds=t->answer=t->answers=0; t->proven=false;
@@ -91,18 +92,21 @@ unsigned trial_tick(Trial *t, bool counting, bool hosted, bool drained, uint8_t 
     unsigned verdict=0;
     if(hosted) verdict=listen(t,heard); else forget(t);
     /* Waiting for the transmit buffer to empty shows that the UART itself sends. */
-    if(t->proven && drained) { append(t,TRIAL_CONFIRMED); t->state=TRIAL_PASSED; return 0; }
+    if(t->proven && drained) {
+        if(!t->claimed) claim(t);
+        if(!t->page || append(t,TRIAL_CONFIRMED)) t->state=TRIAL_PASSED;
+        return 0;
+    }
     if(!t->elapsed) {
-        if(t->spent>=(t->fallbacks ? TRIAL_RETRY_MARKS : TRIAL_MARKS)) { append(t,TRIAL_FELL); return TRIAL_HANDOVER; }
-        append(t,TRIAL_TICK); ++t->spent;
+        if(t->spent>=(t->fallbacks ? TRIAL_RETRY_MARKS : TRIAL_MARKS)) { (void)append(t,TRIAL_FELL); return TRIAL_HANDOVER; }
+        (void)append(t,TRIAL_TICK); ++t->spent;
     }
     if(++t->elapsed==TRIAL_SLICE) t->elapsed=0;
     return verdict;
 }
 bool trial_confirm(Trial *t) {
     if(t->state==TRIAL_PASSED) return true;
-    append(t,TRIAL_CONFIRMED);
-    if(!t->page || word(t->page,t->next-1u)!=TRIAL_CONFIRMED) return false;
+    if(!append(t,TRIAL_CONFIRMED) || !t->page || word(t->page,t->next-1u)!=TRIAL_CONFIRMED) return false;
     t->state=TRIAL_PASSED;
     return true;
 }

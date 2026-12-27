@@ -25,6 +25,15 @@ for path in files:
     again = subprocess.run([runner, str(path)], capture_output=True, text=True, timeout=30)
     assert again.stdout == done.stdout, path.name + ' is not repeatable'
 
+# The output also includes power-transition messages and a summary. Keep only
+# inputs and audio assertions, then test both replay and a deliberately bad edge.
+trace = run((files[0].parent / 'audio.txt').read_text())
+replay = ''.join(line + '\n' for line in trace.stdout.splitlines()
+                 if line.split()[1] not in ('power', 'passed,', 'trace'))
+assert 'expect mute_mask' in replay and 'expect amp on' in replay
+assert run(replay).returncode == 0
+assert run(replay.replace('expect amp on', 'expect amp off', 1)).returncode == 1
+
 good = '0 acc on\n3000 expect power run\n'
 assert run(good).returncode == 0 and run(good.replace('\n', '\r\n')).returncode == 0
 for bad, reason in (

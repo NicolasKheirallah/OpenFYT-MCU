@@ -13,9 +13,17 @@ void *memset(void *to, int value, size_t n) {
     return to;
 }
 void __aeabi_memcpy(void *to, const void *from, size_t n) { memcpy(to,from,n); }
-void __aeabi_memcpy4(void *to, const void *from, size_t n) { memcpy(to,from,n); }
+void __aeabi_memcpy4(void *to, const void *from, size_t n) {
+    uint32_t *d=to; const uint32_t *s=from;
+    for(;n>=4;n-=4) *d++=*s++;
+    if(n) memcpy(d,s,n);
+}
 void __aeabi_memclr(void *to, size_t n) { memset(to,0,n); }
-void __aeabi_memclr4(void *to, size_t n) { memset(to,0,n); }
+void __aeabi_memclr4(void *to, size_t n) {
+    uint32_t *d=to;
+    for(;n>=4;n-=4) *d++=0;
+    if(n) memset(d,0,n);
+}
 void __aeabi_memset(void *to, size_t n, int value) { memset(to,value,n); }
 /* Quotient in r0 and remainder in r1, which is what both calls below must return. */
 uint64_t __aeabi_uidivmod(uint32_t n, uint32_t d) {

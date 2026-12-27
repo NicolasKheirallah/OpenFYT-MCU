@@ -18,6 +18,12 @@ python3 tests/control_test.py out/openfyt.bin out/Stm32ud.bin
 python3 bench.py inspect-update out/Stm32ud.bin
 ```
 
+Clang with `-Oz` is the default. To build with GNU `arm-none-eabi-gcc` and `-Os` instead (it still links with ld.lld), add `--compiler gcc`, or set `OPENFYT_COMPILER=gcc` so that CMake and the tests that build their own images use it too. `OPENFYT_GCC` names another GCC binary. Always build through `build.py`: it writes the length and CRC that the application checks at start-up, and without them it goes to the bootloader.
+
+```sh
+python3 build.py out-gcc --compiler gcc
+```
+
 You can also retarget a prebuilt `Stm32ud.bin` to another FYT branch (`SHTU`, `YIN`, `AYI`, or any stock image) without recompiling:
 
 ```sh
@@ -30,6 +36,53 @@ python3 bench.py stamp-variant out/Stm32ud.bin --match-stock /path/to/stock/Stm3
 cmake -S ../.. -B ../../build-m0 -DOPENFYT_EMULATE=ON \
   -DOPENFYT_ORIGINAL_HEX=/path/to/original.hex -DOPENFYT_ORIGINAL_UPDATE=/path/to/original/Stm32ud.bin
 ```
+
+## Leave parts out
+
+`--without` leaves optional parts out of the image to free flash. Everything is included unless you say otherwise.
+
+```sh
+python3 build.py out-small --without power,macros
+python3 build.py out-smallest --without all
+```
+
+| Part | What goes | Frees |
+|---|---|---|
+| `power` | Power management: `F6`, profiles, retained power, calibration, wake guard, history | About 4.5 KB |
+| `can` | CAN extension: `F5`, adapter profiles, rules, filters, automatic ACK, tap, speed search | About 5.4 KB |
+| `macros` | Key macros: `F4 06` and `07` | About 0.4 KB |
+| `audio-log` | Sound timeline and counters: `F4 09` and `0A`. The sound options stay | About 1.1 KB |
+
+Without a part, the firmware behaves as if that part's settings were all zero, which is how the original behaves. The ordinary CAN-box link, power sequence and sound do not depend on any of them. Requests for a missing part get no answer, and its bit in `F4 02` is clear. Settings stored for it stay in flash, so a later build that has the part uses them again.
+
+The build fails if the image is larger than 48,128 bytes (47 KiB of the 48 KiB region), and then leaves no image behind. `--max-size` sets another limit. The default is `BUDGET` in `build.py`. The switches are in `app/features.h`.
+
+See the [flash budget](../../docs/flash-budget.md) for measured savings, linker layout and how to compare full builds with and without built-in settings.
+
+## Build your settings into the image
+
+`--settings` puts a file with your choices into the image, so nothing has to be sent to the controller afterwards.
+
+```sh
+cp settings.example.json my-settings.json      # Then edit it.
+python3 build.py out --settings my-settings.json
+```
+
+```json
+{
+  "schema": "openfyt.settings/1",
+  "policy": {"fan_on_c": 65, "fan_off_c": 55, "flags": ["crank_mute"]},
+  "power": {"profile": "balanced", "rap_s": 600}
+}
+```
+
+- **Sections:** `policy`, `audio`, `power`, `can` and `macros`. A section replaces that whole group on the unit: a name you leave out of it gets the original's value. A group without a section keeps what is stored.
+- **Applied once:** the unit applies the file at the first start and remembers that it did. What you change later stays, also after an update with the same settings. An image with other settings applies those.
+- **Not touched:** learned keys, brightness and the other stock settings, and the voltage calibration. The voltage limits in millivolts need that calibration, so they cannot be in the file.
+- **Clash:** if a new `policy` does not fit supply limits set earlier under power management, those limits are cleared.
+- **Mistakes:** the build stops at an unknown name or a value out of range, and leaves no image.
+
+A power profile brings its values, and names beside it change single ones. Flags are lists of names: see the tuples at the top of `presets.py`, which also has all names and limits. What they do is in [the protocol](../../docs/protocol.md) and [power management](../../docs/power-management.md). The settings take up to about 370 bytes of flash. The first start reports the storage state `set by the image`. Checked in the model only.
 
 ## Use it from a computer
 
@@ -51,7 +104,10 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 | app/core.c | All behavior, without hardware access. Also runs inside MCU Desk (companion Android simulator app) |
 | app/board.c | Registers, interrupts, watchdog, recovery |
 | app/audio.c | Audio options, gain, amplifier state, timeline and counters |
+| app/power_mgr.c | Intelligent Power Management (RAP, profiles, sleep policy, fixed-point supply calibration, `0xF6` protocol) |
+| app/features.h | Which optional parts are included, and the `F4 02` bits |
 | app/store.c | Settings log in four flash pages (`0x0800E000`–`0x0800E7FF`) |
+| app/preset.c, presets.py, settings.example.json | Settings built into the image |
 | app/import.c | One-time, read-only import of original settings from `0x0800F000` |
 | app/integrity.c | Start-up CRC-32 image check; hands over to the bootloader on mismatch |
 | app/trial.c | Trial mode in `0x0800E800`–`0x0800EFFF`; hands over to the bootloader if the host is not proven |

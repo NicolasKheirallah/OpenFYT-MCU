@@ -240,6 +240,9 @@ class Machine:
             value = self.dma_sts
         elif word == ADC:
             value = 0x22
+        elif word == ADC + 0x50:
+            ch = regs.get(ADC + 0x38, 0) & 0x1F
+            value = self.analog[ch % 10] & 0xFFF
         elif word == ADC + 0x54:
             # On real N32G031 silicon, ADC_CTRL3 resets to 0x00000000: RDY (bit 5) is 1
             # only while ADC_CTRL2.ON=1, and PDRDY (bit 6) is 0 at cold reset.

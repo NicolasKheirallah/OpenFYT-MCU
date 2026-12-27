@@ -7,6 +7,7 @@ import org.openfyt.companion.OpenFytProtocol.DiagSnapshot;
 final class AudioControl {
     interface Port {
         boolean send(byte[] frame);
+        boolean sendCommand(byte[] frame, java.util.function.BooleanSupplier valid, Runnable failed);
         void later(Runnable task, int milliseconds);
         void status(String message, boolean busy);
         void beep(Boolean enabled);
@@ -17,7 +18,7 @@ final class AudioControl {
     private DiagSnapshot latest;
     private int boots = -1;
     private long uptime;
-    private int generation;
+    private volatile int generation;
     private byte[] expected;
     private String pending;
     private boolean legacyToggle;
@@ -88,7 +89,11 @@ final class AudioControl {
         legacyToggle = ack == null;
         int id = ++generation;
         port.status(label + " · pending", true);
-        if (!port.send(command)) {
+        if (!port.sendCommand(command, () -> generation == id, () -> {
+            if (generation != id) return;
+            finish(label + " · USB transfer incomplete. Refresh to check MCU state.");
+            expire();
+        })) {
             finish(label + " · USB unavailable");
             return;
         }

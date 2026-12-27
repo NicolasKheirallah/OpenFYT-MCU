@@ -2,7 +2,7 @@
 
 > **Legacy prototype spec:** Applies only to the synthetic `prototype/` runtime. For the N32G031 head-unit firmware, see [head-unit.md](head-unit.md), [protocol.md](../docs/protocol.md), and [storage.md](../docs/storage.md).
 
-Draft, synthetic, unreviewed. This joins the [supervisor](supervisor.md) to filtered input, a bounded queue, a host link and reset evidence. It exercises M20–23, M25 and the portable part of M31 and M33. It drives no output. Every number and message here is invented.
+Draft, synthetic, unreviewed. This joins the [supervisor](supervisor.md) to filtered input, a bounded queue, a host link and reset evidence. It drives no output. Every number and message here is invented.
 
 ## Input
 
@@ -31,7 +31,7 @@ The session changes on every reset with the block intact. After power loss, or a
 
 ## Open decisions
 
-- Degraded with ignition off has no exit until ignition returns. On a vehicle that could drain the battery. The physical policy needs evidence from S17–20 before a fallback is chosen.
+- Degraded with ignition off has no exit until ignition returns. On a vehicle that could drain the battery. The physical policy needs measured power, wake and timing evidence before a fallback is chosen.
 - After a reset in retained sleep, ignition counts as a cold start. The prior phase is reported but not resumed.
 - Interval values are placeholders, not measured requirements.
 

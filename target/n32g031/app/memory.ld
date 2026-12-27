@@ -8,6 +8,16 @@ MEMORY {
 }
 SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > ROM
+    /* Constants in the space between the vectors and the fields at a fixed address. */
+    .gap : {
+        *power_mgr.o(.rodata*)
+        /* Clang prefixes local tables with the function name, GCC numbers them. */
+        *core.o(.rodata.probe_bauds .rodata.bus_syncs)
+        *core.o(.rodata.*.offsets .rodata.offsets.* .rodata.*.src_map .rodata.src_map.*)
+        *board.o(.rodata.*.map .rodata.map.*)
+        *core.o(.rodata.*.phases .rodata.phases.*)
+    } > ROM
+    ASSERT(. <= 0x08002200, "No room left before the image fields")
     .info 0x08002200 : {
         KEEP(*(.info))
         . = ALIGN(64);

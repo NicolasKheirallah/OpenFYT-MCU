@@ -19,10 +19,26 @@ Contents:
 
 Both firmwares were run in a model of the chip, given the same input, and watched at the pins and serial ports. Nothing here was measured on a board.
 
-- One stock build was used. Older builds [behave differently](audit/status.md), and your unit may run another.
+- One stock build was used. Older builds [behave differently](#older-stock-builds), and your unit may run another.
 - The gap list comes from a command sweep on 2026-12-26: subcommands `0`–`255` of command `01` in groups `00`–`11`, `37`, `55`, `56`, `7A` and `AA`, every other opcode with one argument pattern, and extra argument ranges for `06`, `0B`, `74`, `E4` and `E6`. The commands it found with a visible effect were added on 2026-12-27.
 - The sweep started from one state: ignition on, host booted and initialized. A command that only acts in another state would be missed.
 - Command meanings are not stored in the firmware. Where a purpose is given below it is inferred.
+
+### Older stock builds
+
+Compared in the model on 2026-12-26. Each older stock build was run against the baseline build (2026.07.21) in the 86 scenarios. No build as old as the unit's was available.
+
+| Older build | Scenarios that differ | Supply reading in the model |
+|---|---|---|
+| 2026.06.08 | 1 (timing) | full scale |
+| 2026.01.22 | 10 | 110 of 255 |
+| 2025.10.10 | 12 | 110 of 255 |
+
+- After a suspend, both 2025.10.10 and 2026.01.22 switch PC14 off about 10 s earlier than the baseline (20.5 s, not 30.5 s, in the plain case).
+- Both treat a high supply reading as bad and turn the panel and sound lines off. 2025.10.10 still accepts 166 of 255, and both reject 170. The baseline accepts every reading tested up to 250. At full scale 32 scenarios differed for 2025.10.10, mostly for this reason. The voltage behind these readings has not been measured.
+- The remaining differences concern low supply, the fan output, knob frames (2025.10.10 only) and ignition returning during shutdown.
+
+So the baseline is not behaviorally identical to older builds. Check sleep, wake and supply behavior after an official update.
 
 ## What stock does that OpenFYT does not
 
@@ -31,11 +47,11 @@ Both firmwares were run in a model of the chip, given the same input, and watche
 These are in the stock disassembly, but no test made them do anything visible. They may depend on a state, a vehicle setting or hardware that the model does not set up.
 
 - **Host key requests in groups `01`–`04` and `0A`.** Stock maps about 140 `(group, code)` pairs to internal action codes. The code is used on a path that depends on a stored mode value (`7` or `22`). OpenFYT has none of this mapping. The requests in these groups that had a visible effect (`01 01 11`, `01 01 20`, `01 02 A0`–`A4`, `01 0A 40`) are handled.
-- **Behavior that depends on a stored mode or vehicle protocol.** The code branches on the values `7`, `11`, `22` and `23`–`28`. Setting `61 a b` to these values changed nothing in the tests, and it is not confirmed that `61` sets this value. OpenFYT stores and echoes `61`, and does no protocol-specific handling in the MCU.
+- **Behavior that depends on an unconfirmed stored mode value.** The stock disassembly branches on the values `7`, `11`, `22` and `23`–`28`. Setting `61 a b` to these values changed nothing in the tests, and there is no evidence that stock runs vehicle-protocol logic inside the MCU or that `61` sets this value. OpenFYT stores and echoes `61` like stock (and offers optional user-configured CAN profiles and signal rules via `F5`, off by default).
 - **Messages to the host that OpenFYT never sends:** `01 07 20 n`, `01 07 30 n`, `01 38 50 n` and `01 38 60 40`.
-- **Opcodes `74` and `E4`.** Stock has handlers for both (`74` converts a number by sixties; `E4` takes sub-codes `CC`–`CF`). OpenFYT ignores them.
+- **Opcodes `74` and `E4`.** Not implemented; OpenFYT ignores both. Disassembly of the stock binary shows neither touches `USART2`, so they are not CAN-box commands. `74` (`0x0800AFCC`) takes three argument bytes, branches on the first (8 cases) and splits a 16-bit value into hours, minutes and seconds by repeated division by 60, storing the result in RAM at `0x20000BE0`. `E4` (`0x080098F2`) handles sub-codes `CC`–`CF` and updates a RAM structure at `0x20000B9C`. Their purpose is inferred only (they look like time and display state for the host), and no test or capture has shown an effect at a pin or on the host link.
 
-Opcodes `40`, `42` and `43` also appear in the stock command table, but their handlers are empty.
+Opcodes `40`, `42` and `43` also appear in the stock command table, but their handlers (`0x08002180`, `0x08002182`, `0x08002184`) are empty `bx lr` stubs with no CAN or other side effects.
 
 ### Smaller differences
 
@@ -112,7 +128,7 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 | Frame grouping | None known | Keeps known frame formats whole, combines them when the host link is behind |
 | Damaged frame filter | None | Optional |
 | Error and drop counters | None found | Read with `F2` |
-| Vehicle-protocol behavior inside the MCU | Some code paths, not reproduced | **None** |
+| Vehicle-protocol behavior inside the MCU | No evidence found (stored-mode branches unconfirmed) | Optional (`F5` profiles/rules, off by default) |
 
 ### Settings, update and safety
 

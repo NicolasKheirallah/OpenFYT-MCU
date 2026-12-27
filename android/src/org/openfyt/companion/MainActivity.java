@@ -37,10 +37,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     static volatile boolean alive;
 
     private static final String[] DEST_TITLES = {
-        "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus"
+        "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus", "Power"
     };
     private static final String[] RAIL_LABELS = {
-        "Dashboard", "Policy", "Audio", "Black-Box", "Updater", "CAN Bus"
+        "Dashboard", "Policy", "Audio", "Black-Box", "Updater", "CAN Bus", "Power"
     };
     private static final int[] RAIL_ICONS = {
         R.drawable.ic_nav_dashboard,
@@ -48,7 +48,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         R.drawable.ic_nav_audio,
         R.drawable.ic_nav_blackbox,
         R.drawable.ic_nav_update,
-        R.drawable.ic_nav_dashboard
+        R.drawable.ic_nav_dashboard, R.drawable.ic_nav_power
     };
 
     private FytServiceClient fyt;
@@ -58,12 +58,14 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private boolean benchKeepAlive;
     private int activeTab = 0;
     private volatile String currentMcuVersion;
+    private long pendingBenchConfirmId = -1;
+    private long lastFeatureMask = -1;
 
     private TextView screenTitle;
     private M3Components.StatusChip fytChip, serialChip;
     private LinearLayout topRefreshBtn;
-    private final M3Components.RailItem[] railItems = new M3Components.RailItem[6];
-    private final View[] panels = new View[6];
+    private final M3Components.RailItem[] railItems = new M3Components.RailItem[DEST_TITLES.length];
+    private final View[] panels = new View[DEST_TITLES.length];
     private ScrollView contentScroll;
     private M3Components.Snackbar snackbar;
 
@@ -75,17 +77,55 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private UpdaterScreen updaterScreen;
     private CanBusScreen canBusScreen;
 
+    private PowerSession power;
+    private PowerScreen powerScreen;
+    private boolean updating, foreground;
+    private long nextHealth, discoveryAt, lastHealth;
+    private int featureAttempts;
+
+    void powerTop() { contentScroll.scrollTo(0, 0); }
+    void legacyPower() { policyScreen.selectCategory(0); selectDestination(1, true); }
+    void powerDashboard(String label, boolean fresh) {
+        dashboardScreen.intelligent.setText(label);
+        dashboardScreen.intelligent.setTextColor(fresh ? M3Tokens.PRIMARY : M3Tokens.ON_SURFACE_VARIANT);
+    }
+    boolean powerWritable() { return foreground && !updating && write == null; }
+    void retryPower() {
+        if (updating || power.busy()) return;
+        if (!serial.isConnected()) serial.connectFirstUsb();
+        else powerLink(true);
+    }
+    private void powerLink(boolean connected) {
+        power.link(connected && !updating);
+        featureAttempts = 0;
+        discoveryAt = nextHealth = 0;
+    }
+
     private final Runnable livePoll = new Runnable() {
-        @Override
-        public void run() {
-            if (!autoPoll) return;
-            if (serial.isConnected()) {
-                serial.send(OpenFytProtocol.cmdHealth());
-                serial.send(OpenFytProtocol.cmdDiag());
-                serial.send(OpenFytProtocol.cmdStatus());
-                serial.send(OpenFytProtocol.cmdCanStatus());
+        @Override public void run() {
+            if (updating || !foreground) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            boolean visible = activeTab == 6;
+            if (power.connected && write == null) {
+                if (featureAttempts < 2 && now >= discoveryAt) {
+                    serial.send(OpenFytProtocol.cmdFeatures());
+                    featureAttempts++;
+                    discoveryAt = now + 1500;
+                }
+                if (!power.busy() && now >= nextHealth && (autoPoll || visible)) {
+                    serial.send(OpenFytProtocol.cmdHealth());
+                    serial.send(OpenFytProtocol.cmdCanStatus());
+                    if (autoPoll) {
+                        serial.send(OpenFytProtocol.cmdDiag());
+                        serial.send(OpenFytProtocol.cmdStatus());
+                    }
+                    nextHealth = now + 2000;
+                }
+                if (featureAttempts > 2 || now >= discoveryAt && featureAttempts == 2)
+                    power.tick(now, visible ? powerScreen.page : -1, activeTab == 0 && (autoPoll || power.at[4] == 0 || power.at[1] == 0));
             }
-            ui.postDelayed(this, 2000);
+            if (visible || activeTab == 0) powerScreen.refresh(now, visible);
+            ui.postDelayed(this, visible || power.busy() ? 250 : 1000);
         }
     };
 
@@ -112,6 +152,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         fyt = new FytServiceClient(this, this);
         serial = SerialLink.shared(this);
+        power = new PowerSession(serial::send, android.os.SystemClock::elapsedRealtime);
         serial.setListener(this);
 
         FrameLayout windowRoot = new FrameLayout(this);
@@ -122,7 +163,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         shell.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        shell.addView(buildNavigationRail());
+        ScrollView railScroll = new ScrollView(this);
+        railScroll.setFillViewport(true);
+        railScroll.addView(buildNavigationRail());
+        shell.addView(railScroll, new LinearLayout.LayoutParams(M3Tokens.dp(this, 88), -1));
 
         LinearLayout mainCol = new LinearLayout(this);
         mainCol.setOrientation(LinearLayout.VERTICAL);
@@ -133,6 +177,17 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         mainCol.addView(M3Components.hairlineDivider(this));
 
         buildScreens();
+        if (savedInstanceState != null) {
+            powerScreen.export = savedInstanceState.getString("powerExport");
+            powerScreen.page = savedInstanceState.getInt("powerPage");
+            if (savedInstanceState.containsKey("powerBase")) {
+                power.base = new Power.Policy();
+                power.draft = new Power.Policy();
+                System.arraycopy(savedInstanceState.getIntArray("powerBase"), 0, power.base.b, 0, 36);
+                System.arraycopy(savedInstanceState.getIntArray("powerDraft"), 0, power.draft.b, 0, 36);
+            }
+            if (savedInstanceState.getBoolean("powerBusy")) power.notice = "Change interrupted. Read back before retrying.";
+        }
 
         contentScroll = new ScrollView(this);
         contentScroll.setFillViewport(true);
@@ -180,11 +235,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         setContentView(windowRoot);
         android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
-        selectDestination(Math.max(0, Math.min(4, saved.getInt("tab", 0))), false);
+        selectDestination(Math.max(0, Math.min(panels.length - 1, saved.getInt("tab", 0))), false);
+        if (savedInstanceState != null) powerScreen.open(powerScreen.page);
         autoPoll = saved.getBoolean("autoPoll", false);
         benchKeepAlive = savedInstanceState != null && savedInstanceState.getBoolean("keepAlive");
         dashboardScreen.restoreSwitches(autoPoll, benchKeepAlive);
-        if (autoPoll) ui.post(livePoll);
+
         if (benchKeepAlive) ui.post(keepAliveTask);
         if (saved.getBoolean("tempFeed", false) && BootReceiver.enabled(this)) ThermalFeedService.start(this);
 
@@ -216,7 +272,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         logo.setLayoutParams(llp);
         rail.addView(logo);
 
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < panels.length; i++) {
             final int idx = i;
             railItems[i] = new M3Components.RailItem(this, RAIL_LABELS[i], RAIL_ICONS[i], v -> selectDestination(idx, true));
             rail.addView(railItems[i].root);
@@ -272,6 +328,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     }
 
     private void pollTelemetry() {
+        power.at[4] = power.due[4] = power.due[1] = 0;
         if (!serial.isConnected()) serial.connectFirstUsb();
         boolean ok = serial.send(OpenFytProtocol.cmdHealth());
         serial.send(OpenFytProtocol.cmdDiag());
@@ -295,8 +352,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 ui.removeCallbacks(livePoll);
                 if (autoPoll) {
                     if (!serial.isConnected()) serial.connectFirstUsb();
-                    ui.post(livePoll);
+
                 }
+                ui.post(livePoll);
                 snackbar.show("Live telemetry auto-poll " + (autoPoll ? "enabled (2s)" : "paused"), null, null);
             }
 
@@ -415,10 +473,25 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             public void onPolicyValidationError(String error) {
                 snackbar.show("Invalid policy: " + error, null, null);
             }
+
+            @Override
+            public void onReadMacros() {
+                boolean ok = serial.send(OpenFytProtocol.cmdMacrosGet());
+                snackbar.show(ok ? "Reading steering macros (F4 06)" : "USB-UART not connected", null, null);
+            }
+
+            @Override
+            public void onSetMacro(int slot, int key, int trigger, int action, int arg) {
+                boolean ok = serial.send(OpenFytProtocol.cmdMacroSet(slot, key, trigger, action, arg));
+                snackbar.show(ok ? "Sending macro slot " + slot + " (F4 07)" : "USB-UART not connected", null, null);
+            }
         });
 
         audio = new AudioControl(new AudioControl.Port() {
             @Override public boolean send(byte[] frame) { return serial.send(frame); }
+            @Override public boolean sendCommand(byte[] frame, java.util.function.BooleanSupplier valid, Runnable failed) {
+                return serial.send(frame, valid, () -> { if (alive) failed.run(); });
+            }
             @Override public void later(Runnable task, int ms) { ui.postDelayed(() -> { if (alive) task.run(); }, ms); }
             @Override public void beep(Boolean enabled) { dashboardScreen.setBeep(enabled); }
 
@@ -445,7 +518,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
             @Override
             public void onAudioApply(int[] baseline, int[] edited) {
-                if (baseline == null) return;
+                if (baseline == null || write != null) return;
                 audioBaseline = baseline;
                 beginWrite(Write.AUDIO, edited);
             }
@@ -457,7 +530,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     snackbar.show("Refresh first", null, null);
                     return;
                 }
-                writeBoth(AudioData.profilePolicy(name, policy), AudioData.profileOptions(name));
+                if (write != null) {
+                    snackbar.show("Wait for the current operation", null, null);
+                    return;
+                }
+                // Calculate the profile from the fresh policy reply, never the displayed snapshot.
+                pendingProfile = name;
+                writeBoth(null, AudioData.profileOptions(name));
             }
 
             @Override
@@ -514,6 +593,20 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             public void onCopyBlackbox(String report) {
                 copyToClipboard("OpenFYT Black-Box", report);
             }
+
+            @Override
+            public void onBenchConfirm(long imageId) {
+                pendingBenchConfirmId = imageId;
+                boolean ok = serial.send(OpenFytProtocol.cmdBenchConfirm(imageId));
+                if (!ok) pendingBenchConfirmId = -1;
+                snackbar.show(ok ? "Arming bench confirmation (F4 04)…" : "USB-UART not connected", null, null);
+            }
+
+            @Override
+            public void onDumpRawSettings() {
+                boolean ok = serial.send(OpenFytProtocol.cmdRawSettings());
+                snackbar.show(ok ? "Reading raw MCU settings (F4 08)" : "USB-UART not connected", null, null);
+            }
         });
 
         updaterScreen = new UpdaterScreen(this, new UpdaterScreen.Actions() {
@@ -522,6 +615,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType("*/*");
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);      // The update file and its .sig.
                 startActivityForResult(i, REQ_PICK_UPDATE);
             }
 
@@ -553,17 +647,18 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             }
 
             @Override
-            public void onDownloadGitHubFirmware(GitHubReleaseChecker.Asset asset) {
+            public void onDownloadGitHubFirmware(GitHubReleaseChecker.Asset asset, GitHubReleaseChecker.Asset signature) {
                 updaterScreen.setDownloadingFirmware(true);
                 snackbar.show("Downloading " + asset.name + "…", null, null);
                 new Thread(() -> {
                     try {
                         byte[] bytes = GitHubReleaseChecker.downloadFirmware(asset);
-                        File staged = Staging.writeBytes(MainActivity.this, bytes);
+                        byte[] sig = GitHubReleaseChecker.downloadSignature(signature);
+                        File staged = Staging.writeBytes(MainActivity.this, bytes, sig);
                         ui.post(() -> {
                             if (!alive) return;
                             updaterScreen.setDownloadingFirmware(false);
-                            updaterScreen.setPathAndValidate(staged.getAbsolutePath());
+                            updaterScreen.setStagedAndValidate(staged);
                         });
                     } catch (Exception e) {
                         ui.post(() -> {
@@ -591,7 +686,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
             @Override
             public String onExecuteRouteBFlash(File validatedFile) {
-                if (write != null) return "Wait for the current MCU operation";
+                if (power.busy() || write != null) return "Wait for the current MCU operation";
                 if (serial.isConnected()) {
                     pendingFile = validatedFile;
                     beginWrite(Write.FLASH, null);
@@ -620,14 +715,16 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 if (!serial.isConnected()) serial.connectFirstUsb();
                 boolean ok = serial.send(OpenFytProtocol.cmdDiag());
                 serial.send(OpenFytProtocol.cmdCanStatus());
-                snackbar.show(ok ? "Refreshed CAN-box telemetry (F2 + F5 00)" : "Connect USB-UART for live CAN telemetry", null, null);
+                serial.send(OpenFytProtocol.cmdCanConfigGet());
+                serial.send(OpenFytProtocol.cmdCanRulesGet());
+                serial.send(OpenFytProtocol.cmdCanFiltersGet());
+                snackbar.show(ok ? "Refreshed CAN-box telemetry (F2 + F5 00/03)" : "Connect USB-UART for live CAN telemetry", null, null);
             }
 
             @Override
             public void onApplyCanConfig(int profile, int uartMode, int autoAckMs, int flags, int silentS, int stuckKeyDs) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanConfigSet(profile, uartMode, autoAckMs, flags, silentS, stuckKeyDs));
-                if (ok) ui.postDelayed(() -> serial.send(OpenFytProtocol.cmdCanStatus()), 250);
-                snackbar.show(ok ? "Applied CAN configuration (F5 04)" : "USB-UART not connected", null, null);
+                if (!ok) snackbar.show("USB-UART not connected", null, null);
             }
 
             @Override
@@ -639,14 +736,14 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onInjectFrame(boolean tx, byte[] data) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanInject(tx, data));
-                snackbar.show(ok ? ("Injected " + data.length + " B " + (tx ? "TX -> CAN-box" : "RX -> Android")) : "USB-UART not connected", null, null);
+                if (!ok) snackbar.show("USB-UART not connected", null, null);
             }
 
             @Override
             public void onAutoBaud(boolean start) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanAutoBaud(start));
                 if (ok && start) ui.postDelayed(() -> serial.send(OpenFytProtocol.cmdCanStatus()), 1800);
-                snackbar.show(ok ? "Started passive CAN auto-baud scan (F5 08)" : "USB-UART not connected", null, null);
+                snackbar.show(ok ? (start ? "Started passive CAN auto-baud scan (F5 08)" : "Stopped CAN auto-baud scan (F5 08)") : "USB-UART not connected", null, null);
             }
 
             @Override
@@ -658,13 +755,19 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onSetCanFilter(int slot, int type, int action, int intervalDs) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanFilterSet(slot, type, action, intervalDs));
-                snackbar.show(ok ? ("Applied CAN filter slot " + slot + " (F5 05)") : "USB-UART not connected", null, null);
+                if (!ok) snackbar.show("USB-UART not connected", null, null);
             }
 
             @Override
             public void onSetCanRule(int slot, int profile, int type, int offset, int mask, int match, int target, int arg, int flags) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanRuleSet(slot, profile, type, offset, mask, match, target, arg, flags));
-                snackbar.show(ok ? ("Applied CAN signal rule slot " + slot + " (F5 06)") : "USB-UART not connected", null, null);
+                if (!ok) snackbar.show("USB-UART not connected", null, null);
+            }
+
+            @Override
+            public void onSendVehicleState(int flags, int speedKmh, int illumPct) {
+                boolean ok = serial.send(OpenFytProtocol.cmdVehicleState(flags, speedKmh, illumPct));
+                if (!ok) snackbar.show("USB-UART not connected", null, null);
             }
 
             @Override
@@ -675,8 +778,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onResetCanConfig() {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanReset());
-                if (ok) ui.postDelayed(() -> serial.send(OpenFytProtocol.cmdCanStatus()), 250);
-                snackbar.show(ok ? "Reset CAN configuration to stock defaults (F5 07)" : "USB-UART not connected", null, null);
+                if (!ok) snackbar.show("USB-UART not connected", null, null);
             }
 
             @Override
@@ -685,6 +787,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             }
         });
 
+        powerScreen = new PowerScreen(this, power);
+        panels[6] = powerScreen.root;
+        dashboardScreen.intelligent.setOnClickListener(v -> selectDestination(6, true));
+        blackboxScreen.root.addView(M3Components.tonalButton(this, "Power event history", R.drawable.ic_nav_power, v -> {
+            selectDestination(6, true);
+            powerScreen.open(6);
+        }), 0);
         panels[0] = dashboardScreen.root;
         panels[1] = policyScreen.root;
         panels[2] = audioScreen.root;
@@ -700,14 +809,16 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     private void readAudio() {
         serial.send(AudioData.cmdOptions());
-        serial.send(AudioData.cmdStats(false));
-        serial.send(AudioData.cmdTrace());
+        if (lastFeatureMask < 0 || (lastFeatureMask & (1L << 22)) != 0) {
+            serial.send(AudioData.cmdStats(false));
+            serial.send(AudioData.cmdTrace());
+        }
         if (write == null) serial.send(OpenFytProtocol.cmdPolicyGet());
     }
 
     /** First the policy, then the audio options once the policy has been read back. */
     private void writeBoth(int[] policy, int[] options) {
-        if (write != null) {
+        if (power.busy() || write != null) {
             snackbar.show("Wait for the current operation", null, null);
             return;
         }
@@ -717,29 +828,37 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     private enum Write { APPLY, REPLACE, AUDIO, RESET, CLEAR, PREVIEW, FLASH }
     private int[] audioBaseline, nextAudio;
+    private String pendingProfile;
     private Write write;
     private int[] desired;
     private boolean awaitingAck, checking;
     private File pendingFile;
     private final Runnable timeout = () -> finishWrite("Timed out. Read the MCU before retrying.");
 
+    private volatile int writeGeneration;
+
     private void finishWrite(String message) {
+        writeGeneration++;
         ui.removeCallbacks(timeout);
         write = null;
         pendingFile = null;
         awaitingAck = checking = false;
         nextAudio = null;
+        pendingProfile = null;
         if (message != null) snackbar.show(message, null, null);
     }
 
     private void request(byte[] frame) {
         ui.removeCallbacks(timeout);
-        if (!serial.send(frame)) finishWrite("USB-UART unavailable. Operation stopped.");
+        int id = ++writeGeneration;
+        if (!serial.send(frame, () -> writeGeneration == id, () -> {
+            if (alive && writeGeneration == id) finishWrite("USB transfer incomplete. Read the MCU before retrying.");
+        })) finishWrite("USB-UART unavailable. Operation stopped.");
         else ui.postDelayed(timeout, 2500);
     }
 
     private void beginWrite(Write operation, int[] values) {
-        if (write != null) {
+        if (power.busy() || write != null) {
             snackbar.show("Wait for the current operation", null, null);
             return;
         }
@@ -812,8 +931,16 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             } else {
                 // Only what the user edited replaces what the controller holds now.
                 int[] baseline = policyScreen.baseline();
-                if (write == Write.APPLY && baseline != null) desired = AudioData.merge(baseline, desired, current.raw);
-                String error = write == Write.RESET ? null : OpenFytProtocol.validatePolicyValues(desired);
+                if (pendingProfile != null) desired = AudioData.profilePolicy(pendingProfile, current.raw);
+                if (write == Write.APPLY) {
+                    if (baseline == null) {
+                        finishWrite("Refresh the policy before applying changes.");
+                        return true;
+                    }
+                    desired = AudioData.mergeFlags(baseline, desired, current.raw, 16);
+                }
+                int powerHyst = power.current != null ? power.current.b[20] : 0;
+                String error = write == Write.RESET ? null : OpenFytProtocol.validatePolicyValues(desired, powerHyst);
                 if (error != null) {
                     finishWrite("Not applied. " + error);
                     return true;
@@ -846,7 +973,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             finishWrite(same ? "Audio options verified in MCU memory" : "Read-back mismatch. Refresh to review.");
             return true;
         }
-        if (audioBaseline != null) desired = AudioData.merge(audioBaseline, desired, current);
+        if (audioBaseline != null) {
+            desired = AudioData.mergeOptions(audioBaseline, desired, current);
+            if (desired == null) {
+                finishWrite("Source gains changed on the MCU. Refresh and review before applying.");
+                return true;
+            }
+        }
         if (AudioData.check(desired) != null) {
             finishWrite("Not applied. " + AudioData.check(desired));
             return true;
@@ -863,6 +996,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     /** Nothing else should talk to the MCU, and the screen should stay on, while it is being written. */
     private void quietForUpdate() {
+        updating = true;
+        powerLink(false);
+        audioScreen.stopDucking();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         autoPoll = benchKeepAlive = false;
         ui.removeCallbacks(livePoll);
@@ -885,10 +1021,24 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("keepAlive", benchKeepAlive);
+        state.putString("powerExport", powerScreen.export);
+        state.putInt("powerPage", powerScreen.page);
+        state.putBoolean("powerBusy", power.busy());
+        if (power.dirty()) {
+            state.putIntArray("powerBase", power.base.b);
+            state.putIntArray("powerDraft", power.draft.b);
+        }
     }
 
     @Override
     protected void onStop() {
+        foreground = false;
+        powerScreen.chart.gap();
+        power.vehicleAt = 0;
+        ui.removeCallbacks(livePoll);
+        if (power.busy()) power.fail("Activity stopped");
+        else power.stop(power.notice);
+        if (audioScreen != null) audioScreen.stopDucking();
         getPreferences(MODE_PRIVATE).edit().putInt("tab", activeTab).putBoolean("autoPoll", autoPoll).apply();
         super.onStop();
     }
@@ -909,9 +1059,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     private void selectDestination(int index, boolean animate) {
         activeTab = index;
+        if (index == 6) nextHealth = 0;
+        if (index == 6) powerScreen.refresh(android.os.SystemClock.elapsedRealtime(), true);
         screenTitle.setText(DEST_TITLES[index]);
         topRefreshBtn.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < panels.length; i++) {
             railItems[i].setActive(i == index, animate);
             panels[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
         }
@@ -924,6 +1076,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     protected void onResume() {
         super.onResume();
+        foreground = true;
+        ui.removeCallbacks(livePoll);
+        ui.post(livePoll);
         if (dashboardScreen != null) {
             dashboardScreen.setTempFeedChecked(ThermalFeedService.isRunning());
         }
@@ -932,6 +1087,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     protected void onDestroy() {
         alive = false;
+        if (audio != null) audio.reset();
         autoPoll = false;
         benchKeepAlive = false;
         ui.removeCallbacks(livePoll);
@@ -950,13 +1106,32 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_PICK_UPDATE && res == RESULT_OK && data != null && data.getData() != null) {
-            Uri uri = data.getData();
+        if (req == PowerScreen.EXPORT) {
+            String content = powerScreen.export;
+            if (res == RESULT_OK && data != null && data.getData() != null && content != null) {
+                new Thread(() -> {
+                    try (java.io.OutputStream stream = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                        stream.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } catch (Exception e) {
+                        ui.post(() -> power.notice = "Export failed");
+                        return;
+                    }
+                    ui.post(() -> power.notice = "Export saved");
+                }, "Power export").start();
+            }
+            return;
+        }
+        if (req == REQ_PICK_UPDATE && res == RESULT_OK && data != null) {
+            java.util.List<Uri> picked = new java.util.ArrayList<>();
+            ClipData several = data.getClipData();
+            for (int i = 0; several != null && i < several.getItemCount(); i++) picked.add(several.getItemAt(i).getUri());
+            if (picked.isEmpty() && data.getData() != null) picked.add(data.getData());
+            if (picked.isEmpty()) return;
             snackbar.show("Copying file…", null, null);
             new Thread(() -> {
                 try {
-                    File staged = Staging.copy(this, uri);
-                    ui.post(() -> { if (alive) updaterScreen.setPathAndValidate(staged.getAbsolutePath()); });
+                    File staged = Staging.copy(this, picked);
+                    ui.post(() -> { if (alive) updaterScreen.setStagedAndValidate(staged); });
                 } catch (Exception e) {
                     ui.post(() -> { if (alive) snackbar.show("Failed to stage file: " + e.getMessage(), null, null); });
                 }
@@ -998,6 +1173,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onSerialStatus(String status, boolean connected) {
+        if (connected != power.connected) powerLink(connected);
         if (!connected) {
             updaterScreen.updateDiag(null);
             audio.reset();
@@ -1015,6 +1191,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onFrame(byte[] payload) {
+        if (payload.length > 0 && payload[0] == (byte) 0xF6) {
+            power.receive(payload, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis());
+            policyScreen.setPowerLowHystAdc(power.current != null ? power.current.b[20] : 0);
+            return;
+        }
+        OpenFytProtocol.Policy legacy = OpenFytProtocol.Policy.decode(payload);
+        if (legacy != null) power.legacyLow = legacy.raw[0] == 0 ? 64 : legacy.raw[0];
         audio.frame(payload);
         if (handleWrite(payload)) return;
         java.util.List<AudioData.Entry> trace = AudioData.trace(payload);
@@ -1032,19 +1215,64 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             audioScreen.load(options);
             return;
         }
+        if (payload.length == 5 && (payload[0] & 0xFF) == 0xF1 && (payload[1] & 0xFF) == 6) {
+            snackbar.show(String.format(java.util.Locale.US,
+                    "MCU accepted vehicle state: flags=0x%02X speed=%d km/h illum=%d%%",
+                    payload[2] & 0xFF, payload[3] & 0xFF, payload[4] & 0xFF), null, null);
+            serial.send(OpenFytProtocol.cmdCanStatus());
+            return;
+        }
+        if (payload.length == 3 && (payload[0] & 0xFF) == 0xF4 && (payload[1] & 0xFF) == 4) {
+            int st4 = payload[2] & 0xFF;
+            if (st4 == 2 && pendingBenchConfirmId >= 0) {
+                long id = pendingBenchConfirmId;
+                serial.send(OpenFytProtocol.cmdBenchConfirm(id));
+                snackbar.show("Committing bench confirmation (F4 04)…", null, null);
+            } else {
+                pendingBenchConfirmId = -1;
+                snackbar.show(st4 == 0 ? "Trial image confirmed in MCU flash (F4 04)"
+                        : "MCU refused trial confirmation (F4 04)", null, null);
+                if (st4 == 0) serial.send(OpenFytProtocol.cmdHealth());
+            }
+            return;
+        }
+        java.util.List<OpenFytProtocol.MacroEntry> macros = OpenFytProtocol.decodeMacros(payload);
+        if (macros != null) {
+            policyScreen.updateMacros(macros);
+            return;
+        }
+        if (payload.length == 4 && (payload[0] & 0xFF) == 0xF4 && (payload[1] & 0xFF) == 7) {
+            int slot = payload[2] & 0xFF;
+            boolean ok = payload[3] == 0;
+            snackbar.show(ok ? "Saved macro slot " + slot + " (F4 07)" : "MCU refused macro slot " + slot, null, null);
+            if (ok) serial.send(OpenFytProtocol.cmdMacrosGet());
+            return;
+        }
+        if (payload.length > 2 && (payload[0] & 0xFF) == 0xF4 && (payload[1] & 0xFF) == 8) {
+            blackboxScreen.showRawSettings(payload);
+            return;
+        }
         OpenFytProtocol.StatusReport st = OpenFytProtocol.decodeStatus(payload);
         if (st != null) {
             dashboardScreen.updateFanMode(st.fanMode, st.overtemp);
             blackboxScreen.updateStatus(st);
+            updaterScreen.setImageId(st.imageId);
             return;
         }
         OpenFytProtocol.HealthReport h = OpenFytProtocol.decodeHealth(payload);
         if (h != null) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (power.connected && lastHealth != 0 && now - lastHealth > 6500 && power.failures[4] >= 3)
+                powerLink(true);
+            lastHealth = now;
             if (audio.health(h)) {
+                powerLink(true);
+                if (write != null) finishWrite("MCU restarted. Refresh before retrying.");
                 audioScreen.disconnected();
                 policyScreen.disconnected();
             }
             dashboardScreen.updateHealth(h);
+            blackboxScreen.updateHealth(h);
             return;
         }
         OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(payload);
@@ -1058,7 +1286,26 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.CanStatus cs = OpenFytProtocol.decodeCanStatus(payload);
         if (cs != null) {
+            power.vehicle = cs.vehValid();
+            power.moving = cs.vehMoving();
+            power.vehicleAt = android.os.SystemClock.elapsedRealtime();
+            dashboardScreen.updateCanStatus(cs);
             canBusScreen.updateCanStatus(cs);
+            return;
+        }
+        OpenFytProtocol.CanConfigHeader ccfg = OpenFytProtocol.decodeCanConfigHeader(payload);
+        if (ccfg != null) {
+            canBusScreen.updateCanConfig(ccfg);
+            return;
+        }
+        java.util.List<OpenFytProtocol.CanRuleEntry> rules = OpenFytProtocol.decodeCanRules(payload);
+        if (rules != null) {
+            canBusScreen.updateCanRules(rules);
+            return;
+        }
+        java.util.List<OpenFytProtocol.CanFilterEntry> filters = OpenFytProtocol.decodeCanFilters(payload);
+        if (filters != null) {
+            canBusScreen.updateCanFilters(filters);
             return;
         }
         OpenFytProtocol.CanTapFrame tap = OpenFytProtocol.decodeCanTap(payload);
@@ -1066,12 +1313,58 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             canBusScreen.appendTapFrame(tap);
             return;
         }
-        if (payload.length >= 3 && (payload[0] & 0xFF) == 0xF5 && (payload[1] & 0xFF) == 9) {
-            int lbSt = payload[2] & 0xFF;
-            snackbar.show(lbSt == 0 ? "USART2 loopback PASSED (F5 09)"
-                    : lbSt == 1 ? "USART2 loopback TIMEOUT (no jumper on PA14/PA15)"
-                    : "USART2 loopback MISMATCH", null, null);
+        OpenFytProtocol.CanAutoBaudStatus ab = OpenFytProtocol.decodeCanAutoBaud(payload);
+        if (ab != null) {
+            canBusScreen.updateAutoBaud(ab);
+            snackbar.show("CAN Auto-Baud: " + ab.stateName() + " (" + ab.baud + " bps)", null, null);
             return;
+        }
+        if (payload.length >= 3 && (payload[0] & 0xFF) == 0xF5) {
+            int sub = payload[1] & 0xFF;
+            if (sub == 2 && payload.length >= 4) {
+                boolean ok = payload[3] == 0;
+                snackbar.show(ok ? ("CAN frame injected (" + (payload[2] != 0 ? "TX" : "RX") + ")")
+                        : "MCU refused CAN inject (vehicle moving or invalid)", null, null);
+                return;
+            }
+            if (sub == 4) {
+                boolean ok = payload[2] == 0;
+                snackbar.show(ok ? "Applied CAN configuration (F5 04)" : "MCU rejected CAN configuration (F5 04)", null, null);
+                if (ok) {
+                    serial.send(OpenFytProtocol.cmdCanStatus());
+                    serial.send(OpenFytProtocol.cmdCanConfigGet());
+                }
+                return;
+            }
+            if (sub == 5 && payload.length >= 4) {
+                boolean ok = payload[3] == 0;
+                snackbar.show(ok ? ("Applied CAN filter slot " + (payload[2] & 0xFF) + " (F5 05)")
+                        : ("MCU rejected CAN filter slot " + (payload[2] & 0xFF)), null, null);
+                if (ok) serial.send(OpenFytProtocol.cmdCanFiltersGet());
+                return;
+            }
+            if (sub == 6 && payload.length >= 4) {
+                boolean ok = payload[3] == 0;
+                snackbar.show(ok ? ("Applied CAN signal rule slot " + (payload[2] & 0xFF) + " (F5 06)")
+                        : ("MCU rejected CAN signal rule slot " + (payload[2] & 0xFF)), null, null);
+                if (ok) serial.send(OpenFytProtocol.cmdCanRulesGet());
+                return;
+            }
+            if (sub == 7) {
+                snackbar.show("Reset CAN configuration to stock defaults (F5 07)", null, null);
+                serial.send(OpenFytProtocol.cmdCanStatus());
+                serial.send(OpenFytProtocol.cmdCanConfigGet());
+                serial.send(OpenFytProtocol.cmdCanRulesGet());
+                serial.send(OpenFytProtocol.cmdCanFiltersGet());
+                return;
+            }
+            if (sub == 9) {
+                int lbSt = payload[2] & 0xFF;
+                snackbar.show(lbSt == 0 ? "USART2 loopback PASSED (F5 09)"
+                        : lbSt == 1 ? "USART2 loopback TIMEOUT (no jumper on PA14/PA15)"
+                        : "USART2 loopback MISMATCH", null, null);
+                return;
+            }
         }
         OpenFytProtocol.Policy pol = OpenFytProtocol.Policy.decode(payload);
         if (pol != null) {
@@ -1085,6 +1378,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(payload);
         if (fi != null) {
+            lastFeatureMask = fi.mask;
+            featureAttempts = 3;
+            power.missing = (fi.mask & 0x800000L) == 0;
+            if (power.missing && power.busy()) power.fail("F6 no longer available");
+            canBusScreen.setCanSupported((fi.mask & (1L << 18)) != 0);
+            policyScreen.setMacrosSupported((fi.mask & (1L << 14)) != 0);
+            audioScreen.setAudioLogSupported((fi.mask & (1L << 22)) != 0);
             blackboxScreen.updateFeatures(fi);
         }
     }

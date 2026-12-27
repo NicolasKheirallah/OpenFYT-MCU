@@ -13,12 +13,18 @@ public final class UsbCanBridge {
         public final int id;
         public final boolean extended;
         public final boolean rtr;
+        public final boolean fd;
         public final byte[] data;
 
         public CanFrame(int id, boolean extended, boolean rtr, byte[] data) {
+            this(id, extended, rtr, false, data);
+        }
+
+        public CanFrame(int id, boolean extended, boolean rtr, boolean fd, byte[] data) {
             this.id = id;
             this.extended = extended;
             this.rtr = rtr;
+            this.fd = fd;
             this.data = data;
         }
     }
@@ -84,11 +90,52 @@ public final class UsbCanBridge {
         }
     }
 
+    /** Unwrap 16-bit millisecond tap timestamps into monotonically non-decreasing milliseconds. */
+    static long[] unwrapTimestamps(List<OpenFytProtocol.CanTapFrame> frames) {
+        long[] out = new long[frames.size()];
+        long acc = 0;
+        int prev = -1;
+        for (int i = 0; i < frames.size(); i++) {
+            int raw = frames.get(i).tsMs & 0xFFFF;
+            if (prev < 0) {
+                acc = raw;
+            } else {
+                acc += (raw - prev) & 0xFFFF;
+            }
+            prev = raw;
+            out[i] = acc;
+        }
+        return out;
+    }
+
+    /** Decode a real CAN frame (SLCAN or BIN_CAN/FD), or return null for CAN-box protocol frames. */
+    static CanFrame decodeRealCan(byte[] data) {
+        if (data == null || data.length < 5) return null;
+        if ((data[0] & 0xFF) == 0xAA && (data[1] & 0xFF) == 0xFD && data.length >= 9) {
+            int dlc = data[7] & 0xFF;
+            if (dlc <= 64 && dlc + 9 == data.length
+                    && (data[data.length - 1] & 0xFF) == OpenFytProtocol.crc8Smbus(data, 2, data.length - 3)) {
+                int flags = data[2] & 0xFF;
+                int id = ((data[3] & 0xFF) << 24) | ((data[4] & 0xFF) << 16)
+                        | ((data[5] & 0xFF) << 8) | (data[6] & 0xFF);
+                boolean ext = (flags & 1) != 0 || id > 0x7FF;
+                boolean rtr = (flags & 2) != 0;
+                boolean fd = (flags & 4) != 0 || dlc > 8;
+                byte[] payload = new byte[rtr ? 0 : dlc];
+                if (!rtr) System.arraycopy(data, 8, payload, 0, dlc);
+                return new CanFrame(id, ext, rtr, fd, payload);
+            }
+        }
+        return parseSlcan(new String(data, java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
     /** Export captured tap frames as JSONL (compatible with control.py can-replay & bench.py). */
     public static String exportJsonl(List<OpenFytProtocol.CanTapFrame> frames) {
+        long[] ts = unwrapTimestamps(frames);
         StringBuilder sb = new StringBuilder();
-        for (OpenFytProtocol.CanTapFrame f : frames) {
-            sb.append("{\"time\":").append(String.format(Locale.US, "%.3f", f.tsMs / 1000.0))
+        for (int i = 0; i < frames.size(); i++) {
+            OpenFytProtocol.CanTapFrame f = frames.get(i);
+            sb.append("{\"time\":").append(String.format(Locale.US, "%.3f", ts[i] / 1000.0))
               .append(",\"dir\":\"").append(f.tx ? "host" : "mcu")
               .append("\",\"hex\":\"e9").append(toHex(f.data))
               .append("\",\"crc_ok\":").append((f.flags & 1) != 0)
@@ -99,9 +146,11 @@ public final class UsbCanBridge {
 
     /** Export captured tap frames as CSV. */
     public static String exportCsv(List<OpenFytProtocol.CanTapFrame> frames) {
+        long[] ts = unwrapTimestamps(frames);
         StringBuilder sb = new StringBuilder("ts_ms,dir,crc_ok,len,hex,decoded\n");
-        for (OpenFytProtocol.CanTapFrame f : frames) {
-            sb.append(f.tsMs).append(',')
+        for (int i = 0; i < frames.size(); i++) {
+            OpenFytProtocol.CanTapFrame f = frames.get(i);
+            sb.append(ts[i]).append(',')
               .append(f.tx ? "TX" : "RX").append(',')
               .append((f.flags & 1) != 0 ? 1 : 0).append(',')
               .append(f.data.length).append(',')
@@ -111,13 +160,26 @@ public final class UsbCanBridge {
         return sb.toString();
     }
 
-    /** Export captured tap frames in standard SocketCAN candump format. */
+    /** Export captured real CAN frames (SLCAN or BIN_CAN) in standard SocketCAN candump format. */
     public static String exportCandump(List<OpenFytProtocol.CanTapFrame> frames) {
+        long[] ts = unwrapTimestamps(frames);
         StringBuilder sb = new StringBuilder();
-        for (OpenFytProtocol.CanTapFrame f : frames) {
-            int pseudoId = f.data.length >= 2 ? ((f.data[0] & 0x07) << 8) | (f.data[1] & 0xFF) : 0x0FF;
-            sb.append(String.format(Locale.US, "(%010.6f) can0 %03X#%s\n",
-                    f.tsMs / 1000.0, pseudoId, toHex(f.data).toUpperCase(Locale.US)));
+        for (int i = 0; i < frames.size(); i++) {
+            OpenFytProtocol.CanTapFrame f = frames.get(i);
+            CanFrame cf = decodeRealCan(f.data);
+            if (cf == null) {
+                throw new IllegalArgumentException(
+                        "Candump export requires real CAN frames (SLCAN or BIN_CAN), not CAN-box protocol frames");
+            }
+            String idFmt = cf.extended ? "%08X" : "%03X";
+            String idStr = String.format(Locale.US, idFmt, cf.id & (cf.extended ? 0x1FFFFFFF : 0x7FF));
+            if (cf.fd) {
+                sb.append(String.format(Locale.US, "(%010.6f) can0 %s##0%s\n",
+                        ts[i] / 1000.0, idStr, toHex(cf.data).toUpperCase(Locale.US)));
+            } else {
+                sb.append(String.format(Locale.US, "(%010.6f) can0 %s#%s\n",
+                        ts[i] / 1000.0, idStr, cf.rtr ? "R" : toHex(cf.data).toUpperCase(Locale.US)));
+            }
         }
         return sb.toString();
     }

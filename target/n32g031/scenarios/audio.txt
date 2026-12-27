@@ -1,0 +1,43 @@
+# The stock debug handover needs a later PA13 release when the host starts early.
+0 acc on
+0 trace audio on
+4000 send 01 aa 60
+4100 send 01 00 00
+4101 send 01 00 57
+4102 expect sent 01 00 56 01
+4200 send f1 01 11 04
+4300 send f1 01 12 03
+4400 send f1 01 10 20
+10000 expect mute released
+10200 expect mute on
+10300 send 01 00 a0
+10301 expect mute off
+10599 expect amp off
+10602 expect amp on
+10602 expect sound off
+10602 expect mute_mask 16
+11005 expect sound on
+11100 send f1 05 01
+11101 expect sent f1 05 01
+11102 send f1 05 01
+11103 expect mute_mask 1
+11200 reverse on
+11210 expect mute_mask 9
+11300 send f1 05 00
+12300 expect mute_mask 8
+12301 reverse off
+12312 expect sound on
+12400 send 0b 05 03
+12401 expect gain0 on
+12401 expect gain1 on
+12500 send 01 00 52
+12510 expect beep on
+12511 send 01 00 53
+12512 expect beep off
+12600 supply 40
+13130 supply 200
+13131 expect sound off
+13131 expect amp on
+13131 expect mute on
+13410 expect amp off
+13410 expect mute_mask 64

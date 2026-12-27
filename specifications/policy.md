@@ -2,7 +2,7 @@
 
 > **Legacy prototype spec:** Applies only to the synthetic `prototype/` runtime. For the N32G031 head-unit firmware, see [head-unit.md](head-unit.md), [protocol.md](../docs/protocol.md), and [storage.md](../docs/storage.md).
 
-Draft, synthetic, unreviewed. This covers M24 and the simulator part of S27. The record format is invented. It does not describe any vendor's storage and no physical driver exists.
+Draft, synthetic, unreviewed. This covers a simulated settings store. The record format is invented. It does not describe any vendor's storage and no physical driver exists.
 
 Two independently erasable slots each hold eight 32-bit words: marker, version, sequence, boot, grace, response, retention and a zlib CRC-32 over the six middle words in little-endian order. Version 2 stores all durations in milliseconds. Version 1 stored retention in seconds and is still readable.
 

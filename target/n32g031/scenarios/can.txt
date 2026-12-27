@@ -20,7 +20,8 @@
 3400 send f5 04 00 00 00 00 00 00 00 00
 3410 can 5a a5 05 12 01 02
 3430 expect silent e9 5a a5 05 12 01 02
-3430 expect can_damaged 1
+3430 expect can_damaged 0
+3470 expect can_damaged 1
 # Host vehicle bridge F1 06 sets CAN reverse -> camera pin (a8) goes low.
 3500 send f1 06 02 00 00
 3510 expect sent f1 06 02 00 00

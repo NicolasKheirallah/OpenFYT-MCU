@@ -21,7 +21,7 @@ public final class OpenFytProtocol {
     public static final int POLICY_DBL_DELAY = 64;
 
     public static final String[] STORAGE_NAMES = {
-        "empty", "ok", "failed", "other version kept", "imported from stock"
+        "empty", "ok", "failed", "other version kept", "imported from stock", "set by the image"
     };
     public static final String[] RESET_CAUSES = {
         "none", "power", "watchdog", "software", "unknown"
@@ -32,7 +32,7 @@ public final class OpenFytProtocol {
     public static final String[] EVENT_NAMES = {
         "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
         "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR", "CRANK_MUTE",
-        "AMP", "MUTE", "OVERTEMP", "BUS_LOST", "BUS_BAUD"
+        "AMP", "MUTE", "OVERTEMP", "BUS_LOST", "BUS_BAUD", "BUS_DROP", "BUS_BAD"
     };
     public static final String[] CAN_PROFILES = {
         "Auto", "2E (Raise/XP)", "5A A5 (Hiworld)", "AA 55 [len,type]", "AA 55 [type,len]",
@@ -60,11 +60,12 @@ public final class OpenFytProtocol {
         "Bus Checksum & Failsafe",
         "Extended Audio Diag",
         "PVD Gate & Wear Stats",
-        "CAN Profiles & Hardening",
-        "CAN Auto-ACK & Shaping",
-        "Vehicle Bridge & Rules",
-        "CAN Telemetry & Tap (F5)",
-        "Audio Options & Trace"
+        "CAN Status, Tap & Auto-Baud (F5)",
+        "CAN Profiles & Auto-ACK",
+        "Host Vehicle Bridge (F1 06)",
+        "CAN Rules & Traffic Shaping",
+        "Audio Options & Trace",
+        "Intelligent Power Management (F6)"
     };
     public static final String[] MUTE_REASON_NAMES = {
         "host-muted", "temp-mute", "crank-mute", "reverse-mute",
@@ -94,6 +95,12 @@ public final class OpenFytProtocol {
         int cls = (arg >> 6) & 3;
         int cnt = arg & 0x3F;
         return BUS_ERR_CLASSES[cls] + " ×" + cnt;
+    }
+
+    public static String decodeBusDropArg(int arg) {
+        boolean tx = (arg & 0x80) != 0;
+        int cnt = arg & 0x7F;
+        return (tx ? "TX" : "RX") + " drop ×" + cnt;
     }
 
     /** Best-effort human-readable decode of a CAN-box payload (Raise 2E, Hiworld 5A A5, AA 55, 55 AA, ACKs). */
@@ -136,17 +143,43 @@ public final class OpenFytProtocol {
                 }
             }
         }
-        if (d.length >= 4 && b0 >= 0xFC && ((d[1] & 0xFF) + 1 == d.length)) {
-            int sum = 0, xr = 0;
-            for (int i = 1; i < d.length - 1; i++) {
-                int v = d[i] & 0xFF;
-                sum = (sum + v) & 0xFF;
-                xr ^= v;
+        if (d.length >= 4 && b0 >= 0xFC) {
+            int lenByte = d[1] & 0xFF;
+            if (lenByte + 1 == d.length) {
+                int sum = 0, xr = 0;
+                for (int i = 1; i < d.length - 1; i++) {
+                    int v = d[i] & 0xFF;
+                    sum = (sum + v) & 0xFF;
+                    xr ^= v;
+                }
+                int chk = d[d.length - 1] & 0xFF;
+                boolean ok = chk == ((sum - 1) & 0xFF) || chk == sum || chk == xr || chk == ((~sum) & 0xFF);
+                return String.format("%02X type=0x%02X len=%d [%s] %s",
+                        b0, d[2] & 0xFF, d.length - 4, hexRange(d, 3, d.length - 1), ok ? "CRC OK" : "CRC BAD");
             }
-            int chk = d[d.length - 1] & 0xFF;
-            boolean ok = chk == ((sum - 1) & 0xFF) || chk == sum || chk == xr || chk == ((~sum) & 0xFF);
-            return String.format("%02X type=0x%02X len=%d [%s] %s",
-                    b0, d[2] & 0xFF, d.length - 4, hexRange(d, 3, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+            if (lenByte >= 3 && lenByte + 2 == d.length) {
+                int s1 = 0;
+                for (int i = 1; i < lenByte; i++) s1 = (s1 + (d[i] & 0xFF)) & 0xFFFF;
+                int s0 = (s1 + b0) & 0xFFFF;
+                int got = ((d[lenByte] & 0xFF) << 8) | (d[lenByte + 1] & 0xFF);
+                boolean ok = got == s1 || got == s0;
+                return String.format("%02X16 type=0x%02X len=%d [%s] %s",
+                        b0, d[2] & 0xFF, d.length - 5, hexRange(d, 3, lenByte), ok ? "CRC16 OK" : "CRC16 BAD");
+            }
+        }
+        if (d.length >= 9 && b0 == 0xAA && (d[1] & 0xFF) == 0xFD) {
+            int dlc = d[7] & 0xFF;
+            if (dlc <= 64 && dlc + 9 == d.length) {
+                int fl = d[2] & 0xFF;
+                long id = u32(d, 3);
+                boolean ext = (fl & 1) != 0 || id > 0x7FF;
+                boolean rtr = (fl & 2) != 0;
+                boolean fd = (fl & 4) != 0 || dlc > 8;
+                boolean ok = (d[d.length - 1] & 0xFF) == crc8Smbus(d, 2, d.length - 3);
+                return String.format("%s id=0x%0" + (ext ? "8" : "3") + "X%s dlc=%d [%s] %s",
+                        fd ? "BinCAN-FD" : "BinCAN", id, rtr ? " RTR" : "", dlc,
+                        hexRange(d, 8, 8 + dlc), ok ? "CRC8 OK" : "CRC8 BAD");
+            }
         }
         if (d.length >= 3 && b0 == 0x02 && (d[d.length - 1] & 0xFF) == 0x03) {
             return String.format("STX type=0x%02X [%s]", d[1] & 0xFF, hexRange(d, 2, d.length - 1));
@@ -156,6 +189,17 @@ public final class OpenFytProtocol {
             return "SLCAN " + new String(d, 0, d.length - 1, java.nio.charset.StandardCharsets.US_ASCII);
         }
         return hexRange(d, 0, d.length);
+    }
+
+    public static int crc8Smbus(byte[] d, int off, int len) {
+        int crc = 0;
+        for (int i = 0; i < len; i++) {
+            crc ^= d[off + i] & 0xFF;
+            for (int b = 0; b < 8; b++) {
+                crc = ((crc & 0x80) != 0 ? ((crc << 1) ^ 0x07) : (crc << 1)) & 0xFF;
+            }
+        }
+        return crc;
     }
 
     private static String hexRange(byte[] d, int from, int to) {
@@ -172,6 +216,14 @@ public final class OpenFytProtocol {
      * Returns null when valid, or a human-readable error message.
      */
     public static String validatePolicyValues(int[] raw) {
+        return validatePolicyValues(raw, 0);
+    }
+
+    /**
+     * Validates cross-field policy invariants matching target/n32g031/app/core.c settings_valid(),
+     * including the coupled F6 power low_hyst_adc limit when active.
+     */
+    public static String validatePolicyValues(int[] raw, int powerLowHystAdc) {
         if (raw == null || raw.length < 21) return "Incomplete policy array";
         for (int v : raw) if (v < 0 || v > 255) return "Expected unsigned bytes";
         if (raw[0] > 105 || raw[1] > 115 || raw[2] > 100 || raw[3] > 120 || raw[4] > 120 || raw[5] > 120
@@ -181,6 +233,9 @@ public final class OpenFytProtocol {
         int hi = raw[1] != 0 ? raw[1] : 70;
         if (hi <= lo) {
             return "Low-voltage recovery (" + hi + ") must be > shutoff (" + lo + ")";
+        }
+        if (powerLowHystAdc > 0 && lo + powerLowHystAdc > 140) {
+            return "Low-voltage shutoff (" + lo + ") + F6 hysteresis (" + powerLowHystAdc + ") exceeds 140 ADC";
         }
         if (raw[4] != 0 && raw[5] > raw[4]) {
             return "Fan OFF (" + raw[5] + " °C) must be <= Fan ON (" + raw[4] + " °C)";
@@ -341,6 +396,15 @@ public final class OpenFytProtocol {
     public static byte[] cmdGain(int gain) { return frame(new byte[]{0x0B, 5, (byte) Math.max(0, Math.min(3, gain))}); }
     public static byte[] cmdFeatures() { return frame(new byte[]{(byte) 0xF4, 2}); }
     public static byte[] cmdCanStatus() { return frame(new byte[]{(byte) 0xF5, 0}); }
+    public static byte[] cmdCanConfigGet() { return frame(new byte[]{(byte) 0xF5, 3, 0}); }
+    public static byte[] cmdCanRulesGet() { return frame(new byte[]{(byte) 0xF5, 3, 1}); }
+    public static byte[] cmdCanFiltersGet() { return frame(new byte[]{(byte) 0xF5, 3, 2}); }
+    public static byte[] cmdBenchConfirm(long imageId) {
+        return frame(new byte[]{(byte) 0xF4, 4,
+                (byte) ((imageId >> 24) & 0xFF), (byte) ((imageId >> 16) & 0xFF),
+                (byte) ((imageId >> 8) & 0xFF), (byte) (imageId & 0xFF)});
+    }
+    public static byte[] cmdRawSettings() { return frame(new byte[]{(byte) 0xF4, 8}); }
     public static byte[] cmdCanTap(int mask) { return frame(new byte[]{(byte) 0xF5, 1, (byte) (mask & 3)}); }
     public static byte[] cmdCanInject(boolean tx, byte[] data) {
         byte[] p = new byte[3 + data.length];
@@ -564,7 +628,7 @@ public final class OpenFytProtocol {
     public static DiagSnapshot decodeDiag(byte[] p) {
         if (p == null || p.length < 19 || (p[0] & 0xFF) != 0xF2 || (p[1] & 0xFF) != 1) return null;
         // Reject partial extensions rather than accidentally offering the legacy toggle.
-        if (p.length != 19 && p.length != 29 && p.length != 56 && p.length != 58 && p.length < 68) return null;
+        if (p.length != 19 && p.length != 29 && p.length != 56 && p.length != 58 && p.length != 68 && p.length < 70) return null;
         return new DiagSnapshot(p);
     }
 
@@ -652,11 +716,189 @@ public final class OpenFytProtocol {
         public boolean tapActive() { return (statusFlags & 4) != 0; }
         public boolean vehValid() { return (statusFlags & 8) != 0; }
         public boolean vehMoving() { return (statusFlags & 16) != 0; }
+        public boolean vehReverse() { return (statusFlags & 32) != 0; }
+        public boolean vehNight() { return (statusFlags & 64) != 0; }
+        public boolean vehDoor() { return (statusFlags & 128) != 0; }
     }
 
     public static CanStatus decodeCanStatus(byte[] p) {
         if (p == null || p.length < 56 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 0) return null;
         return new CanStatus(p);
+    }
+
+    /** Computed state for the Dashboard CAN tile (pure JVM so CompanionTests can cover every state). */
+    public static final class CanTileState {
+        public static final int SEVERITY_NEUTRAL = 0;
+        public static final int SEVERITY_OK = 1;
+        public static final int SEVERITY_WARN = 2;
+        public final String value, chipLabel, subtitle;
+        public final int severity;
+
+        public CanTileState(String value, String chipLabel, String subtitle, int severity) {
+            this.value = value;
+            this.chipLabel = chipLabel;
+            this.subtitle = subtitle;
+            this.severity = severity;
+        }
+    }
+
+    public static CanTileState canTileState(DiagSnapshot d, CanStatus s) {
+        if (d == null) {
+            return new CanTileState("—", "Idle", "Baud rate · RX/TX totals · serial error & drop counters",
+                    CanTileState.SEVERITY_NEUTRAL);
+        }
+        if (!d.hasCanStats) {
+            boolean warn = d.busErrors > 0;
+            return new CanTileState(
+                    d.busErrors + " err",
+                    warn ? (d.busErrors + " err") : "Idle",
+                    "UART2 bus counters active",
+                    warn ? CanTileState.SEVERITY_WARN : CanTileState.SEVERITY_NEUTRAL);
+        }
+        long activeBaud = (s != null && s.hwBaud > 0) ? s.hwBaud : d.baud;
+        String value = String.format(java.util.Locale.US, "%d bps", activeBaud);
+        int dropped = d.canRxDropped + d.canTxDropped + (s != null ? s.txSwdDropped : 0);
+        long rxBytes = d.hasCanTotals ? d.canRx : d.busRxBytes;
+        long txBytes = d.hasCanTotals ? d.canSent : d.busTxBytes;
+        boolean hasFault = d.busErrors > 0 || d.busOvf > 0 || dropped > 0 || d.canDamaged > 0;
+
+        String chip;
+        int sev;
+        if (s != null && s.baudMismatch()) {
+            chip = "Baud mismatch";
+            sev = CanTileState.SEVERITY_WARN;
+        } else if (s != null && s.busLost()) {
+            chip = "Box silent";
+            sev = CanTileState.SEVERITY_WARN;
+        } else if (hasFault) {
+            List<String> parts = new ArrayList<>();
+            if (d.busErrors > 0) parts.add(d.busErrors + " err");
+            if (d.busOvf > 0) parts.add(d.busOvf + " ovf");
+            if (dropped > 0) parts.add(dropped + " drop");
+            if (d.canDamaged > 0) parts.add(d.canDamaged + " bad");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < parts.size(); i++) {
+                if (i > 0) sb.append(" · ");
+                sb.append(parts.get(i));
+            }
+            chip = sb.toString();
+            sev = CanTileState.SEVERITY_WARN;
+        } else if (d.hasCanTotals && !d.canTxPin && d.canQueued > 0) {
+            chip = "TX pin off";
+            sev = CanTileState.SEVERITY_WARN;
+        } else if (rxBytes == 0 && (s == null || s.rxFrames == 0)) {
+            chip = "No data";
+            sev = CanTileState.SEVERITY_NEUTRAL;
+        } else if (d.hasCanTotals && d.canRx > 0 && d.canQueued == 0) {
+            chip = "Android silent";
+            sev = CanTileState.SEVERITY_WARN;
+        } else {
+            chip = "Active";
+            sev = CanTileState.SEVERITY_OK;
+        }
+
+        StringBuilder sub = new StringBuilder();
+        if (d.hasCanTotals) {
+            sub.append(String.format(java.util.Locale.US, "RX %.1f KB · TX %.1f KB · TX pin %s",
+                    rxBytes / 1024f, txBytes / 1024f, d.canTxPin ? "ON" : "OFF"));
+        } else {
+            sub.append(String.format(java.util.Locale.US, "RX %d B · TX %d B", rxBytes, txBytes));
+        }
+        if (hasFault) {
+            sub.append(String.format(java.util.Locale.US, " · err %d · ovf %d · drop %d · bad %d",
+                    d.busErrors, d.busOvf, dropped, d.canDamaged));
+        }
+        return new CanTileState(value, chip, sub.toString(), sev);
+    }
+
+    public static final class CanConfigHeader {
+        public final int profile, uartMode, autoAckMs, flags, silentS, stuckKeyDs;
+        CanConfigHeader(byte[] p) {
+            profile = p[3] & 0xFF;
+            uartMode = p[4] & 0xFF;
+            autoAckMs = p[5] & 0xFF;
+            flags = p[6] & 0xFF;
+            silentS = p[7] & 0xFF;
+            stuckKeyDs = p[8] & 0xFF;
+        }
+    }
+
+    public static CanConfigHeader decodeCanConfigHeader(byte[] p) {
+        if (p == null || p.length < 11 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 3 || (p[2] & 0xFF) != 0) return null;
+        return new CanConfigHeader(p);
+    }
+
+    public static final String[] CAN_FILTER_ACTIONS = {"off", "priority", "dedup", "drop"};
+    public static final String[] CAN_RULE_TARGETS = {"off", "reverse", "illum", "handbrake", "door_driver", "swc_macro", "pdc_boot"};
+
+    public static final class CanFilterEntry {
+        public final int slot, type, action, intervalDs;
+        CanFilterEntry(int slot, int type, int action, int intervalDs) {
+            this.slot = slot; this.type = type; this.action = action; this.intervalDs = intervalDs;
+        }
+        public boolean active() { return action != 0; }
+        public String describe() {
+            if (action == 0) return "Slot " + slot + ": empty";
+            String act = action >= 0 && action < CAN_FILTER_ACTIONS.length ? CAN_FILTER_ACTIONS[action] : String.valueOf(action);
+            return String.format(java.util.Locale.US, "Slot %d: type 0x%02X -> %s (iv %d ds)", slot, type, act, intervalDs);
+        }
+    }
+
+    public static List<CanFilterEntry> decodeCanFilters(byte[] p) {
+        if (p == null || p.length < 35 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 3 || (p[2] & 0xFF) != 2) return null;
+        List<CanFilterEntry> out = new ArrayList<>(8);
+        for (int i = 0; i < 8; i++) {
+            int off = 3 + i * 4;
+            out.add(new CanFilterEntry(i, p[off] & 0xFF, p[off + 1] & 0xFF, p[off + 2] & 0xFF));
+        }
+        return out;
+    }
+
+    public static final class CanRuleEntry {
+        public final int slot, profile, type, offset, mask, match, target, arg, flags;
+        CanRuleEntry(int slot, int profile, int type, int offset, int mask, int match, int target, int arg, int flags) {
+            this.slot = slot; this.profile = profile; this.type = type; this.offset = offset;
+            this.mask = mask; this.match = match; this.target = target; this.arg = arg; this.flags = flags;
+        }
+        public boolean active() { return target != 0; }
+        public String describe() {
+            if (target == 0) return "Slot " + slot + ": empty";
+            String tgt = target >= 0 && target < CAN_RULE_TARGETS.length ? CAN_RULE_TARGETS[target] : String.valueOf(target);
+            return String.format(java.util.Locale.US,
+                    "Slot %d: prof %d type 0x%02X [%d]&0x%02X==0x%02X -> %s (arg %d, fl 0x%02X)",
+                    slot, profile, type, offset, mask, match, tgt, arg, flags);
+        }
+    }
+
+    public static List<CanRuleEntry> decodeCanRules(byte[] p) {
+        if (p == null || p.length < 51 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 3 || (p[2] & 0xFF) != 1) return null;
+        List<CanRuleEntry> out = new ArrayList<>(6);
+        for (int i = 0; i < 6; i++) {
+            int off = 3 + i * 8;
+            out.add(new CanRuleEntry(i, p[off] & 0xFF, p[off + 1] & 0xFF, p[off + 2] & 0xFF,
+                    p[off + 3] & 0xFF, p[off + 4] & 0xFF, p[off + 5] & 0xFF, p[off + 6] & 0xFF, p[off + 7] & 0xFF));
+        }
+        return out;
+    }
+
+    public static final class CanAutoBaudStatus {
+        public final int state, detProfile;
+        public final long baud;
+        CanAutoBaudStatus(int state, long baud, int detProfile) {
+            this.state = state; this.baud = baud; this.detProfile = detProfile;
+        }
+        public String stateName() {
+            if (state == 0) return "Stopped";
+            if (state == 1) return "Scanning";
+            if (state == 2) return "Locked";
+            if (state == 3) return "Failed";
+            return "State " + state;
+        }
+    }
+
+    public static CanAutoBaudStatus decodeCanAutoBaud(byte[] p) {
+        if (p == null || p.length < 8 || (p[0] & 0xFF) != 0xF5 || (p[1] & 0xFF) != 8) return null;
+        return new CanAutoBaudStatus(p[2] & 0xFF, u32(p, 3), p[7] & 0xFF);
     }
 
     public static final class CanTapFrame {

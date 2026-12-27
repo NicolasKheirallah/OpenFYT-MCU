@@ -18,6 +18,9 @@ from control import Client, Serial, Simulated, frame
 
 image, update = sys.argv[1:3]
 
+for cleared in (bytes([1, 0, 0, 3]), bytes([0xF1, 5, 0])):
+    assert control.describe(cleared).endswith('user mute cleared')
+
 
 def run(*args, answer=''):
     out, real = io.StringIO(), builtins.input
@@ -41,7 +44,31 @@ assert code == 0 and 'diag supply=' in text and 'bus_err=0' in text, text
 code, text = run(sim, 'blackbox')
 assert code == 0 and 'blackbox fault_pc=0x00000000' in text and 'events=' in text, text
 code, text = run(sim, 'features')
-assert code == 0 and 'features=0x007FFFFF' in text, text
+assert code == 0 and 'features=0x00FFFFFF' in text, text
+code, text = run(sim, 'power-caps')
+assert code == 0 and 'power_caps proto=1 policy_ver=1 size=36' in text, text
+code, text = run(sim, 'power-policy')
+assert code == 0 and 'power_policy ver=0 prof=stock' in text, text
+code, text = run(sim, 'power-status')
+assert code == 0 and 'power_status state=' in text and 'prof=stock' in text, text
+code, text = run(sim, 'power-voltage')
+assert code == 0 and 'power_voltage adc(' in text, text
+code, text = run(sim, 'power-stats')
+assert code == 0 and 'power_stats ig=' in text, text
+code, text = run(sim, 'power-history')
+assert code == 0 and 'power_history count=' in text, text
+code, text = run(sim, 'power-cal-read')
+assert code == 0 and 'power_cal valid=0' in text, text
+code, text = run(sim, 'power-timers')
+assert code == 0 and 'power_timers state=' in text, text
+code, text = run(sim, 'power-set', '26', '80')
+assert code != 0 and 'power_error' in text and 'arm_required' in text, text
+code, text = run(sim, 'power-profile', 'balanced')
+assert code == 0 and 'power_profile balanced' in text, text
+code, text = run(sim, 'power-cal', '--scale', '23040', '--offset', '0')
+assert code == 0 and 'power_cal committed' in text, text
+code, text = run(sim, 'power-reset')
+assert code == 0 and 'power_policy reset to stock' in text, text
 code, text = run(sim, 'diag')
 assert code == 0 and 'can_total(rx=0 queued=0 sent=0 ' in text and 'damaged=0 tx_pin=' in text, text
 code, text = run(sim, 'can-status')
@@ -73,6 +100,27 @@ with tempfile.TemporaryDirectory() as tmp:
     jpath = Path(tmp) / 'capture.jsonl'
     code, _ = run(sim, 'watch', '--seconds', '1', '--jsonl', str(jpath))
     assert code == 0 and jpath.is_file(), code
+    rpath = Path(tmp) / 'replay.jsonl'
+    rpath.write_text(json.dumps({'hex': 'e92e20020101db'}) + '\n', encoding='utf-8')
+    # TOOL-001: missing dir is refused unless --allow-unknown-dir is given.
+    assert run(sim, 'can-replay', str(rpath))[0] == 1
+    code, text = run(sim, 'can-replay', '--allow-unknown-dir', str(rpath))
+    assert code == 0 and 'replayed 1' in text, text
+    # Mixed directions: default replays only host, --inject replays only mcu, honoring time.
+    mpath = Path(tmp) / 'mixed.jsonl'
+    mpath.write_text('\n'.join([
+        json.dumps({'time': 1.0, 'dir': 'host', 'hex': 'e92e20020101db'}),
+        json.dumps({'time': 1.1, 'dir': 'mcu', 'hex': 'e92e20020101db'}),
+        json.dumps({'time': 1.2, 'dir': 'host', 'hex': 'e92e20020100dc'}),
+    ]) + '\n', encoding='utf-8')
+    code, text = run(sim, '--json', 'can-replay', '--speed', '10', str(mpath))
+    assert code == 0 and json.loads(text) == {'replayed': 2, 'skipped': 1}, text
+    code, text = run(sim, '--json', 'can-replay', '--inject', '--speed', '0', str(mpath))
+    assert code == 0 and json.loads(text) == {'replayed': 1, 'skipped': 2}, text
+assert 'crc=ok' in control.decode_can_frame(bytes([0x2E, 0x20, 2, 1, 1, 0xDB]))
+assert 'crc16=ok' in control.decode_can_frame(bytes([0xFD, 5, 0x20, 1, 2, 0x00, 0x28]))
+assert 'bus_drop(tx:3)' in control.describe(bytes([0xF3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 5, 18, 0x83]))
+assert 'bus_bad(bad:2)' in control.describe(bytes([0xF3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 5, 19, 2]))
 assert control.describe(b'\x01\0\0\x32').endswith('ignition off')
 assert control.describe(b'\x34\x05\x02').endswith('key 5 long')
 assert control.describe(b'\x34\x05\x03').endswith('key 5 double-click')
@@ -97,8 +145,19 @@ assert [step['gain'] for step in steps[6:10]] == [0, 1, 2, 3], text
 for values in (bytes(24), bytes([1, 4, 7, 1]) + bytes(10) + bytes([3, 1, 5, 20, 20, 90, 20, 5, 7, 0])):
     assert control.audio_bytes(control.audio_fields(values)) == values
 for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', ''),
-            ('config', '24', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1')):
+            ('config', '24', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1'),
+            # TOOL-002: out-of-range numeric arguments rejected before sending anything.
+            ('power-set', '256', '2'), ('power-set', '36', '1'), ('power-set', '1', '256'),
+            ('power-cal', '--scale', '70000'), ('power-cal', '--scale', '9999'),
+            ('power-cal', '--scale', '20000', '--offset', '5001'), ('power-cal',),
+            ('can-profile', '0', '--auto-ack', '300'), ('can-profile', '13'),
+            ('can-vehicle', '0', '256', '0'), ('can-vehicle', '0', '0', '101'),
+            ('can-baud', '100'), ('can-protocol', '256', '0'), ('can-opt', '256'),
+            ('can-rule', '6', '0', '0x20', '0', '0', '0', '1')):
     assert run(sim, *bad)[0] == 2, bad
+code, text = run(sim, 'can-filter', '0', '0x20', '2')
+assert code == 0, text
+assert run(sim, 'can-filter', '8', '0x20', '2')[0] == 2 and run(sim, 'can-inject', '00' * 298)[0] == 2
 # Installation needs both files to be valid and the typed confirmation, before anything is opened.
 assert run('/nonexistent', 'install', update)[0] == 2
 assert run('/nonexistent', 'install', image, '--original', update)[0] == 2
@@ -146,4 +205,6 @@ if len(sys.argv) > 3:
     size = len(original) - 1
     assert after[0x2000:0x2000 + size] == original[:size] and after[:0x1E00] == before[:0x1E00]
     print('installed and restored')
+assert run('sim:' + image, 'can-filter', '0', '0x20', '2')[0] == 0
+assert run('sim:' + image, 'can-inject', '00' * 298)[0] != 0
 print('control: ok')

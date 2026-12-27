@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from rig import ADC, DMA, RCC, SYSTICK, TIM6, USART1, USART2, Machine, PowerCut, forked, pins, ready, standalone
+from build import BUDGET
 
 APP_BYTES = Path(sys.argv[1]).read_bytes()
 STORE = range(0xE000, 0xE800)
@@ -158,8 +159,7 @@ def debug_port():
 
 
 def size_budget():
-    assert len(APP_BYTES) <= 44 * 1024, 'app image %d B exceeds 44 KiB soft budget' % len(APP_BYTES)
-    assert len(APP_BYTES) <= 48 * 1024, 'app image %d B exceeds 48 KiB flash limit' % len(APP_BYTES)
+    assert len(APP_BYTES) <= BUDGET, 'app image %d B exceeds the limit of %d B' % (len(APP_BYTES), BUDGET)
     return '%d B / 48 KiB (%.1f%%)' % (len(APP_BYTES), 100.0 * len(APP_BYTES) / (48 * 1024))
 
 

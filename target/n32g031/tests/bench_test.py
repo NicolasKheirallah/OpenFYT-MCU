@@ -1,6 +1,9 @@
 """Unit tests for the read-only bench verification helper (target/n32g031/bench.py)."""
 import io
+import os
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -92,6 +95,8 @@ def test_inspect_capture(tmp):
         frame(b'\xe02023.10.19 16:26:35 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT\x00')
         + frame(b'\xea\x00\x02')
         + frame(b'\xea\xf0\x05')
+        + frame(bytes([1, 0, 0, 0x32]))
+        + frame(bytes([1, 0, 0, 3]))
         + frame(f0_confirmed)
     )
     hf = tmp / 'host.bin'
@@ -100,6 +105,7 @@ def test_inspect_capture(tmp):
     mf.write_bytes(mcu_stream)
     code, out, _ = run_cli('inspect-capture', '--host', str(hf), '--mcu', str(mf), '--frames')
     assert code == 0, out
+    assert 'ignition off' in out and 'user mute cleared' in out and 'sound on' not in out, out
     assert 'Trial prereq:      PASS' in out, out
     assert 'Update EC blocks:  1' in out, out
     assert 'Update succeeded:  yes (EA F0 05)' in out, out
@@ -164,7 +170,7 @@ def test_stamp_variant(tmp):
     struct.pack_into('<II', img, 0, 0x20002000, 0x08002101)
     img[0x200:0x200 + len(FAMILY) + 3] = FAMILY + b'*.*'
     img[0x240:0x248] = b'FYT-3000'
-    ver = b'OpenFYT 0.1 NOR_53_L7870_N32'
+    ver = b'2026.12.27 10:11:12 NOR_53_L7870_N32P48F64_3G_V:0.7_OpenFYT'
     img[0x280:0x280 + len(ver) + 1] = ver + b'\x00'
     img[CHECK_AT:CHECK_AT + 8] = MAGIC + len(img).to_bytes(4, 'little')
     crc = zlib.crc32(img[:CHECK_END - 4] + img[CHECK_END:])
@@ -175,7 +181,7 @@ def test_stamp_variant(tmp):
     # Explicit --variant SHTU --e60.
     out_shtu = tmp / 'openfyt_shtu.bin'
     code, out, _ = run_cli('stamp-variant', str(base), '--variant', 'SHTU', '--e60', '-o', str(out_shtu))
-    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT' in out, out
+    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.7_OpenFYT' in out, out
     code, out, _ = run_cli('inspect-update', str(out_shtu))
     assert code == 0 and 'Variant:  SHTU' in out, out
 
@@ -186,7 +192,52 @@ def test_stamp_variant(tmp):
     stock_shtu.write_bytes(bytes(s) + bytes([~sum(s) & 0xFF]))
     out_match = tmp / 'openfyt_matched.bin'
     code, out, _ = run_cli('stamp-variant', str(base), '--match-stock', str(stock_shtu), '-o', str(out_match))
-    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.4_OpenFYT' in out, out
+    assert code == 0 and 'FYT.SHTU.*' in out and 'SHTU_53_L7870_N32P48F64_3G_E60_V:0.7_OpenFYT' in out, out
+
+    # The date and number of the input are kept, and a custom text is refused.
+    assert '2026.12.27 10:11:12 SHTU_53_L7870_N32P48F64_3G_E60_V:0.7_OpenFYT' in out, out
+    custom = bytearray(img)
+    custom[0x280:0x300] = b'OpenFYT test NOR_53_L7870_N32'.ljust(128, b'\x00')
+    crc = zlib.crc32(custom[:CHECK_END - 4] + custom[CHECK_END:])
+    custom[CHECK_END - 4:CHECK_END] = crc.to_bytes(4, 'little')
+    base.write_bytes(bytes(custom) + bytes([~sum(custom) & 0xFF]))
+    code, _, err = run_cli('stamp-variant', str(base), '--variant', 'SHTU', '-o', str(out_match))
+    assert code == 1 and 'custom version' in err, err
+
+
+def test_version(tmp):
+    """Builds of two commits differ in the version, builds of one commit do not. Compiles nothing."""
+    repo = tmp / 'repo'
+    for name in 'target/n32g031/app', 'prototype/runtime':
+        shutil.copytree(ROOT.parents[1] / name, repo / name)
+    for name in 'build.py', 'presets.py':
+        shutil.copy(ROOT / name, repo / 'target/n32g031')
+    env = {k: v for k, v in os.environ.items() if k != 'SOURCE_DATE_EPOCH' and not k.startswith('GIT_')}
+
+    def git(*args, when='2026-12-27T10:00:00Z'):
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', *args],
+                       cwd=repo, check=True, capture_output=True, env={**env, 'GIT_COMMITTER_DATE': when, 'GIT_AUTHOR_DATE': when})
+
+    def version(**extra):
+        code = 'import build; print(build.version_text("SHTU", True))'
+        return subprocess.run([sys.executable, '-c', code], cwd=repo / 'target/n32g031', check=True, capture_output=True,
+                              text=True, env={**env, 'PYTHONDONTWRITEBYTECODE': '1', **extra}).stdout.strip()
+    git('init', '-q')
+    git('add', '-A')
+    git('commit', '-qm', 'one')
+    tail = ' SHTU_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT'
+    assert version() == version() == '2026.12.27 10:00:00' + tail, version()
+    (repo / 'README').write_text('not firmware')
+    git('add', '-A')
+    git('commit', '-qm', 'two', when='2026-12-27T11:00:00Z')
+    assert version() == '2026.12.27 10:00:00' + tail, version()
+    source = repo / 'target/n32g031/app/lib.c'
+    source.write_text(source.read_text() + '\n')
+    os.utime(source, (2000000000, 2000000000))
+    assert version() == '2033.05.18 03:33:20' + tail, version()
+    git('commit', '-qam', 'three', when='2026-12-27T12:00:05Z')
+    assert version() == '2026.12.27 12:00:05' + tail, version()
+    assert version(SOURCE_DATE_EPOCH='0') == '1970.01.01 00:00:00' + tail
 
 
 def main():
@@ -194,9 +245,13 @@ def main():
         tmp = Path(d)
         test_inspect_update_and_usb(tmp)
         test_inspect_capture(tmp)
+        test_version(tmp)
         test_inspect_dump(tmp)
         test_inspect_apk(tmp)
         test_stamp_variant(tmp)
+        jl = tmp / 'cap.jsonl'
+        jl.write_text('{"time":1.0,"dir":"mcu","hex":"e92e20020101db"}\n{"time":1.015,"dir":"host","hex":"e9ff"}\n', encoding='utf-8')
+        assert bench.main(['inspect-capture', '--jsonl', str(jl), '--json']) == 0
     print('bench_test: ok')
 
 

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import presets  # noqa: E402
 from update import Updater, UpdateError, blocks_of, frame, frames  # noqa: E402
 
 SETTINGS = {                                     # Name: command, allowed values, reply.
@@ -31,7 +32,7 @@ EVENTS = {
     b'\x01\0\0\x02': 'user muted', b'\x01\0\0\x03': 'user mute cleared',
     b'\x01\0\x12\0': 'panel line off', b'\x01\0\x89\x53': 'asks the host to suspend',
 }
-STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original')   # StoreStatus in app/store.h
+STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original', 'set by the image')   # StoreStatus in app/store.h
 
 
 MUTE_BITS = ('user_or_host', 'temporary', 'crank', 'reverse', 'amp_warming', 'amp_stopping',
@@ -50,16 +51,33 @@ TRACE = {0: ('power', POWER), 1: ('acc', None), 2: ('low_supply', None), 3: ('cr
          9: ('mute_causes', MUTE_BITS), 10: ('more_causes', MUTE_MORE), 11: ('PB6', PINS), 12: ('PA13', PINS),
          13: ('PA13_cause', PA13_CAUSES), 14: ('amp_state', AMP_PHASES), 15: ('PB13', PINS), 16: ('gain', None),
          17: ('buzzer', None), 32: ('amp_request', None), 33: ('amp_request_refused', None)}
-# AudioOptions in app/core.h: name, highest value, unit. The seven source slots come first.
-SOURCE_SLOTS = 7
-AUDIO_FIELDS = (('call_gain', 4), ('reverse_gain', 4), ('gain_mute_10ms', 50), ('source_mute_10ms', 100),
-                ('amp_rest_ds', 100), ('amp_start_ds', 150), ('amp_warm_ds', 150), ('reverse_lag_ds', 50), ('flags', 7))
+# AudioOptions in app/core.h: shared with presets.py; the seven source slots come first.
+SOURCE_SLOTS = presets.GAIN_SLOTS
+AUDIO_FIELDS = (('call_gain', 4), ('reverse_gain', 4), *presets.AUDIO)
 AUDIO_SIZE = 2 * SOURCE_SLOTS + len(AUDIO_FIELDS) + 1
 CAN_PROFILES = ('auto', '2E(Raise/XP)', '5AA5(Hiworld)', 'AA55[len,type]', 'AA55[type,len]',
                 '55AA[len,type]', '55AA[type,len]', 'FD/FC/FE', 'raw', 'SLCAN',
                 'A55A(RevHiworld)', 'STX..ETX', 'BinCAN-FD')
-CAN_UART_MODES = ('8N1', '8E1', '8O1', '8N2')
+CAN_UART_MODES = tuple(mode.upper() for mode in presets.UART_MODES)
 BUS_ERR_CLASSES = ('ovf', 'ore', 'fe', 'ne')
+IPM_STATES = ('off', 'starting', 'running', 'cranking', 'retained_accessory', 'suspend_pending',
+              'fast_sleep', 'deep_sleep', 'low_battery_shutdown', 'wake', 'fault_recovery')
+PWR_PROFILES = presets.PROFILES
+WAKE_REASONS = ('none', 'power_on', 'ignition', 'can_valid', 'watchdog', 'unexpected')
+SHUT_REASONS = ('none', 'acc_timeout', 'rap_door', 'immediate', 'fast_sleep_exp', 'max_park',
+                'low_batt', 'android_timeout', 'host_soft', 'wake_loop', 'fault')
+_POWER_QUERIES = {
+    'power-caps': 0, 'power-policy': 1, 'power-status': 4, 'power-voltage': 5,
+    'power-stats': 6, 'power-history': 7, 'power-cal-read': 9, 'power-timers': 12,
+}
+
+
+def _can_crc_ok(body, got):
+    s = sum(body) & 0xFF
+    xr = 0
+    for b in body:
+        xr ^= b
+    return got in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF)
 
 
 def decode_can_frame(data):
@@ -75,26 +93,25 @@ def decode_can_frame(data):
             data[1], data[2], data[3:-1].hex(' '), 'ok' if ok else 'BAD')
     if len(data) >= 5 and data[:2] in (b'\x5a\xa5', b'\xa5\x5a', b'\xaa\x55', b'\x55\xaa'):
         tag = data[:2].hex().upper()
-        s = sum(data[2:-1]) & 0xFF
-        xr = 0
-        for b in data[2:-1]:
-            xr ^= b
+        ok = _can_crc_ok(data[2:-1], data[-1])
         if data[2] + 5 == len(data):
-            ok = data[-1] in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF)
             return '%s type=0x%02X len=%d data=%s crc=%s' % (
                 tag, data[3], data[2], data[4:-1].hex(' '), 'ok' if ok else 'BAD')
         if data[3] + 5 == len(data):
-            ok = data[-1] in ((~s) & 0xFF, s, xr, (s - 1) & 0xFF)
             return '%s[TL] type=0x%02X len=%d data=%s crc=%s' % (
                 tag, data[2], data[3], data[4:-1].hex(' '), 'ok' if ok else 'BAD')
-    if len(data) >= 4 and data[0] >= 0xFC and data[1] + 1 == len(data):
-        s = sum(data[1:-1]) & 0xFF
-        xr = 0
-        for b in data[1:-1]:
-            xr ^= b
-        ok = data[-1] in ((s - 1) & 0xFF, s, xr, (~s) & 0xFF)
-        return '%02X type=0x%02X len=%d data=%s crc=%s' % (
-            data[0], data[2], len(data) - 4, data[3:-1].hex(' '), 'ok' if ok else 'BAD')
+    if len(data) >= 4 and data[0] >= 0xFC:
+        if data[1] + 1 == len(data):
+            ok = _can_crc_ok(data[1:-1], data[-1])
+            return '%02X type=0x%02X len=%d data=%s crc=%s' % (
+                data[0], data[2], len(data) - 4, data[3:-1].hex(' '), 'ok' if ok else 'BAD')
+        if data[1] >= 3 and data[1] + 2 == len(data):
+            s1 = sum(data[1:data[1]]) & 0xFFFF
+            s0 = (s1 + data[0]) & 0xFFFF
+            got = int.from_bytes(data[data[1]:data[1] + 2], 'big')
+            ok = got in (s1, s0)
+            return '%02X16 type=0x%02X len=%d data=%s crc16=%s' % (
+                data[0], data[2], len(data) - 5, data[3:data[1]].hex(' '), 'ok' if ok else 'BAD')
     if len(data) >= 3 and data[0] == 0x02 and data[-1] == 0x03:
         return 'STX type=0x%02X data=%s' % (data[1], data[2:-1].hex(' '))
     if len(data) >= 6 and data[-1] == 0x0D and data[0] in (ord('t'), ord('T'), ord('r'), ord('R')):
@@ -261,7 +278,7 @@ def describe(payload):
         text = 'key %d %s' % (payload[1], kind)
     elif payload[:2] == b'\xf1\x00' and len(payload) >= 26:
         p = payload[2:]
-        bus_sum = ('sum-1', 'unchecked', 'sum')[p[21]] if p[21] < 3 else str(p[21])
+        bus_sum = ('sum-1', 'unchecked', 'sum', 'xor', '~sum')[p[21]] if p[21] < 5 else str(p[21])
         text = ('policy low=%d/%d crank=%.1fs grace=%ds fan=%d/%dC mute_lead=%s unmute_lag=%s floor=%d%% fade=%dms '
                 'tol=%d dbl=%.1fs rgb=%d,%d,%d(%d%%) flags=0x%02X amp=%.1f/%.1fs tmute_pb6=%dms tmute_pa13=%dms beep=%dms '
                 'bus_sum=%s failsafe=%ds overtemp=%dC') % (
@@ -298,10 +315,24 @@ def describe(payload):
                 rx_b, tx_b, payload[23], payload[24], payload[25], payload[26], baud)
         if len(payload) >= 56:
             number = lambda at, size: int.from_bytes(payload[at:at + size], 'big')
+            rx_tot, q_tot, sent_tot = number(37, 4), number(41, 4), number(45, 4)
+            ore, fe, ne, ovf = number(29, 2), number(31, 2), number(33, 2), number(35, 2)
+            rdrop, tdrop, dmg = number(49, 2), number(51, 2), number(53, 2)
+            tx_pin = bool(payload[55])
+            if bus_err or ovf or rdrop or tdrop or dmg:
+                link_st = 'fault'
+            elif not tx_pin and q_tot:
+                link_st = 'tx_pin_off'
+            elif rx_tot == 0:
+                link_st = 'no_data'
+            elif q_tot == 0:
+                link_st = 'android_silent'
+            else:
+                link_st = 'active'
             text += (' can_total(rx=%d queued=%d sent=%d ore=%d fe=%d ne=%d ovf=%d '
-                     'rx_dropped=%d tx_dropped=%d damaged=%d tx_pin=%s)') % (
-                number(37, 4), number(41, 4), number(45, 4), number(29, 2), number(31, 2), number(33, 2),
-                number(35, 2), number(49, 2), number(51, 2), number(53, 2), 'on' if payload[55] else 'off')
+                     'rx_dropped=%d tx_dropped=%d damaged=%d tx_pin=%s link=%s)') % (
+                rx_tot, q_tot, sent_tot, ore, fe, ne, ovf,
+                rdrop, tdrop, dmg, 'on' if tx_pin else 'off', link_st)
         if len(payload) >= 58:
             text += audio_diag(payload)
     elif payload[:2] == bytes([244, 5]) and len(payload) >= 21:
@@ -318,7 +349,8 @@ def describe(payload):
         count = payload[12]
         names = {1: 'boot', 2: 'acc_on', 3: 'acc_off', 4: 'low_v', 5: 'sleep',
                  6: 'wake', 7: 'restart', 8: 'fan_on', 9: 'fan_off', 10: 'bl', 11: 'bus_err',
-                 12: 'crank_mute', 13: 'amp', 14: 'mute', 15: 'overtemp', 16: 'bus_lost', 17: 'bus_baud'}
+                 12: 'crank_mute', 13: 'amp', 14: 'mute', 15: 'overtemp', 16: 'bus_lost', 17: 'bus_baud',
+                 18: 'bus_drop', 19: 'bus_bad'}
         evts = []
         for i in range(count):
             width = 6 if payload[1] == 2 else 4
@@ -335,6 +367,10 @@ def describe(payload):
                     detail = label(arg, ('host_off', 'on', 'power_off'))
                 elif code == 14:
                     detail = bits(arg, MUTE_BITS) if arg else 'PB6_high'
+                elif code == 18:
+                    detail = '%s:%d' % ('tx' if arg & 0x80 else 'rx', arg & 0x7F)
+                elif code == 19:
+                    detail = 'bad:%d' % arg
                 evts.append('%ds:%s(%s)' % (up_s, names.get(code, 'e%d' % code), detail))
         text = 'blackbox fault_pc=0x%08X fault_lr=0x%08X bus_err=%d events=%d [%s]' % (
             pc, lr, bus_err, count, ', '.join(evts))
@@ -371,6 +407,71 @@ def describe(payload):
         st = ('idle', 'probing', 'locked', 'failed')[payload[2]] if payload[2] < 4 else str(payload[2])
         b = int.from_bytes(payload[3:7], 'big')
         text = 'can_autobaud state=%s baud=%d det=%s' % (st, b, label(payload[7], CAN_PROFILES))
+    elif payload[:2] == b'\xf6\x00' and len(payload) >= 10:
+        caps = int.from_bytes(payload[5:9], 'big')
+        text = 'power_caps proto=%d policy_ver=%d size=%d caps=0x%08X max_prof=%d hist=%d' % (
+            payload[2], payload[3], payload[4], caps, payload[9], payload[10] if len(payload) > 10 else 0)
+    elif payload[:2] == b'\xf6\x01' and len(payload) == 38:
+        p = payload[2:]
+        rap_s = int.from_bytes(p[4:6], 'little')
+        fast_m = int.from_bytes(p[8:10], 'little')
+        text = 'power_policy ver=%d prof=%s flags=0x%02X sleep_mode=%d rap=%ds fast=%dm max_park=%dh sleep_adc=%ds cal=%d' % (
+            p[0], label(p[1], PWR_PROFILES), p[2], p[3], rap_s, fast_m, p[10], p[11], p[30] & 1)
+    elif payload[:2] == b'\xf6\x04' and len(payload) >= 18:
+        mv = int.from_bytes(payload[14:16], 'big')
+        tr = payload[16] - 256 if payload[16] >= 128 else payload[16]
+        text = ('power_status state=%s prev=%s raw=%s prof=%s live=0x%02X wake=%s shut=%s '
+                'acc=%d door=%d adc=%d/%d mv=%d trend=%+d cal=%d') % (
+            label(payload[3], IPM_STATES), label(payload[4], IPM_STATES), label(payload[5], POWER),
+            label(payload[6], PWR_PROFILES), payload[7], label(payload[8], WAKE_REASONS),
+            label(payload[9], SHUT_REASONS), payload[10], payload[11], payload[12], payload[13], mv, tr, payload[17])
+    elif payload[:2] == b'\xf6\x05' and len(payload) >= 23:
+        n2 = lambda i: int.from_bytes(payload[i:i + 2], 'big')
+        tr = payload[16] - 256 if payload[16] >= 128 else payload[16]
+        text = ('power_voltage adc(raw=%d filt=%d min=%d max=%d crank=%d) '
+                'mv(now=%d min=%d max=%d crank=%d) trend=%+d cal=%d fault=%d(%d) low_evts=%d') % (
+            payload[3], payload[4], payload[5], payload[6], payload[7],
+            n2(8), n2(10), n2(12), n2(14), tr, payload[17], payload[18], n2(19), n2(21))
+    elif payload[:2] == b'\xf6\x06' and len(payload) >= 69:
+        n2 = lambda i: int.from_bytes(payload[i:i + 2], 'big')
+        n4 = lambda i: int.from_bytes(payload[i:i + 4], 'big')
+        text = ('power_stats ig=%d door=%d cranks=%d(%d/%dms) susp(ack=%dms fail=%d) '
+                'unexp_wakes=%d wake_loops=%d park=%ds') % (
+            n2(3), n2(5), n2(7), n2(9), n2(11), n2(13), n2(15), n2(17), n2(19), n4(21))
+    elif payload[:2] == b'\xf6\x07' and len(payload) >= 4:
+        cnt = payload[3]
+        items = []
+        for i in range(cnt):
+            o = 4 + i * 8
+            if o + 8 <= len(payload):
+                up = int.from_bytes(payload[o:o + 4], 'big')
+                k, r, st, adc = payload[o + 4], payload[o + 5], payload[o + 6], payload[o + 7]
+                rname = label(r, WAKE_REASONS if k == 1 else SHUT_REASONS)
+                items.append('%ds:%s(%s,st=%s,adc=%d)' % (up, 'wake' if k == 1 else 'shut', rname, label(st, IPM_STATES), adc))
+        text = 'power_history count=%d [%s]' % (cnt, ', '.join(items))
+    elif payload[:2] == b'\xf6\x08' and len(payload) == 3:
+        text = 'power_profile %s' % label(payload[2], PWR_PROFILES)
+    elif payload[:2] == b'\xf6\x09' and len(payload) >= 15:
+        n2 = lambda i: int.from_bytes(payload[i:i + 2], 'big')
+        off = int.from_bytes(payload[6:8], 'big', signed=True)
+        text = 'power_cal valid=%d scale=%d offset=%+dmV shut=%dmV rec=%dmV adc=%d mv=%d' % (
+            payload[3], n2(4), off, n2(8), n2(10), payload[12], n2(13))
+    elif payload[:2] == b'\xf6\x0a' and len(payload) == 3:
+        text = 'power_cal %s' % ({0: 'committed', 2: 'armed'}.get(payload[2], str(payload[2])))
+    elif payload[:2] == b'\xf6\x0b' and len(payload) == 3:
+        text = 'power_policy reset to stock'
+    elif payload[:2] == b'\xf6\x02' and len(payload) == 4:
+        text = 'power_policy[%d] = %d' % (payload[2], payload[3])
+    elif payload[:2] == b'\xf6\x03' and len(payload) == 3:
+        text = 'power_policy written'
+    elif payload[:2] == b'\xf6\x0c' and len(payload) >= 27:
+        n4 = lambda i: int.from_bytes(payload[i:i + 4], 'big')
+        n2 = lambda i: int.from_bytes(payload[i:i + 2], 'big')
+        text = 'power_timers state=%s rap=%dms susp=%dms sleep=%dms park_rem=%ds crank=%dms lock=%dms pend=0x%02X' % (
+            label(payload[3], IPM_STATES), n4(4), n4(8), n4(12), n4(16), n2(20), n4(22), payload[26])
+    elif payload[:2] == b'\xf6\xff' and len(payload) == 4:
+        errs = ('none', 'bad_len', 'out_of_range', 'arm_required', 'blocked_moving', 'uncalibrated')
+        text = 'power_error sub=0x%02X err=%s(%d)' % (payload[2], label(payload[3], errs), payload[3])
     elif payload[:1] == b'\xea' and len(payload) == 3:
         text = 'bootloader status %04X' % int.from_bytes(payload[1:], 'big')
     elif payload[:1] == b'\xe9':
@@ -616,6 +717,18 @@ def self_test(client, pause):
         client.poll(frame(bytes([0xF1, 5, start[58] & 1])))
 
 
+def ranged_int(low, high, base=10):
+    def parse(text):
+        try:
+            value = int(text, base)
+        except ValueError as err:
+            raise argparse.ArgumentTypeError(str(err)) from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError('must be %d..%d' % (low, high))
+        return value
+    return parse
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--json', action='store_true')
@@ -633,38 +746,40 @@ def main(argv=None):
     actions.add_parser('can-reset', help='reset extended CAN configuration to stock defaults (F5 07)')
     actions.add_parser('can-loopback', help='run USART2 hardware loopback self-test (F5 09)')
     cf = actions.add_parser('can-filter', help='configure CAN traffic-shaping filter slot (F5 05)')
-    cf.add_argument('slot', type=int)
-    cf.add_argument('type', type=lambda s: int(s, 0))
-    cf.add_argument('action', type=int, help='0=off, 1=priority, 2=dedup, 3=drop')
-    cf.add_argument('--interval', type=int, default=10, help='dedup interval in 0.1 s')
+    cf.add_argument('slot', type=ranged_int(0, 7))
+    cf.add_argument('type', type=ranged_int(0, 255, 0))
+    cf.add_argument('filter_action', metavar='action', type=ranged_int(0, 3), help='0=off, 1=priority, 2=dedup, 3=drop')
+    cf.add_argument('--interval', type=ranged_int(0, 255), default=10, help='dedup interval in 0.1 s')
     cr = actions.add_parser('can-rule', help='configure MCU CAN signal/SWC rule slot (F5 06)')
-    cr.add_argument('slot', type=int)
-    cr.add_argument('profile', type=int)
-    cr.add_argument('type', type=lambda s: int(s, 0))
-    cr.add_argument('offset', type=int)
-    cr.add_argument('mask', type=lambda s: int(s, 0))
-    cr.add_argument('match', type=lambda s: int(s, 0))
-    cr.add_argument('target', type=int)
-    cr.add_argument('--arg', type=int, default=0)
-    cr.add_argument('--flags', type=int, default=0)
+    cr.add_argument('slot', type=ranged_int(0, 5))
+    cr.add_argument('profile', type=ranged_int(0, 12))
+    cr.add_argument('type', type=ranged_int(0, 255, 0))
+    cr.add_argument('offset', type=ranged_int(0, 15))
+    cr.add_argument('mask', type=ranged_int(0, 255, 0))
+    cr.add_argument('match', type=ranged_int(0, 255, 0))
+    cr.add_argument('target', type=ranged_int(0, 6))
+    cr.add_argument('--arg', type=ranged_int(0, 255), default=0)
+    cr.add_argument('--flags', type=ranged_int(0, 3), default=0)
     cre = actions.add_parser('can-replay', help='replay 0xE9 frames from a JSONL capture file')
     cre.add_argument('file', type=Path)
     cre.add_argument('--inject', action='store_true', help='inject via F5 02 (RX) instead of sending 0xE9 (TX)')
-    cre.add_argument('--limit', type=int, default=0, help='max frames to replay (0=all)')
+    cre.add_argument('--limit', type=ranged_int(0, 1000000), default=0, help='max frames to replay (0=all)')
+    cre.add_argument('--speed', type=float, default=1.0, help='replay timing multiplier (0=no delay, default 1.0)')
+    cre.add_argument('--allow-unknown-dir', action='store_true', help='allow records that omit the dir field')
     cb = actions.add_parser('can-baud', help='set CAN-box USART2 baud rate (0x67, 1200..921600)')
-    cb.add_argument('baud', type=int)
+    cb.add_argument('baud', type=ranged_int(1200, 921600))
     cp = actions.add_parser('can-protocol', help='set stored CAN protocol bytes (0x61)')
-    cp.add_argument('hi', type=lambda s: int(s, 0))
-    cp.add_argument('lo', type=lambda s: int(s, 0))
+    cp.add_argument('hi', type=ranged_int(0, 255, 0))
+    cp.add_argument('lo', type=ranged_int(0, 255, 0))
     co = actions.add_parser('can-opt', help='set stored CAN option byte (01 7A)')
-    co.add_argument('value', type=lambda s: int(s, 0))
+    co.add_argument('value', type=ranged_int(0, 255, 0))
     cprof = actions.add_parser('can-profile', help='configure CAN profile, UART mode, auto-ACK and flags (F5 04)')
-    cprof.add_argument('profile', type=int)
-    cprof.add_argument('--uart', type=int, default=0)
-    cprof.add_argument('--auto-ack', type=int, default=0)
-    cprof.add_argument('--flags', type=lambda s: int(s, 0), default=0)
-    cprof.add_argument('--silent', type=int, default=0)
-    cprof.add_argument('--stuck', type=int, default=0)
+    cprof.add_argument('profile', type=ranged_int(0, 12))
+    cprof.add_argument('--uart', type=ranged_int(0, 3), default=0)
+    cprof.add_argument('--auto-ack', type=ranged_int(0, 200), default=0)
+    cprof.add_argument('--flags', type=ranged_int(0, 63, 0), default=0)
+    cprof.add_argument('--silent', type=ranged_int(0, 255), default=0)
+    cprof.add_argument('--stuck', type=ranged_int(0, 200), default=0)
     cs = actions.add_parser('can-send', help='send CAN-box payload over 0xE9 with optional framing/checksum')
     cs.add_argument('--format', choices=('raw', '2e', '5aa5', 'aa55'), default='raw')
     cs.add_argument('data', type=bytes.fromhex)
@@ -676,9 +791,27 @@ def main(argv=None):
     cab = actions.add_parser('can-autobaud', help='start or stop passive CAN auto-baud probe (F5 08)')
     cab.add_argument('--stop', action='store_true')
     cv = actions.add_parser('can-vehicle', help='send host-reported vehicle state bridge (F1 06)')
-    cv.add_argument('flags', type=lambda s: int(s, 0))
-    cv.add_argument('speed', type=int)
-    cv.add_argument('illum', type=int)
+    cv.add_argument('flags', type=ranged_int(0, 255, 0))
+    cv.add_argument('speed', type=ranged_int(0, 255))
+    cv.add_argument('illum', type=ranged_int(0, 100))
+    actions.add_parser('power-caps', help='query IPM capabilities and protocol version (F6 00)')
+    actions.add_parser('power-policy', help='read complete 36-byte PowerPolicy (F6 01)')
+    pset = actions.add_parser('power-set', help='update one PowerPolicy byte (F6 02)')
+    pset.add_argument('offset', type=ranged_int(0, 35))
+    pset.add_argument('value', type=ranged_int(0, 255))
+    actions.add_parser('power-status', help='read live IPM power status (F6 04)')
+    actions.add_parser('power-voltage', help='read supply voltage diagnostics (F6 05)')
+    actions.add_parser('power-stats', help='read IPM power statistics (F6 06)')
+    actions.add_parser('power-history', help='read wake and shutdown history (F6 07)')
+    pprof = actions.add_parser('power-profile', help='select IPM power profile (F6 08)')
+    pprof.add_argument('profile', choices=PWR_PROFILES)
+    actions.add_parser('power-cal-read', help='read supply ADC calibration (F6 09)')
+    pcal = actions.add_parser('power-cal', help='set or clear supply ADC calibration in maintenance mode (F6 0A)')
+    pcal.add_argument('--scale', type=ranged_int(10000, 65535), help='fixed-point scale (mV = adc * scale / 256 + offset, 10000..65535)')
+    pcal.add_argument('--offset', type=ranged_int(-5000, 5000), default=0, help='signed offset in mV (-5000..+5000)')
+    pcal.add_argument('--clear', action='store_true', help='clear calibration and disable mV thresholds')
+    actions.add_parser('power-reset', help='reset PowerPolicy to stock defaults (F6 0B)')
+    actions.add_parser('power-timers', help='read active IPM timers and pending transitions (F6 0C)')
     actions.add_parser('status', help='image ID, fault, UART and fan status')
     actions.add_parser('policy-export').add_argument('file', type=Path)
     for name in ('policy-import', 'policy-reset'):
@@ -732,6 +865,24 @@ def main(argv=None):
         parser.error('celsius out of range (0..150)')
     if args.action == 'rgb' and not (all(0 <= v <= 255 for v in (args.r, args.g, args.b)) and 0 <= args.night <= 100):
         parser.error('rgb values 0..255 and --night 0..100')
+    if args.action == 'can-replay' and args.speed < 0:
+        parser.error('--speed must be >= 0')
+    if args.action == 'power-cal' and not args.clear and args.scale is None:
+        parser.error('power-cal requires --scale or --clear')
+    if args.action == 'can-inject':
+        if not 1 <= len(args.data) <= 297:
+            parser.error('can-inject payload must have 1 to 297 bytes')
+    if args.action == 'power-set':
+        if not (0 <= args.offset < 36 and 0 <= args.value <= 255):
+            parser.error('power-set requires offset 0..35 and value 0..255')
+    if args.action == 'power-cal':
+        if args.clear and args.scale is not None:
+            parser.error('power-cal --clear cannot be combined with --scale')
+        if not args.clear:
+            if args.scale is None or not (10000 <= args.scale <= 65535):
+                parser.error('power-cal requires --scale 10000..65535 (or --clear)')
+            if not (-5000 <= args.offset <= 5000):
+                parser.error('power-cal --offset must be -5000..5000')
     if args.action == 'send':
         if not 0 < len(args.payload) <= 300:
             parser.error('payload must have 1 to 300 bytes')
@@ -828,19 +979,29 @@ def main(argv=None):
         elif args.action == 'can-loopback':
             reply = client.ask(b'\xf5\x09', b'\xf5\x09', seconds=0.5)
         elif args.action == 'can-filter':
-            reply = client.ask(bytes([0xF5, 5, args.slot & 0xFF, args.type & 0xFF, args.action & 0xFF,
-                                      args.interval & 0xFF, 0]), b'\xf5\x05')
+            reply = client.ask(bytes([0xF5, 5, args.slot, args.type, args.filter_action,
+                                      args.interval, 0]), b'\xf5\x05')
         elif args.action == 'can-rule':
-            reply = client.ask(bytes([0xF5, 6, args.slot & 0xFF, args.profile & 0xFF, args.type & 0xFF,
-                                      args.offset & 0xFF, args.mask & 0xFF, args.match & 0xFF,
-                                      args.target & 0xFF, args.arg & 0xFF, args.flags & 0xFF]), b'\xf5\x06')
+            reply = client.ask(bytes([0xF5, 6, args.slot, args.profile, args.type,
+                                      args.offset, args.mask, args.match,
+                                      args.target, args.arg, args.flags]), b'\xf5\x06')
         elif args.action == 'can-replay':
             sent = 0
-            for line in args.file.read_text(encoding='utf-8').splitlines():
+            skipped = 0
+            want_dirs = ('mcu', 'rx') if args.inject else ('host', 'tx')
+            prev_time = None
+            for line_no, line in enumerate(args.file.read_text(encoding='utf-8').splitlines(), 1):
                 line = line.strip()
                 if not line:
                     continue
                 rec = json.loads(line)
+                rec_dir = rec.get('dir')
+                if rec_dir is None:
+                    if not args.allow_unknown_dir:
+                        raise ValueError('line %d: missing dir field (pass --allow-unknown-dir to allow)' % line_no)
+                elif str(rec_dir).lower() not in want_dirs:
+                    skipped += 1
+                    continue
                 raw_p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
                 if raw_p[:1] == b'\xe9' and len(raw_p) > 1:
                     body = raw_p[1:]
@@ -848,6 +1009,16 @@ def main(argv=None):
                     body = raw_p
                 else:
                     continue
+                rec_time = rec.get('time')
+                if args.speed > 0 and prev_time is not None and isinstance(rec_time, (int, float)):
+                    dt = (rec_time - prev_time) / args.speed
+                    if dt > 0:
+                        target = link.now() + dt
+                        while link.now() < target:
+                            rem = max(1, int(round((target - link.now()) * 1000)))
+                            client.poll(b'', min(50, rem))
+                if isinstance(rec_time, (int, float)):
+                    prev_time = rec_time
                 if args.inject:
                     client.ask(b'\xf5\x02\x00' + body, b'\xf5\x02', seconds=0.3)
                 else:
@@ -855,20 +1026,19 @@ def main(argv=None):
                 sent += 1
                 if args.limit and sent >= args.limit:
                     break
-            print(json.dumps({'replayed': sent}) if args.json else 'replayed %d CAN frame(s)' % sent)
+            print(json.dumps({'replayed': sent, 'skipped': skipped}) if args.json
+                  else 'replayed %d CAN frame(s) (%d skipped)' % (sent, skipped))
             return 0
         elif args.action == 'can-baud':
-            if not 1200 <= args.baud <= 921600:
-                parser.error('baud out of range (1200..921600)')
             b = args.baud.to_bytes(3, 'big')
             reply = client.ask(b'\x67' + b, b'\x67')
         elif args.action == 'can-protocol':
-            reply = client.ask(bytes([0x61, args.hi & 0xFF, args.lo & 0xFF]), b'\x61')
+            reply = client.ask(bytes([0x61, args.hi, args.lo]), b'\x61')
         elif args.action == 'can-opt':
-            reply = client.ask(bytes([0x01, 0x7A, args.value & 0xFF]), b'\x01\x00\x7a')
+            reply = client.ask(bytes([0x01, 0x7A, args.value]), b'\x01\x00\x7a')
         elif args.action == 'can-profile':
-            req = bytes([0xF5, 4, args.profile & 0xFF, args.uart & 0xFF, args.auto_ack & 0xFF,
-                         args.flags & 0xFF, args.silent & 0xFF, args.stuck & 0xFF, 0, 0])
+            req = bytes([0xF5, 4, args.profile, args.uart, args.auto_ack,
+                         args.flags, args.silent, args.stuck, 0, 0])
             reply = client.ask(req, b'\xf5\x04')
         elif args.action == 'can-send':
             packed = pack_can_frame(args.format, args.data)
@@ -882,7 +1052,25 @@ def main(argv=None):
         elif args.action == 'can-autobaud':
             reply = client.ask(bytes([0xF5, 8, 0 if args.stop else 1]), b'\xf5\x08')
         elif args.action == 'can-vehicle':
-            reply = client.ask(bytes([0xF1, 6, args.flags & 0xFF, args.speed & 0xFF, args.illum & 0xFF]), b'\xf1\x06')
+            reply = client.ask(bytes([0xF1, 6, args.flags, args.speed, args.illum]), b'\xf1\x06')
+        elif args.action in _POWER_QUERIES:
+            req = bytes([0xF6, _POWER_QUERIES[args.action]])
+            reply = client.ask(req, req)
+        elif args.action == 'power-set':
+            reply = client.ask(bytes([0xF6, 2, args.offset, args.value]), b'\xf6')
+        elif args.action == 'power-profile':
+            reply = client.ask(bytes([0xF6, 8, PWR_PROFILES.index(args.profile)]), b'\xf6')
+        elif args.action == 'power-cal':
+            arm = client.ask(b'\xf6\x0a\x00', b'\xf6')
+            if arm != b'\xf6\x0a\x02':
+                reply = arm
+            elif args.clear:
+                reply = client.ask(b'\xf6\x0a\x02', b'\xf6')
+            else:
+                req = b'\xf6\x0a\x01' + args.scale.to_bytes(2, 'big') + args.offset.to_bytes(2, 'big', signed=True)
+                reply = client.ask(req, b'\xf6')
+        elif args.action == 'power-reset':
+            reply = client.ask(b'\xf6\x0b', b'\xf6')
         elif args.action == 'config':
             if args.offset is None:
                 reply = client.ask(b'\xf1\x00', b'\xf1\x00')
@@ -895,12 +1083,13 @@ def main(argv=None):
         else:
             command, _, prefix = SETTINGS[args.name]
             reply = client.ask(command + bytes([args.value]), prefix + bytes([args.value]))
+        ok = bool(reply) and reply[:2] != b'\xf6\xff'
         if args.json:
-            print(json.dumps({'ok': bool(reply), 'payload': list(reply or b''), 'description': describe(reply) if reply else None}))
-            return 0 if reply else 1
+            print(json.dumps({'ok': ok, 'payload': list(reply or b''), 'description': describe(reply) if reply else None}))
+            return 0 if ok else 1
         print(describe(reply) if reply else 'No answer. The original firmware does not know the report request.'
               if args.action == 'report' else 'Not confirmed.')
-        return 0 if reply else 1
+        return 0 if ok else 1
     except KeyboardInterrupt:
         return 0
     except (OSError, UpdateError, ValueError) as error:

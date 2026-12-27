@@ -30,7 +30,7 @@ public final class CompanionTests {
         b[off + 3] = (byte) ((v >> 24) & 0xFF);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         // 1. Valid stock image
         byte[] goodStock = makeStockImage("2025.06.04 12:00:00 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT");
         UpdateValidator.Result r = UpdateValidator.validateBytes(goodStock);
@@ -86,7 +86,7 @@ public final class CompanionTests {
         assert OpenFytProtocol.EVENT_NAMES[12].equals("CRANK_MUTE");
         assert OpenFytProtocol.EVENT_NAMES[13].equals("AMP");
         assert OpenFytProtocol.EVENT_NAMES[14].equals("MUTE");
-        assert OpenFytProtocol.FEATURE_NAMES.length == 23;
+        assert OpenFytProtocol.FEATURE_NAMES.length == 24;
         assert OpenFytProtocol.EVENT_NAMES[16].equals("BUS_LOST");
         assert OpenFytProtocol.EVENT_NAMES[17].equals("BUS_BAUD");
         assert OpenFytProtocol.decodeBusErrArg((2 << 6) | 16).equals("FE ×16");
@@ -123,6 +123,16 @@ public final class CompanionTests {
 
         // 6. Policy cross-field validation and write ordering
         int[] validPol = OpenFytProtocol.Policy.defaults().raw;
+        assert Arrays.equals(OpenFytProtocol.parseFrames(OpenFytProtocol.cmdPolicyReset()).payloads.get(0),
+                new byte[]{(byte) 0xF4, 1});
+        byte[] resetReadback = new byte[26];
+        resetReadback[0] = (byte) 0xF1;
+        Arrays.fill(resetReadback, 14, 17, (byte) 255);
+        assert Arrays.equals(OpenFytProtocol.Policy.decode(resetReadback).raw, validPol);
+        assert OpenFytProtocol.Policy.decode(Arrays.copyOf(resetReadback, 25)) == null;
+        resetReadback[8] = resetReadback[9] = (byte) 255;
+        int[] maxTiming = OpenFytProtocol.Policy.decode(resetReadback).raw;
+        assert maxTiming[6] == 255 && maxTiming[7] == 255 && OpenFytProtocol.validatePolicyValues(maxTiming) == null;
         assert OpenFytProtocol.validatePolicyValues(validPol) == null;
         int[] badLow = Arrays.copyOf(validPol, validPol.length);
         badLow[0] = 80; badLow[1] = 75;
@@ -159,6 +169,9 @@ public final class CompanionTests {
         framing();
         limits();
         githubReleases();
+        variants();
+        signatures();
+        pollLoop();
         System.out.println("CompanionTests: all assertions passed");
     }
 
@@ -172,7 +185,11 @@ public final class CompanionTests {
 
     private static void audioData() {
         assert OpenFytProtocol.decodeDiag(diag(70, 0, 0)).gainNow == 0 && OpenFytProtocol.decodeDiag(diag(68, 0, 0)).gainNow == -1;
-        assert OpenFytProtocol.decodeDiag(new byte[60]) == null;
+        byte[] full = diag(70, 0, 0);
+        for (int n = 0; n <= full.length; n++) {
+            boolean complete = n == 19 || n == 29 || n == 56 || n == 58 || n == 68 || n == 70;
+            assert (OpenFytProtocol.decodeDiag(Arrays.copyOf(full, n)) != null) == complete : n;
+        }
         assert AudioData.why(null).size() == 1;
         assert AudioData.why(OpenFytProtocol.decodeDiag(diag(70, 0, 0))).get(0).contains("nothing muted");
         java.util.List<String> why = AudioData.why(OpenFytProtocol.decodeDiag(diag(70, 3, 0x49)));
@@ -190,6 +207,16 @@ public final class CompanionTests {
         v[AudioData.SPARE] = 1;
         assert AudioData.check(v) != null;
 
+        int[] base = new int[24], edit = new int[24], live = new int[24];
+        edit[16] = 32; live[16] = 2; live[6] = 255;
+        int[] merged = AudioData.mergeFlags(base, edit, live, 16);
+        assert merged[16] == 34 && merged[6] == 255;
+        edit[22] = 1; live[22] = 4;
+        assert AudioData.mergeOptions(base, edit, live)[22] == 5;
+        edit[0] = 3; edit[1] = 2; live[0] = 7; live[1] = 4;
+        assert AudioData.mergeOptions(base, edit, live) == null;
+        live[0] = live[1] = 0; live[2] = 3; live[3] = 1;
+        assert AudioData.mergeOptions(base, edit, live) == null;
         assert Arrays.equals(AudioData.merge(new int[]{1, 2, 3}, new int[]{1, 9, 3}, new int[]{5, 2, 7}), new int[]{5, 9, 7});
         int[] policy = OpenFytProtocol.Policy.defaults().raw;
         policy[4] = 65;
@@ -206,6 +233,20 @@ public final class CompanionTests {
         java.util.List<AudioData.Entry> list = AudioData.trace(trace);
         assert list.size() == 2 && list.get(1).ms == 266 && AudioData.text(list.get(0)).equals("PB13 amplifier: high");
         assert AudioData.timeline(list).contains("amp-warming") && AudioData.trace(Arrays.copyOf(trace, 21)) == null;
+        assert AudioData.timeline(Arrays.asList(new AudioData.Entry(0xFFFFFFFEL, 1, 0),
+                new AudioData.Entry(2, 1, 1))).contains("+4 ");
+        byte[] reversing = new byte[70];
+        reversing[0] = (byte) 0xF2; reversing[1] = 1; reversing[13] = 3; reversing[14] = 32;
+        assert AudioData.canDuck(OpenFytProtocol.decodeDiag(reversing));
+        assert !AudioData.canDuck(null) && !AudioData.canDuck(OpenFytProtocol.decodeDiag(Arrays.copyOf(reversing, 58)));
+        for (int field : new int[]{61, 58, 57, 14, 13}) {
+            byte old = reversing[field];
+            reversing[field] = field == 14 ? (byte) 0 : (byte) 1;
+            assert !AudioData.canDuck(OpenFytProtocol.decodeDiag(reversing));
+            reversing[field] = old;
+        }
+        reversing[13] = 11;
+        assert !AudioData.canDuck(OpenFytProtocol.decodeDiag(reversing));
         assert AudioData.stats(new byte[35]) == null;
         byte[] stats = new byte[35];
         stats[0] = (byte) 0xF4; stats[1] = 10; stats[2] = 1; stats[4] = 3; stats[25] = 100; stats[26] = -1;
@@ -221,8 +262,15 @@ public final class CompanionTests {
         String[] shown = new String[1];
         boolean[] up = {true};
         int[] cleared = {0};
+        Runnable[] failure = new Runnable[1];
+        java.util.function.BooleanSupplier[] valid = new java.util.function.BooleanSupplier[1];
         AudioControl a = new AudioControl(new AudioControl.Port() {
             public boolean send(byte[] f) { if (up[0]) sent.add(OpenFytProtocol.parseFrames(f).payloads.get(0)); return up[0]; }
+            public boolean sendCommand(byte[] f, java.util.function.BooleanSupplier current, Runnable failed) {
+                valid[0] = current;
+                failure[0] = failed;
+                return send(f);
+            }
             public void later(Runnable r, int ms) { timers.add(r); }
             public void status(String m, boolean busy) { if (m != null) shown[0] = m; }
             public void beep(Boolean on) {}
@@ -260,6 +308,48 @@ public final class CompanionTests {
         assert sent.get(0)[2] == 5;
         a.frame(new byte[]{1, 0, 0, 2});
         assert !a.busy() && shown[0].contains("User mute on");
+
+        // A superseded expiry must leave the new snapshot usable.
+        timers.clear();
+        sent.clear();
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 1, 0)));
+        timers.get(0).run();
+        assert a.extended();
+        timers.get(1).run();
+        a.mute(false);
+        assert !a.extended() && sent.isEmpty();
+
+        byte[] health = new byte[19];
+        health[0] = (byte) 0xF0;
+        health[1] = 1;
+        health[14] = 10;
+        assert !a.health(OpenFytProtocol.decodeHealth(health));
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 1, 0)));
+        a.mute(false);
+        assert a.busy();
+        a.frame(new byte[]{1, 0, 0, 2}); // External mute cannot acknowledge our absolute command.
+        assert a.busy();
+        health[6]++;
+        assert a.health(OpenFytProtocol.decodeHealth(health));
+        assert !a.busy() && !a.extended();
+        for (Runnable timer : timers) timer.run();
+        assert sent.size() == 1;
+        health[14] = 1;
+        assert a.health(OpenFytProtocol.decodeHealth(health)); // Same boot counter, uptime went backwards.
+
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
+        a.gain(1);
+        assert valid[0].getAsBoolean();
+        Runnable shortWrite = failure[0];
+        shortWrite.run();
+        assert !a.busy() && !a.extended() && !valid[0].getAsBoolean() && shown[0].contains("incomplete");
+        a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
+        a.gain(2);
+        shortWrite.run();
+        assert a.busy() && valid[0].getAsBoolean();
+        timers.get(timers.size() - 1).run();
+        assert !valid[0].getAsBoolean() && !a.busy();
     }
 
     /** Puts the additive checksum back after a test has changed an image. */
@@ -392,7 +482,7 @@ public final class CompanionTests {
         // 23-bit F4 02 capability mask
         byte[] feat = new byte[]{(byte) 0xF4, 2, 0, 0x7F, (byte) 0xFF, (byte) 0xFF, 'O', 'K'};
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(feat);
-        assert fi != null && fi.mask == 0x007FFFFFL && OpenFytProtocol.FEATURE_NAMES.length == 23;
+        assert fi != null && fi.mask == 0x007FFFFFL && OpenFytProtocol.FEATURE_NAMES.length == 24;
         assert OpenFytProtocol.CAN_PROFILES.length == 13;
         assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xA5, 0x5A, 2, 0x20, 1, 1, (byte) 0xDC}).contains("A55A");
         assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xFD, 5, 0x24, 1, 0, 0x20}).contains("FD");
@@ -414,6 +504,122 @@ public final class CompanionTests {
         java.util.List<OpenFytProtocol.MacroEntry> macros = OpenFytProtocol.decodeMacros(mraw);
         assert macros != null && macros.size() == 8 && macros.get(0).active() && !macros.get(1).active();
         assert macros.get(0).describe().contains("remap");
+    }
+
+    private static GitHubReleaseChecker.Release release(String... names) {
+        java.util.List<GitHubReleaseChecker.Asset> assets = new java.util.ArrayList<>();
+        for (String n : names) assets.add(new GitHubReleaseChecker.Asset(n, "https://github.com/" + n, 1));
+        return new GitHubReleaseChecker.Release("mcu-v1", "", "", "", false, assets);
+    }
+
+    /** The offered file must have the branch and the camera tag of the unit, or nothing is offered. */
+    private static void variants() {
+        String[] units = {"NOR_53_L7870_N32P48F64_3G", "NOR_53_L7870_N32P48F64_3G_E60",
+                "SHTU_53_L7870_N32P48F64_3G", "SHTU_53_L7870_N32P48F64_3G_E60"};
+        String[] files = {"Stm32ud.bin", "Stm32ud_E60.bin", "Stm32ud_SHTU.bin", "Stm32ud_SHTU_E60.bin"};
+        for (int unit = 0; unit < units.length; unit++) {
+            String installed = "2026.07.21 17:25:34 " + units[unit] + "_V:1.0_FYT";
+            for (int listed = 0; listed < 16; listed++) {
+                java.util.List<String> names = new java.util.ArrayList<>();
+                for (int f = files.length - 1; f >= 0; f--) if ((listed >> f & 1) != 0) names.add(files[f]);
+                GitHubReleaseChecker.Asset got = release(names.toArray(new String[0])).findStm32Asset(installed);
+                assert (listed >> unit & 1) != 0 ? got != null && got.name.equals(files[unit]) : got == null
+                        : installed + " " + names + " " + (got == null ? null : got.name);
+            }
+            for (int other = 0; other < units.length; other++) {
+                java.util.List<String> said = UpdateValidator.compareVersions(installed,
+                        "2026.12.27 10:00:00 " + units[other] + "_V:0.5_OpenFYT");
+                int wrong = (unit / 2 != other / 2 ? 1 : 0) + (unit % 2 != other % 2 ? 1 : 0);
+                assert said.size() == wrong : units[unit] + " " + units[other] + " " + said;
+            }
+        }
+        for (String unknown : new String[]{null, "", "OpenFYT test"})
+            assert release(files).findStm32Asset(unknown) == null : unknown;
+        assert release("Stm32ud_OTHER_E60_x.bin", "stm32ud (1).bin").findStm32Asset("NOR_53_L7870_3G") == null;
+
+        // A release without a file for this unit is named, but an older one is not offered in its place.
+        GitHubReleaseChecker.CheckResult none = GitHubReleaseChecker.evaluateReleases(
+                Arrays.asList(release("Stm32ud_SHTU.bin"), release("Stm32ud.bin")), "0.2.0", "NOR_53_L7870_3G");
+        assert none.latestFirmware != null && none.firmwareAsset == null;
+
+        String was = "2026.12.27 09:00:00 NOR_53_L7870_N32P48F64_3G_V:0.5_OpenFYT";
+        assert UpdateValidator.compareVersions(was, was.replace("09:", "10:")).isEmpty();
+        assert UpdateValidator.compareVersions(was, was.replace("09:", "08:")).get(0).contains("older");
+        assert UpdateValidator.compareVersions(was, was).get(0).contains("already installed");
+        byte[] own = openFytImage(0x2000);
+        long id = UpdateValidator.validateBytes(own).imageId;
+        assert id == u32(own, UpdateValidator.CHECK_END - 4) && id >= 0;
+        assert UpdateValidator.validateBytes(makeStockImage("2025.06.04 NOR_53_L7870_N32P48F64_3G_V:1.0_FYT")).imageId == -1;
+    }
+
+    private static long u32(byte[] b, int at) {
+        return (b[at] & 0xFFL) | (b[at + 1] & 0xFFL) << 8 | (b[at + 2] & 0xFFL) << 16 | (b[at + 3] & 0xFFL) << 24;
+    }
+
+    private static void signatures() throws Exception {
+        java.security.KeyPairGenerator gen = java.security.KeyPairGenerator.getInstance("RSA");
+        gen.initialize(2048);
+        java.security.KeyPair ours = gen.generateKeyPair(), other = gen.generateKeyPair();
+        String key = java.util.Base64.getEncoder().encodeToString(ours.getPublic().getEncoded());
+        java.io.File dir = java.nio.file.Files.createTempDirectory("openfyt").toFile();
+        java.io.File bin = new java.io.File(dir, "Stm32ud.bin"), sig = new java.io.File(dir, "update.sig");
+        byte[] image = openFytImage(0xC000);
+        java.nio.file.Files.write(bin.toPath(), image);
+        assert !UpdateValidator.signed(bin, sig, key) : "missing signature";
+        java.nio.file.Files.write(sig.toPath(), sign(image, other));
+        assert !UpdateValidator.signed(bin, sig, key) : "wrong key";
+        java.nio.file.Files.write(sig.toPath(), sign(image, ours));
+        assert UpdateValidator.signed(bin, sig, key);
+        assert !UpdateValidator.signed(bin, sig, "") && !UpdateValidator.signed(bin, sig, "no key");
+        image[0x1000] ^= 1;
+        java.nio.file.Files.write(bin.toPath(), image);
+        assert !UpdateValidator.signed(bin, sig, key) : "changed byte";
+        bin.delete(); sig.delete(); dir.delete();
+
+        GitHubReleaseChecker.Release r = release("Stm32ud.bin.sig", "Stm32ud.bin", "Stm32ud_E60.bin");
+        assert r.findStm32Asset("NOR_53_L7870_3G").name.equals("Stm32ud.bin");
+        assert r.findSignature(r.assets.get(1)).name.equals("Stm32ud.bin.sig");
+        assert r.findSignature(r.assets.get(2)) == null;
+    }
+
+    private static byte[] sign(byte[] data, java.security.KeyPair with) throws Exception {
+        java.security.Signature s = java.security.Signature.getInstance("SHA256withRSA");
+        s.initSign(with.getPrivate());
+        s.update(data);
+        return s.sign();
+    }
+
+    /** Stops a loop while it reads and starts another, as Android does with a service. */
+    private static void pollLoop() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Throwable> thrown = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.ScheduledThreadPoolExecutor main = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
+        PollLoop.Main looper = (task, ms) -> main.schedule(() -> {
+            try { task.run(); } catch (Throwable t) { thrown.set(t); }
+        }, ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+        java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger first = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger second = new java.util.concurrent.atomic.AtomicInteger();
+        PollLoop a = new PollLoop(looper, () -> {
+            reading.countDown();
+            try { finish.await(); } catch (InterruptedException e) { throw new AssertionError(e); }
+            return 40;
+        }, t -> first.incrementAndGet(), 20);
+        PollLoop b = new PollLoop(looper, () -> 41, t -> second.incrementAndGet(), 20);
+        a.start();
+        reading.await();
+        a.stop();
+        b.start();
+        b.start();
+        finish.countDown();
+        Thread.sleep(400);
+        b.stop();
+        int fed = second.get();
+        Thread.sleep(100);
+        main.shutdownNow();
+        assert thrown.get() == null : thrown.get();
+        assert first.get() == 0 : "a stopped loop fed the controller";
+        assert fed >= 5 && fed <= 21 && second.get() <= fed + 1 : fed + " then " + second.get();
     }
 
     private static void githubReleases() {
@@ -458,6 +664,11 @@ public final class CompanionTests {
 
         // UsbCanBridge SLCAN, ELM327, tap exports, and F5 05/06/09 commands
         assert OpenFytProtocol.CAN_PROFILES.length == 13;
+        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanConfigGet()).payloads.get(0)[1] == 3;
+        OpenFytProtocol.CanConfigHeader cch = OpenFytProtocol.decodeCanConfigHeader(
+                new byte[]{(byte) 0xF5, 3, 0, 2, 1, 20, 0x17, 15, 45, 0, 0});
+        assert cch != null && cch.profile == 2 && cch.uartMode == 1 && cch.autoAckMs == 20
+                && cch.flags == 0x17 && cch.silentS == 15 && cch.stuckKeyDs == 45;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanLoopback()).payloads.get(0)[1] == 9;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanFilterSet(0, 0x24, 2, 10)).payloads.get(0)[1] == 5;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdCanRuleSet(0, 1, 0x24, 0, 1, 1, 1, 0, 0)).payloads.get(0)[1] == 6;
@@ -468,8 +679,121 @@ public final class CompanionTests {
         assert ef != null && ef.id == 0x7E8 && ef.data.length == 5 && (ef.data[4] & 0xFF) == 0xF8;
         java.util.List<OpenFytProtocol.CanTapFrame> taps = java.util.Collections.singletonList(
                 new OpenFytProtocol.CanTapFrame(false, 1234, 1, new byte[]{0x2E, 0x20, 0x02, 0x01, 0x01, (byte) 0xDB}));
+        assert UsbCanBridge.exportJsonl(taps).contains("2e20020101db");
+
+        // CAN tile state tests (dead box != green, Android silent, TX pin off, errors+drops combined, active)
+        assert OpenFytProtocol.EVENT_NAMES[18].equals("BUS_DROP");
+        assert OpenFytProtocol.EVENT_NAMES[19].equals("BUS_BAD");
+        assert OpenFytProtocol.decodeBusDropArg(0x03).equals("RX drop ×3");
+        assert OpenFytProtocol.decodeBusDropArg(0x82).equals("TX drop ×2");
+        assert OpenFytProtocol.decodeCanFrame(new byte[]{(byte) 0xFD, 5, 0x20, 1, 2, 0x00, 0x28}).contains("CRC16 OK");
+        byte[] baseCan = new byte[56];
+        baseCan[0] = (byte) 0xF2; baseCan[1] = 1; baseCan[27] = 1; baseCan[28] = (byte) 0x80; baseCan[55] = 1;
+        // 1. Dead/no-data box -> NEUTRAL ("No data"), never green
+        OpenFytProtocol.CanTileState tDead = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(baseCan), null);
+        assert tDead.severity == OpenFytProtocol.CanTileState.SEVERITY_NEUTRAL && tDead.chipLabel.equals("No data") : tDead.chipLabel;
+        // 2. Android silent (RX > 0, queued == 0) -> WARN ("Android silent")
+        byte[] silentHost = baseCan.clone(); silentHost[40] = 10;
+        OpenFytProtocol.CanTileState tSilent = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(silentHost), null);
+        assert tSilent.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN && tSilent.chipLabel.equals("Android silent") : tSilent.chipLabel;
+        // 3. TX pin off while queued > 0 -> WARN ("TX pin off")
+        byte[] txOff = silentHost.clone(); txOff[44] = 5; txOff[55] = 0;
+        OpenFytProtocol.CanTileState tTxOff = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(txOff), null);
+        assert tTxOff.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN && tTxOff.chipLabel.equals("TX pin off") : tTxOff.chipLabel;
+        // 4. Active healthy (RX > 0, queued > 0, TX pin ON, 0 faults) -> OK ("Active")
+        byte[] activeCan = silentHost.clone(); activeCan[44] = 5; activeCan[48] = 5;
+        OpenFytProtocol.CanTileState tActive = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(activeCan), null);
+        assert tActive.severity == OpenFytProtocol.CanTileState.SEVERITY_OK && tActive.chipLabel.equals("Active") : tActive.chipLabel;
+        // 5. Errors + overflow + drops combined -> WARN, shows all non-zero counters (drops never hidden)
+        byte[] errDrop = activeCan.clone(); errDrop[18] = 2; errDrop[36] = 1; errDrop[50] = 3;
+        OpenFytProtocol.CanTileState tErrDrop = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(errDrop), null);
+        assert tErrDrop.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN
+                && tErrDrop.chipLabel.contains("2 err") && tErrDrop.chipLabel.contains("1 ovf")
+                && tErrDrop.chipLabel.contains("3 drop") : tErrDrop.chipLabel;
+        // 6. CanStatus baud mismatch and busLost override active
+        byte[] f5bm = new byte[56]; f5bm[0] = (byte) 0xF5; f5bm[1] = 0; f5bm[7] = (byte) 0x96; f5bm[19] = 1;
+        OpenFytProtocol.CanTileState tBm = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(activeCan), OpenFytProtocol.decodeCanStatus(f5bm));
+        assert tBm.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN && tBm.chipLabel.equals("Baud mismatch") : tBm.chipLabel;
+        byte[] f5lost = new byte[56]; f5lost[0] = (byte) 0xF5; f5lost[1] = 0; f5lost[7] = (byte) 0x96; f5lost[19] = 2;
+        OpenFytProtocol.CanTileState tLost = OpenFytProtocol.canTileState(OpenFytProtocol.decodeDiag(activeCan), OpenFytProtocol.decodeCanStatus(f5lost));
+        assert tLost.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN && tLost.chipLabel.equals("Box silent") : tLost.chipLabel;
         assert UsbCanBridge.exportJsonl(taps).contains("\"hex\":\"e92e20020101db\"");
         assert UsbCanBridge.exportCsv(taps).contains("1234,RX,1,6,2e20020101db");
-        assert UsbCanBridge.exportCandump(taps).contains("can0 ");
+        // AND-005: candump must refuse non-CAN-frame (2E) captures, accept real SLCAN/BIN_CAN, and unwrap 16-bit times.
+        boolean refused2e = false;
+        try { UsbCanBridge.exportCandump(taps); } catch (IllegalArgumentException e) { refused2e = true; }
+        assert refused2e : "2E CAN-box capture must not be exported as candump";
+        java.util.List<OpenFytProtocol.CanTapFrame> wrapped = java.util.Arrays.asList(
+                new OpenFytProtocol.CanTapFrame(false, 65500, 1, "t12320102\r".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                new OpenFytProtocol.CanTapFrame(false, 40, 1, "t12320304\r".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                new OpenFytProtocol.CanTapFrame(false, 65520, 1, "t12320506\r".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                new OpenFytProtocol.CanTapFrame(false, 10, 1, "t12320708\r".getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        long[] unwrapped = UsbCanBridge.unwrapTimestamps(wrapped);
+        assert unwrapped[0] == 65500 && unwrapped[1] == 65576 && unwrapped[2] == 131056 && unwrapped[3] == 131082;
+        String candump = UsbCanBridge.exportCandump(wrapped);
+        assert candump.contains("(065.500000) can0 123#0102") && candump.contains("(065.576000) can0 123#0304")
+                && candump.contains("(131.082000) can0 123#0708") : candump;
+        String csvWrap = UsbCanBridge.exportCsv(wrapped);
+        assert csvWrap.contains("65500,RX") && csvWrap.contains("65576,RX") && csvWrap.contains("131082,RX") : csvWrap;
+
+        // GitHubReleaseChecker hardening: depth limit, bad unicode escape -> IOException, version overflow
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 200; i++) deep.append('[');
+        for (int i = 0; i < 200; i++) deep.append(']');
+        boolean threwDepth = false;
+        try { GitHubReleaseChecker.parseReleasesJson(deep.toString()); } catch (java.io.IOException e) { threwDepth = true; }
+        assert threwDepth : "deeply nested JSON should throw IOException instead of StackOverflowError";
+        boolean threwUni = false;
+        try { GitHubReleaseChecker.parseReleasesJson("[{\"tag_name\":\"\\uZZZZ\"}]"); } catch (java.io.IOException e) { threwUni = true; }
+        assert threwUni : "bad unicode escape should throw IOException";
+        assert GitHubReleaseChecker.isNewerVersion("v9999999999.0", "1.0.0") : "large version segment should saturate, not overflow negative";
+
+        // 24-bit FEATURE_NAMES (including F6 bit 23)
+        assert OpenFytProtocol.FEATURE_NAMES.length == 24 : OpenFytProtocol.FEATURE_NAMES.length;
+        assert OpenFytProtocol.FEATURE_NAMES[23].contains("F6");
+
+        // Coupled F1 + F6 low_hyst_adc validation
+        int[] coupledPol = OpenFytProtocol.Policy.defaults().raw;
+        coupledPol[0] = 105; coupledPol[1] = 115;
+        assert OpenFytProtocol.validatePolicyValues(coupledPol, 0) == null;
+        assert OpenFytProtocol.validatePolicyValues(coupledPol, 35) == null;
+        assert OpenFytProtocol.validatePolicyValues(coupledPol, 36) != null;
+
+        // F4 04 bench confirm & F4 08 raw settings builders
+        byte[] bc = OpenFytProtocol.parseFrames(OpenFytProtocol.cmdBenchConfirm(0x12345678L)).payloads.get(0);
+        assert bc.length == 6 && (bc[0] & 0xFF) == 0xF4 && bc[1] == 4
+                && bc[2] == 0x12 && bc[3] == 0x34 && bc[4] == 0x56 && bc[5] == 0x78;
+        byte[] rs = OpenFytProtocol.parseFrames(OpenFytProtocol.cmdRawSettings()).payloads.get(0);
+        assert rs.length == 2 && (rs[0] & 0xFF) == 0xF4 && rs[1] == 8;
+
+        // F5 03 01 rules, F5 03 02 filters, F5 08 auto-baud, F5 00 veh flags
+        byte[] rulesP = new byte[51];
+        rulesP[0] = (byte) 0xF5; rulesP[1] = 3; rulesP[2] = 1;
+        rulesP[3] = 1; rulesP[4] = 0x24; rulesP[5] = 0; rulesP[6] = 0x01; rulesP[7] = 0x01; rulesP[8] = 4; rulesP[9] = 0; rulesP[10] = 0;
+        java.util.List<OpenFytProtocol.CanRuleEntry> rules = OpenFytProtocol.decodeCanRules(rulesP);
+        assert rules != null && rules.size() == 6 && rules.get(0).active() && rules.get(0).describe().contains("door_driver");
+        byte[] filtP = new byte[35];
+        filtP[0] = (byte) 0xF5; filtP[1] = 3; filtP[2] = 2;
+        filtP[3] = 0x24; filtP[4] = 2; filtP[5] = 10; filtP[6] = 0;
+        java.util.List<OpenFytProtocol.CanFilterEntry> filts = OpenFytProtocol.decodeCanFilters(filtP);
+        assert filts != null && filts.size() == 8 && filts.get(0).active() && filts.get(0).describe().contains("dedup");
+        byte[] abP = new byte[]{(byte) 0xF5, 8, 2, 0, 0, (byte) 0x96, 0, 1};
+        OpenFytProtocol.CanAutoBaudStatus ab = OpenFytProtocol.decodeCanAutoBaud(abP);
+        assert ab != null && ab.state == 2 && ab.baud == 38400 && ab.detProfile == 1 && ab.stateName().equals("Locked");
+        byte[] f5veh = new byte[56]; f5veh[0] = (byte) 0xF5; f5veh[1] = 0; f5veh[19] = (byte) (32 | 64 | 128);
+        OpenFytProtocol.CanStatus csVeh = OpenFytProtocol.decodeCanStatus(f5veh);
+        assert csVeh != null && csVeh.vehReverse() && csVeh.vehNight() && csVeh.vehDoor();
+
+        // BinCAN-FD (Profile 12, AA FD) with 12-byte CAN-FD payload + CRC-8 SMBus
+        byte[] binFd = new byte[9 + 12];
+        binFd[0] = (byte) 0xAA; binFd[1] = (byte) 0xFD; binFd[2] = 0x04;
+        binFd[3] = 0; binFd[4] = 0; binFd[5] = 0x01; binFd[6] = 0x23; binFd[7] = 12;
+        for (int i = 0; i < 12; i++) binFd[8 + i] = (byte) (i + 1);
+        binFd[20] = (byte) OpenFytProtocol.crc8Smbus(binFd, 2, 18);
+        String fdDec = OpenFytProtocol.decodeCanFrame(binFd);
+        assert fdDec.contains("BinCAN-FD") && fdDec.contains("0x123") && fdDec.contains("CRC8 OK") : fdDec;
+        String fdDump = UsbCanBridge.exportCandump(java.util.Collections.singletonList(
+                new OpenFytProtocol.CanTapFrame(false, 500, 1, binFd)));
+        assert fdDump.contains("123##00102030405060708090A0B0C") : fdDump;
     }
 }

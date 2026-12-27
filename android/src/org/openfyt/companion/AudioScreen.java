@@ -40,6 +40,7 @@ public final class AudioScreen {
     public final LinearLayout root;
     private final Context ctx;
     private final Actions actions;
+    private final ReverseDucking ducking;
     private final TextView why, state, sources, warnings, history, counters;
     private final LinearLayout applyBtn;
     private final M3Components.SliderRow callGain, reverseGain, gainMute, sourceMute, rest, start, warm, reverseLag;
@@ -60,6 +61,11 @@ public final class AudioScreen {
         add(row, M3Components.filledButton(ctx, "Refresh", R.drawable.ic_refresh, v -> actions.onAudioRefresh()));
         add(row, M3Components.outlinedButton(ctx, "Test each line", 0, v -> confirmTest()));
 
+        card = card("Android media");
+        TextView focusStatus = body(card);
+        ducking = new ReverseDucking(ctx, focusStatus);
+        card.addView(ducking.view(), 1);
+
         card = card("Starting point for your installation");
         M3Components.addGap(ctx, card, 4);
         body(card).setText("These set the sound options and delays in one step. The values are starting points that have not been measured on a vehicle.");
@@ -72,7 +78,7 @@ public final class AudioScreen {
         warnings.setTextColor(M3Tokens.WARNING);
         M3Components.IntFormatter gain = v -> v == 0 ? "Common gain" : "G" + (v - 1);
         callGain = slider(card, "Gain during a call", "Goes back when the call ends", 4, gain);
-        reverseGain = slider(card, "Gain in reverse", "A quieter setting instead of a mute. Which code is quieter is not known yet", 4, gain);
+        reverseGain = slider(card, "Gain in reverse", "Applies to wire, CAN and host reverse. Gain codes have no verified loudness order.", 4, gain);
         gainMute = slider(card, "Mute around a gain change", "Silent before and after the change", 50, v -> v == 0 ? "Off" : v * 10 + " ms");
         sourceMute = slider(card, "Mute on a source change", "Starts when Android reports the new source", 100, v -> v == 0 ? "Off" : v * 10 + " ms");
         start = slider(card, "Amplifier start delay", "After Android's request at a cold start", 150, v -> v == 0 ? "Stock (6.5 s)" : seconds(v));
@@ -241,7 +247,11 @@ public final class AudioScreen {
         changed();
     }
 
+    void stopDucking() { ducking.stop(); }
+
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
+        if (d == null) ducking.stop();
+        else ducking.update(d);
         diag = d;
         why.setText("• " + String.join("\n• ", AudioData.why(d)));
         state.setText(d == null || !d.extendedAudio ? "" : d.gates() + "\n" + d.amplifier()
@@ -251,6 +261,13 @@ public final class AudioScreen {
 
     public void updateTrace(List<AudioData.Entry> list) { history.setText(AudioData.timeline(list)); }
     public void updateStats(String text) { counters.setText(text); }
+
+    public void setAudioLogSupported(boolean supported) {
+        if (!supported) {
+            counters.setText("Audio counters disabled in this firmware build (--without audio-log).");
+            history.setText("Audio timeline disabled in this firmware build (--without audio-log).");
+        }
+    }
 
     private String report() {
         return "OpenFYT audio report\n\n" + why.getText() + "\n" + state.getText() + "\n\n" + counters.getText()
@@ -275,7 +292,7 @@ public final class AudioScreen {
         OpenFytProtocol.DiagSnapshot before = diag;
         new AlertDialog.Builder(ctx).setTitle("Test each line")
                 .setMessage("Switches the mutes, the amplifier and the gain in turn so you can measure or listen. Only while parked, "
-                        + "at low volume. Gain changes can be loud. What was set comes back at the end.")
+                        + "at low volume. Gain changes can be loud. At the end the app requests the previous settings. Verify them after the test. An AMP OFF request can override automatic startup until the next host restart.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Start", (d, w) -> step(0, before)).show();
     }
