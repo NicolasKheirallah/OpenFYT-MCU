@@ -65,6 +65,11 @@ else
   echo "Developer build: update signatures are not checked"
 fi
 printf 'package org.openfyt.companion; final class ReleaseKey { static final String RSA = "%s"; }\n' "$key64" > "$out/ReleaseKey.java"
+# Guard against framework resource IDs (package 0x01) in View.setTag/getTag, which throw IllegalArgumentException on Android.
+if grep -rnE '(setTag|getTag)\s*\(\s*android\.R\.id\.' src/org/openfyt/companion/; then
+  echo "ERROR: View.setTag/getTag must use application-scoped R.id.* keys (package >= 0x02), not android.R.id.*" >&2
+  exit 1
+fi
 javac --release 8 -cp "$jar" -d "$out/classes" "$out/ReleaseKey.java" "$out"/gen/org/openfyt/companion/R.java src/org/openfyt/companion/*.java
 "$bt/d8" --min-api 26 --lib "$jar" --output "$out" "$out"/classes/org/openfyt/companion/*.class
 (cd "$out" && zip -qr base.apk classes.dex)

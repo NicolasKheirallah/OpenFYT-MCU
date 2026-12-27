@@ -316,7 +316,7 @@ final class PowerScreen {
         setPillButtonEnabled(discard, !s.busy());
     }
     void change(int i, int v) {
-        if (s.busy() || s.draft == null) {
+        if (s.busy() || s.draft == null || s.base == null) {
             rebuild();
             return;
         }
@@ -372,7 +372,7 @@ final class PowerScreen {
                         .setPositiveButton("Set draft",
                                 (d, k) -> {
                                     try {
-                                        int n = Integer.parseInt(input.getText().toString());
+                                        int n = Integer.parseInt(input.getText().toString().trim());
                                         check(n >= 0 && n <= max, "Range");
                                         if (s.base == original) row.setValue(n, true);
                                         else s.notice = "Policy changed. Review before editing.";
@@ -552,6 +552,7 @@ final class PowerScreen {
                     });
             row.addView(windows[i].root);
         }
+        if (chart.getParent() instanceof ViewGroup) ((ViewGroup) chart.getParent()).removeView(chart);
         chart.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(156)));
         add(chart);
         note("Android session · Latest 7,200 readings. Gaps mean no samples. Amber ignition change, dark "

@@ -169,20 +169,20 @@ public final class M3Components {
         btn.setAlpha(1f);
         TextView tv = btn.findViewWithTag("btn_label");
         ImageView iv = btn.findViewWithTag("btn_icon");
-        Object origBg = btn.getTag(android.R.id.background);
-        Object origFg = btn.getTag(android.R.id.text1);
+        Object origBg = btn.getTag(R.id.tag_orig_bg);
+        Object origFg = btn.getTag(R.id.tag_orig_fg);
         if (origBg == null && btn.getBackground() != null) {
-            btn.setTag(android.R.id.background, btn.getBackground());
+            btn.setTag(R.id.tag_orig_bg, btn.getBackground());
         }
         if (origFg == null && tv != null) {
-            btn.setTag(android.R.id.text1, tv.getCurrentTextColor());
+            btn.setTag(R.id.tag_orig_fg, tv.getCurrentTextColor());
         }
         if (enabled) {
-            if (btn.getTag(android.R.id.background) instanceof Drawable) {
-                btn.setBackground((Drawable) btn.getTag(android.R.id.background));
+            if (btn.getTag(R.id.tag_orig_bg) instanceof Drawable) {
+                btn.setBackground((Drawable) btn.getTag(R.id.tag_orig_bg));
             }
-            if (btn.getTag(android.R.id.text1) instanceof Integer) {
-                int fg = (Integer) btn.getTag(android.R.id.text1);
+            if (btn.getTag(R.id.tag_orig_fg) instanceof Integer) {
+                int fg = (Integer) btn.getTag(R.id.tag_orig_fg);
                 if (tv != null) tv.setTextColor(fg);
                 if (iv != null) iv.setImageTintList(ColorStateList.valueOf(fg));
             }

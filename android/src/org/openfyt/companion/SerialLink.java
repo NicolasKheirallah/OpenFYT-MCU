@@ -68,11 +68,20 @@ public final class SerialLink {
     private String lastStatus = "USB-UART: Idle";
     private boolean lastConnected = false;
 
+    @SuppressWarnings("deprecation")
+    private static UsbDevice usbDeviceExtra(Intent intent) {
+        if (intent == null) return null;
+        if (Build.VERSION.SDK_INT >= 33) {
+            return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+        }
+        return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+    }
+
     /** The answer to our permission request. Asks Android for the result and does not trust the intent. */
     private final BroadcastReceiver permissionReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
-            UsbDevice dev = intent != null ? intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) : null;
+            UsbDevice dev = usbDeviceExtra(intent);
             UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
             if (dev == null || mgr == null || isConnected()) return;
             if (mgr.hasPermission(dev)) runOnWorker(() -> openDevice(mgr, dev));
@@ -88,7 +97,7 @@ public final class SerialLink {
             if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
                 if (!isConnected()) connectFirstUsb();
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
-                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                UsbDevice dev = usbDeviceExtra(intent);
                 if (dev != null && activeDevice != null && dev.getDeviceId() == activeDevice.getDeviceId()) {
                     runOnWorker(() -> {
                         closeConnection();
@@ -132,7 +141,7 @@ public final class SerialLink {
         }
     }
 
-    private void registerReceiver() {
+    private synchronized void registerReceiver() {
         if (receiverRegistered) return;
         IntentFilter answer = new IntentFilter(ACTION_USB_PERMISSION);
         IntentFilter f = new IntentFilter();
@@ -169,6 +178,10 @@ public final class SerialLink {
             return;
         }
         Map<String, UsbDevice> devices = mgr.getDeviceList();
+        if (devices == null) {
+            postStatus("No USB-UART adapter found (FYT service mode active)", false);
+            return;
+        }
         UsbDevice needsPerm = null;
         for (UsbDevice dev : devices.values()) {
             if (!isSerial(dev)) continue;
@@ -188,8 +201,12 @@ public final class SerialLink {
             permIntent.setPackage(context.getPackageName());
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
-            PendingIntent pi = PendingIntent.getBroadcast(context, 0, permIntent, flags);
-            mgr.requestPermission(needsPerm, pi);
+            try {
+                PendingIntent pi = PendingIntent.getBroadcast(context, 0, permIntent, flags);
+                mgr.requestPermission(needsPerm, pi);
+            } catch (RuntimeException e) {
+                postStatus("USB permission request failed", false);
+            }
             return;
         }
         postStatus("No USB-UART adapter found (FYT service mode active)", false);
@@ -395,7 +412,7 @@ public final class SerialLink {
             if (iface != null) {
                 try { conn.releaseInterface(iface); } catch (Exception ignored) {}
             }
-            conn.close();
+            try { conn.close(); } catch (Exception ignored) {}
             conn = null;
         }
         iface = null;

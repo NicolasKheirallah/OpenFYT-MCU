@@ -388,7 +388,7 @@ public final class CanBusScreen {
 
     private void emitInject(boolean tx) {
         String raw = injectInput.getText().toString().replaceAll("[^0-9A-Fa-f]", "");
-        if (raw.isEmpty() || (raw.length() & 1) != 0) return;
+        if (raw.isEmpty() || (raw.length() & 1) != 0 || raw.length() > 580) return;
         byte[] data = new byte[raw.length() / 2];
         for (int i = 0; i < data.length; i++) {
             data[i] = (byte) Integer.parseInt(raw.substring(2 * i, 2 * i + 2), 16);

@@ -179,12 +179,14 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         buildScreens();
         if (savedInstanceState != null) {
             powerScreen.export = savedInstanceState.getString("powerExport");
-            powerScreen.page = savedInstanceState.getInt("powerPage");
-            if (savedInstanceState.containsKey("powerBase")) {
+            powerScreen.page = Math.max(0, Math.min(PowerScreen.PAGES.length - 1, savedInstanceState.getInt("powerPage")));
+            int[] baseArr = savedInstanceState.getIntArray("powerBase");
+            int[] draftArr = savedInstanceState.getIntArray("powerDraft");
+            if (baseArr != null && draftArr != null && baseArr.length == 36 && draftArr.length == 36) {
                 power.base = new Power.Policy();
                 power.draft = new Power.Policy();
-                System.arraycopy(savedInstanceState.getIntArray("powerBase"), 0, power.base.b, 0, 36);
-                System.arraycopy(savedInstanceState.getIntArray("powerDraft"), 0, power.draft.b, 0, 36);
+                System.arraycopy(baseArr, 0, power.base.b, 0, 36);
+                System.arraycopy(draftArr, 0, power.draft.b, 0, 36);
             }
             if (savedInstanceState.getBoolean("powerBusy")) power.notice = "Change interrupted. Read back before retrying.";
         }
@@ -248,11 +250,21 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         serial.connectFirstUsb();
     }
 
+    @SuppressWarnings("deprecation")
     private void configureEdgeToEdge() {
         Window w = getWindow();
-        if (w != null) {
+        if (w != null && Build.VERSION.SDK_INT < 35) {
             w.setStatusBarColor(M3Tokens.SURFACE_CONTAINER_LOW);
             w.setNavigationBarColor(M3Tokens.SURFACE_CONTAINER_LOW);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (serial != null && !serial.isConnected()) {
+            serial.connectFirstUsb();
         }
     }
 
@@ -261,7 +273,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setGravity(Gravity.CENTER_HORIZONTAL);
         rail.setBackgroundColor(M3Tokens.SURFACE_CONTAINER_LOW);
-        rail.setLayoutParams(new LinearLayout.LayoutParams(M3Tokens.dp(this, 88), ViewGroup.LayoutParams.MATCH_PARENT));
+        rail.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         rail.setPadding(0, M3Tokens.dp(this, 16), 0, M3Tokens.dp(this, 16));
 
         ImageView logo = new ImageView(this);
@@ -276,7 +289,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             final int idx = i;
             railItems[i] = new M3Components.RailItem(this, RAIL_LABELS[i], RAIL_ICONS[i], v -> selectDestination(idx, true));
             rail.addView(railItems[i].root);
-            if (i < 5) M3Components.addGap(this, rail, 4);
+            if (i < panels.length - 1) M3Components.addGap(this, rail, 4);
         }
 
         View spacer = new View(this);
@@ -379,8 +392,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                         requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY);
                         return;   // Started from onRequestPermissionsResult.
                     }
-                    ThermalFeedService.start(MainActivity.this);
-                    snackbar.show("Background SoC thermal feed started (5s interval)", null, null);
+                    boolean started = ThermalFeedService.start(MainActivity.this);
+                    if (!started) dashboardScreen.setTempFeedChecked(false);
+                    snackbar.show(started ? "Background SoC thermal feed started (5s interval)"
+                            : "Android blocked starting background thermal feed", null, null);
                 } else {
                     BootReceiver.setEnabled(MainActivity.this, false);
                     ThermalFeedService.stop(MainActivity.this);
@@ -1012,8 +1027,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         if (request != REQ_NOTIFY) return;
-        ThermalFeedService.start(this);
-        snackbar.show(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        boolean started = ThermalFeedService.start(this);
+        if (!started && dashboardScreen != null) dashboardScreen.setTempFeedChecked(false);
+        snackbar.show(!started ? "Android blocked starting background thermal feed"
+                : results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
                 ? "Background SoC thermal feed started" : "Thermal feed started without a visible notification", null, null);
     }
 

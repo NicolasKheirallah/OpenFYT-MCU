@@ -62,7 +62,7 @@ public final class FytServiceClient implements ServiceConnection {
             Intent intent = new Intent().setClassName("com.syu.ms", "app.ToolkitService");
             bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
             if (!bound) postStatus("FYT service unavailable (com.syu.ms not found)", false);
-        } catch (SecurityException e) {
+        } catch (SecurityException | IllegalArgumentException e) {
             postStatus("FYT service permission denied", false);
         }
     }
@@ -71,7 +71,10 @@ public final class FytServiceClient implements ServiceConnection {
         ui.removeCallbacks(reopen);
         invalidate();
         if (bound) {
-            context.unbindService(this);
+            try {
+                context.unbindService(this);
+            } catch (IllegalArgumentException ignored) {
+            }
             bound = false;
         }
     }

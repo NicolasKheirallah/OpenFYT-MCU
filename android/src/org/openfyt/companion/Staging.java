@@ -72,7 +72,9 @@ final class Staging {
             try (OutputStream out = new FileOutputStream(signature(ctx))) { out.write(signature); }
         }
         if (Build.VERSION.SDK_INT < 29) {
-            File staged = new File(ctx.getExternalFilesDir(null), "Stm32ud.bin");
+            File dir = ctx.getExternalFilesDir(null);
+            if (dir == null) throw new IOException("External storage unavailable");
+            File staged = new File(dir, "Stm32ud.bin");
             try (OutputStream out = new FileOutputStream(staged)) { out.write(data); }
             return staged;
         }

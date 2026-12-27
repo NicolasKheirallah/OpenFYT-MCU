@@ -31,12 +31,17 @@ public final class ThermalFeedService extends Service {
         return active;
     }
 
-    public static void start(Context ctx) {
+    public static boolean start(Context ctx) {
         Intent i = new Intent(ctx, ThermalFeedService.class);
-        if (Build.VERSION.SDK_INT >= 26) {
-            ctx.startForegroundService(i);
-        } else {
-            ctx.startService(i);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                ctx.startForegroundService(i);
+            } else {
+                ctx.startService(i);
+            }
+            return true;
+        } catch (RuntimeException refused) {
+            return false;
         }
     }
 
@@ -76,7 +81,7 @@ public final class ThermalFeedService extends Service {
         Notification n = buildNotification("Closed-loop SoC thermal feed active");
         try {
             if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } else {
                 startForeground(NOTIF_ID, n);
             }
@@ -132,9 +137,7 @@ public final class ThermalFeedService extends Service {
         stopIntent.setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags);
 
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
+        Notification.Builder b = new Notification.Builder(this, CHANNEL_ID);
         b.setSmallIcon(R.drawable.ic_openfyt)
                 .setContentTitle("OpenFYT Thermal Fan Feed")
                 .setContentText(text)
@@ -149,7 +152,10 @@ public final class ThermalFeedService extends Service {
         lastNotificationText = text;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) {
-            nm.notify(NOTIF_ID, buildNotification(text));
+            try {
+                nm.notify(NOTIF_ID, buildNotification(text));
+            } catch (SecurityException ignored) {
+            }
         }
     }
 }
