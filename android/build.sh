@@ -38,6 +38,7 @@ javac --release 8 -d "$out/test" \
   src/org/openfyt/companion/Power.java \
   src/org/openfyt/companion/PowerSession.java \
   src/org/openfyt/companion/AdbTelemetry.java \
+  src/org/openfyt/companion/StockMcu.java \
   test/PowerTests.java test/CompanionTests.java
 host=""
 app=../target/n32g031/app

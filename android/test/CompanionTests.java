@@ -851,5 +851,109 @@ public final class CompanionTests {
             throw new AssertionError(e);
         }
         assert adb.clearTapFrames() == AdbTelemetry.MAX_TAP_FRAMES && adb.tapCount() == 0;
+        testStockMcu();
+    }
+
+    private static void testStockMcu() {
+        // Verify framing of stock MCU commands
+        byte[][] cmds = {
+            StockMcu.cmdFullState(),
+            StockMcu.cmdSteerOption(true),
+            StockMcu.cmdSteerLearn(1),
+            StockMcu.cmdSteerStore(5),
+            StockMcu.cmdSteerKeyMode(5, 3),
+            StockMcu.cmdPanelLearn(1),
+            StockMcu.cmdPanelKeyId(12),
+            StockMcu.cmdPanelTableRead(),
+            StockMcu.cmdIrCode(16),
+            StockMcu.cmdIrFixed(true),
+            StockMcu.cmdIrTouch(400, 240),
+            StockMcu.cmdClockSet(26, 12, 28, 1, 2, 3),
+            StockMcu.cmdNightWindowPart(0, 19),
+            StockMcu.cmdPanelSchedule(true),
+            StockMcu.cmdPanelLight(true),
+            StockMcu.cmdCamera(false),
+            StockMcu.cmdHandbrakeReport(true),
+            StockMcu.cmdOptionMask(0x40),
+            StockMcu.cmdOptionBit(11, true),
+            StockMcu.cmdShutdownDelay(30),
+            StockMcu.cmdSuspendDelay(15)
+        };
+        int decoded = 0;
+        for (byte[] f : cmds) {
+            OpenFytProtocol.ParseResult pr = OpenFytProtocol.parseFrames(f);
+            assert pr.payloads.size() == 1 && pr.leftover.length == 0;
+            decoded++;
+        }
+        assert decoded == cmds.length : "Decoded " + decoded + " of " + cmds.length;
+
+        // Invalid IR touch corner rejected
+        boolean threw = false;
+        try { StockMcu.cmdIrTouch(50, 50); } catch (IllegalArgumentException e) { threw = true; }
+        assert threw;
+
+        for (int code : new int[]{11, 15, 24}) {
+            threw = false;
+            try { StockMcu.cmdIrCode(code); } catch (IllegalArgumentException e) { threw = true; }
+            assert threw : "IR code " + code;
+        }
+
+        // The answer of the N32 core to 01 00 00, with mask 41, 0C bits 0, 13 and 15, and 1000 s stored
+        String[] full = {"01012101", "01009601", "0A410000", "7E0203E8", "01002401",
+                "3300000100020003000400050306000700080009000A000B000C000D000E000F0010001100",
+                "062313", "062400", "062507", "06261E"};
+        StockMcu.State st = new StockMcu.State();
+        for (int bit = 0; bit < 16; bit++) {
+            assert !st.loaded();
+            assert st.accept(new byte[]{0x0C, (byte) bit, (byte) (bit == 0 || bit == 13 || bit == 15 ? 1 : 0)});
+        }
+        for (String f : full) {
+            assert !st.loaded() : "Complete before " + f;
+            st.accept(hexBytes(f));
+        }
+        assert st.loaded() && st.lastEvent.equals("Settings read from the MCU.");
+        assert st.optionBit(0) && st.optionBit(13) && st.optionBit(15) && !st.optionBit(11);
+        assert st.shutdownDelaySec == 1000 && st.handbrakeReport && st.panelSchedule && st.keyModes[5] == 3;
+        assert Arrays.equals(st.window, new int[]{19, 0, 7, 30});
+        // The other bits of the option byte survive
+        assert st.maskWithSuspend(false) == 0x01 && st.maskWithSuspend(true) == 0x41;
+        assert !st.steerOptionKnown;                 // Not part of that answer
+        st.reset();
+        assert !st.loaded() && st.lastEvent.isEmpty();
+
+        // One answer alone does not make the rest known
+        assert st.accept(hexBytes("01002401")) && !st.loaded();
+
+        // The MCU lists all keys after a clear. That is not a stored key.
+        assert st.accept(hexBytes("01101000")) && st.accept(hexBytes("01105000"));
+        for (int k = 0; k < StockMcu.STEER_KEYS; k++) assert !st.accept(new byte[]{0x36, (byte) k, 50});
+        assert st.lastEvent.equals("Steering keys cleared") && st.lastStoredKey == -1;
+        assert st.steerOptionKnown && !st.steerOption;
+        st.storeRequested(5);
+        assert !st.accept(new byte[]{0x36, 4, 24});
+        assert st.accept(new byte[]{0x36, 5, 24}) && st.lastStoredKey == 5 && st.lastStoredLevel == 24;
+        assert !st.accept(new byte[]{0x36, 5, 24});
+
+        // C4 FF 00 comes before every key press too
+        assert !st.accept(hexBytes("C4FF00"));
+        assert st.accept(hexBytes("C40701")) && st.lastEvent.equals("Panel key pressed: ID 7");
+        assert !st.accept(hexBytes("C40700"));
+        st.panelStopRequested();
+        assert st.accept(hexBytes("C4FF00")) && st.lastEvent.equals("Panel learning stopped");
+
+        assert st.accept(hexBytes("0D1A0C1C010203")) && "2026-12-28 01:02:03".equals(st.lastClock);
+        byte[] c5 = new byte[1 + StockMcu.PANEL_TABLE_BYTES];
+        Arrays.fill(c5, (byte) 0xFF);
+        c5[0] = (byte) 0xC5;
+        c5[1] = 42; c5[2] = 7;
+        assert st.accept(c5) && st.hasPanelTable && st.formatPanelTable().contains("id=7@42");
+        assert st.accept(hexBytes("C3FF")) && st.lastEvent.equals("No panel keys assigned") && !st.hasPanelTable;
+        assert st.accept(hexBytes("C30107")) && st.lastEvent.equals("Panel key IDs in use: 1, 7");
+    }
+
+    private static byte[] hexBytes(String hex) {
+        byte[] b = new byte[hex.length() / 2];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        return b;
     }
 }

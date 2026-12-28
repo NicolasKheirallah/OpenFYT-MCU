@@ -42,10 +42,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private static volatile MainActivity activeInstance;
 
     private static final String[] DEST_TITLES = {
-        "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus", "Power"
+        "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus", "Power", "Stock MCU"
     };
     private static final String[] RAIL_LABELS = {
-        "Dashboard", "Policy", "Audio", "Black-Box", "Updater", "CAN Bus", "Power"
+        "Dashboard", "Policy", "Audio", "Black-Box", "Updater", "CAN Bus", "Power", "Stock MCU"
     };
     private static final int[] RAIL_ICONS = {
         R.drawable.ic_nav_dashboard,
@@ -53,7 +53,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         R.drawable.ic_nav_audio,
         R.drawable.ic_nav_blackbox,
         R.drawable.ic_nav_update,
-        R.drawable.ic_nav_dashboard, R.drawable.ic_nav_power
+        R.drawable.ic_nav_dashboard, R.drawable.ic_nav_power,
+        R.drawable.ic_nav_tune
     };
 
     private FytServiceClient fyt;
@@ -81,6 +82,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private BlackboxScreen blackboxScreen;
     private UpdaterScreen updaterScreen;
     private CanBusScreen canBusScreen;
+    private StockMcuScreen stockMcuScreen;
 
     private PowerSession power;
     private PowerScreen powerScreen;
@@ -800,6 +802,21 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         powerScreen = new PowerScreen(this, power);
         panels[6] = powerScreen.root;
+        stockMcuScreen = new StockMcuScreen(this, new StockMcuScreen.Actions() {
+            @Override
+            public boolean onSendRaw(byte[] frame, String feedback) {
+                return onSendRawBatch(new byte[][]{frame}, feedback);
+            }
+
+            @Override
+            public boolean onSendRawBatch(byte[][] frames, String feedback) {
+                boolean ok = true;
+                for (byte[] f : frames) ok &= serial.send(f);
+                snackbar.show(ok ? feedback : "USB-UART not connected", null, null);
+                return ok;
+            }
+        });
+        panels[7] = stockMcuScreen.root;
         dashboardScreen.intelligent.setOnClickListener(v -> selectDestination(6, true));
         blackboxScreen.root.addView(M3Components.tonalButton(this, "Power event history", R.drawable.ic_nav_power, v -> {
             selectDestination(6, true);
@@ -1257,6 +1274,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             audio.reset();
             audioScreen.disconnected();
             policyScreen.disconnected();
+            stockMcuScreen.disconnected();
             if (write != null) finishWrite("USB-UART disconnected. Check MCU state.");
         }
         serialChip.update(this,
@@ -1352,6 +1370,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 if (write != null) finishWrite("MCU restarted. Refresh before retrying.");
                 audioScreen.disconnected();
                 policyScreen.disconnected();
+                stockMcuScreen.disconnected();
             }
             dashboardScreen.updateHealth(h);
             blackboxScreen.updateHealth(h);
@@ -1478,6 +1497,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             policyScreen.setMacrosSupported((fi.mask & (1L << 14)) != 0);
             audioScreen.setAudioLogSupported((fi.mask & (1L << 22)) != 0);
             blackboxScreen.updateFeatures(fi);
+            return;
         }
+        stockMcuScreen.acceptFrame(payload);
     }
 }
