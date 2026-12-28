@@ -537,6 +537,12 @@ public final class CompanionTests {
             assert release(files).findStm32Asset(unknown) == null : unknown;
         assert release("Stm32ud_OTHER_E60_x.bin", "stm32ud (1).bin").findStm32Asset("NOR_53_L7870_3G") == null;
 
+        // A UIS7862 unit is offered none of these files, and is warned about each.
+        String ts10 = "2022.11.17 15:09:47 NOR_53_L6315_N32P48F64_E60_V:1.0_FYT";
+        assert release(files).findStm32Asset(ts10) == null;
+        assert UpdateValidator.compareVersions(ts10, "2026.12.27 10:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT")
+                .get(0).startsWith("Wrong head unit");
+
         // A release without a file for this unit is named, but an older one is not offered in its place.
         GitHubReleaseChecker.CheckResult none = GitHubReleaseChecker.evaluateReleases(
                 Arrays.asList(release("Stm32ud_SHTU.bin"), release("Stm32ud.bin")), "0.2.0", "NOR_53_L7870_3G");

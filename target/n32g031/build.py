@@ -2,6 +2,7 @@
 
 Outputs openfyt.elf, openfyt.bin (application bytes from 0x08002000) and
 Stm32ud.bin (the same bytes plus the checksum byte the resident updater expects).
+--platform L6315 (UIS7862, TS10) also writes mcuall6315.bin, the file its updater looks for first.
 """
 import argparse
 import os
@@ -23,6 +24,9 @@ CPU = '-mcpu=cortex-m0', '-mthumb'
 BUDGET = 47 * 1024     # The default --max-size. The last 1 KiB is for fixes: raise this only on purpose.
 FEATURES = 'power', 'can', 'macros', 'audio-log'     # What --without can leave out. See app/parts.h.
 RELEASE = '0.5'        # The version number in every image. The date before it tells builds apart.
+# The head units this builds for, and what their original version text has after the controller.
+PLATFORMS = {'L7870': '_3G', 'L6315': ''}
+CONTAINER = 'mcuall6315.bin'
 MAGIC, CHECK_AT, CHECK_END = b'OFCK', 0x304, 0x310     # image_check in app/image.c.
 
 
@@ -110,6 +114,20 @@ def wrap(image):
     return image + bytes([~sum(image) & 0xFF])
 
 
+def container(update):
+    """Pack an update file into mcuall6315.bin, which can hold one image for each controller type.
+
+    The updater looks for the listed names in the version text of the running controller. Only N32 is
+    listed, so it refuses a board with the GD32E230 instead of trying this image there.
+    """
+    head = bytearray(0x1000)
+    head[0:4] = (len(update) - 1).to_bytes(4, 'little')     # Without the checksum byte.
+    head[0x100:0x103] = b'NEW'
+    head[0x110] = 1                                         # Names that follow, 16 bytes each.
+    head[0x120:0x123] = b'N32'
+    return bytes(head) + update
+
+
 def source_time():
     """When the firmware sources last changed, in seconds since 1970.
 
@@ -130,10 +148,11 @@ def source_time():
     return int(max(p.stat().st_mtime for s in sources for p in (s.iterdir() if s.is_dir() else [s])))
 
 
-def version_text(branch='NOR', e60=False):
+def version_text(branch='NOR', e60=False, platform='L7870'):
     """The text that the bootloader, Android and the companion read. Keep its length and its tags."""
     date = time.strftime('%Y.%m.%d %H:%M:%S', time.gmtime(source_time()))
-    return '%s %s_53_L7870_N32P48F64_3G%s_V:%s_OpenFYT' % (date, branch, '_E60' if e60 else '', RELEASE)
+    return '%s %s_53_%s_N32P48F64%s%s_V:%s_OpenFYT' % (date, branch, platform, PLATFORMS[platform],
+                                                       '_E60' if e60 else '', RELEASE)
 
 
 def without(names):
@@ -149,7 +168,7 @@ def without(names):
 
 def build(out, define=(), compiler=None, max_size=BUDGET):
     """Build into out and return the application. Writes no image when it is larger than max_size."""
-    for name in 'openfyt.bin', 'Stm32ud.bin':
+    for name in 'openfyt.bin', 'Stm32ud.bin', CONTAINER:
         (out / name).unlink(missing_ok=True)     # A failed build must not leave an older image behind.
     out.mkdir(parents=True, exist_ok=True)
     if not any(item.startswith('VERSION_TEXT=') for item in define):
@@ -180,26 +199,35 @@ def build(out, define=(), compiler=None, max_size=BUDGET):
                          % (len(image), len(image) - max_size, max_size, LIMIT - BASE))
     (out / 'openfyt.bin').write_bytes(image)
     (out / 'Stm32ud.bin').write_bytes(wrap(image))
+    if 'PLATFORM_L6315=1' in define:
+        (out / CONTAINER).write_bytes(container(wrap(image)))
     return image
 
 
-def variant_defines(variant='NOR', e60=False, custom_version=None):
-    """Build C preprocessor defines for a given FYT MCU branch (NOR, SHTU, YIN, AYI, ...)."""
+def variant_defines(variant='NOR', e60=False, custom_version=None, platform='L7870'):
+    """Build C preprocessor defines for a given FYT MCU branch (NOR, SHTU, YIN, AYI, ...) and platform."""
+    if platform not in PLATFORMS:
+        raise ValueError('platform must be one of ' + ', '.join(PLATFORMS))
     branch = variant.upper()
     if not branch or len(branch) > 16 or not all(c.isalnum() or c == '_' for c in branch):
         raise ValueError('variant must be 1 to 16 alphanumeric/underscore characters')
     fam_tag = '*' if branch == 'NOR' else branch
     family = 'N32G031.Page0_5K.Flash64K.FYT.%s.*' % fam_tag
     if custom_version is not None:
+        if platform == 'L6315' and 'N32' not in custom_version:
+            raise ValueError('an L6315 version text must contain N32: its updater finds the right image by that')
         version = custom_version
     else:
-        version = version_text(branch, e60)
-    return ('IMAGE_FAMILY="%s"' % family, 'VERSION_TEXT="%s"' % version)
+        version = version_text(branch, e60, platform)
+    defines = 'IMAGE_FAMILY="%s"' % family, 'VERSION_TEXT="%s"' % version
+    return defines + (('PLATFORM_%s=1' % platform,) if platform != 'L7870' else ())
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--platform', type=str.upper, choices=PLATFORMS, default='L7870',
+                        help='head unit: L7870 (UIS7870, default) or L6315 (UIS7862 such as TS10, N32G031 boards only)')
     parser.add_argument('--variant', default='NOR', help='FYT MCU branch: NOR (default), SHTU, YIN, AYI, or custom')
     parser.add_argument('--compiler', choices=COMPILERS, default=default_compiler(),
                         help='clang (-Oz, default) or arm-none-eabi-gcc (-Os); OPENFYT_COMPILER sets the default')
@@ -221,7 +249,8 @@ if __name__ == '__main__':
     if not 0 < args.max_size <= LIMIT - BASE:
         parser.error('--max-size must be 1 to %d' % (LIMIT - BASE))
     try:
-        defines = variant_defines(args.variant, e60=args.e60, custom_version=args.version) + without(args.without.split(','))
+        defines = variant_defines(args.variant, e60=args.e60, custom_version=args.version,
+                                  platform=args.platform) + without(args.without.split(','))
         if args.settings:
             left_out = [name for name in FEATURES if without([name])[0] in defines]
             preset, sections = presets.defines(args.settings, left_out)
@@ -231,4 +260,7 @@ if __name__ == '__main__':
     size = len(build(args.out, define=defines, compiler=args.compiler, max_size=args.max_size))
     if args.settings:
         print('settings from %s: %s' % (args.settings, ', '.join(sections)))
+    if args.platform == 'L6315':
+        print('L6315 is experimental: not every function of the original is there, and steering keys cannot be '
+              'learned with its Android app. See docs/user-guide.md')
     print('%d bytes of application, %d below the limit of %d' % (size, args.max_size - size, args.max_size))

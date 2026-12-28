@@ -166,9 +166,11 @@ static void latch_low(PowerState *pm) {
     if(!pm->low_batt_latched) core_sat_inc16(&pm->low_batt_events);
     pm->low_batt_latched=true;
 }
+/* Core.low stands for a high supply, which only the L6315 has. */
+static bool high_not_low(const Core *c) { return PLATFORM_L6315 && c->pm.supply_high; }
 /* The battery is low and the settings ask for the host to go off because of it. */
 static bool low_ends_run(const Core *c) {
-    return c->pm.low_batt_latched || (c->low && power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP);
+    return c->pm.low_batt_latched || (c->low && !high_not_low(c) && power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP);
 }
 /* Too many starts in a short time: the battery needs what is left of it for the engine. */
 static bool crank_weak(const Core *c) {
@@ -220,9 +222,11 @@ static void supply_asleep(Core *c) {
     }
     c->out.sleep_adc_s=pm->sleep_bad ? T_SLEEP_RECHECK_S : pm->lim.sample_s;
 }
+static bool too_high(uint8_t v) { return PLATFORM_L6315 && v>=SUPPLY_HIGH; }
 void power_supply(Core *c) {
     PowerState *pm=&c->pm;
     uint8_t v=c->in.supply, low_off=pm->lim.low_off;
+    bool bad=v<=low_off || too_high(v);
     if(c->out.sleep) { supply_asleep(c); return; }
     c->out.sleep_adc_s=pm->lim.sample_s;
     if(v) { pm->adc_zero_streak=0; pm->adc_fault=false; }
@@ -233,21 +237,26 @@ void power_supply(Core *c) {
     else if(v<=low_off) { c->crank_held=true; c->crank_at=c->now; }
     else if(c->crank_held && age(c,c->crank_at)>=T_CRANK_HOLD) c->crank_held=false;
     /* Once low, this stays put until the supply counts as recovered. */
-    if(v>low_off && !c->low) c->low_since=c->now;
-    if(v<pm->lim.low_on) c->ok_since=c->now;
+    if(!bad && !c->low) c->low_since=c->now;
+    if(v<pm->lim.low_on || (PLATFORM_L6315 && v>SUPPLY_HIGH_OK)) c->ok_since=c->now;
+    if(PLATFORM_L6315 && v<=low_off) pm->supply_high=false;
     if(!c->low && age(c,c->low_since)>=pm->lim.low_ms) {
         if(c->panel_on && c->ready && !c->panel_ending) { c->panel_ending=c->panel_low=true; c->panel_end=c->now; }
         c->low=true; c->low_at=c->now; c->ready=false; c->lost_at=c->now|1u; drop_user_mute(c); log_event(c,EVT_LOW_VOLT,v);
-        if(power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP) latch_low(pm); else core_sat_inc16(&pm->low_batt_events);
+        /* Handled alike, but a high supply says nothing about the battery. */
+        if(PLATFORM_L6315) pm->supply_high=too_high(v);
+        if(!high_not_low(c)) {
+            if(power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP) latch_low(pm); else core_sat_inc16(&pm->low_batt_events);
+        }
     }
-    if(c->low && v<=low_off && age(c,c->low_at)==T_OFF_NOTICE && power_running(c)) { antenna(c,false); ev0(c,0); }
+    if(c->low && bad && age(c,c->low_at)==T_OFF_NOTICE && power_running(c)) { antenna(c,false); ev0(c,0); }
     if(c->low && age(c,c->ok_since)>=pm->lim.ok_ms && age(c,c->low_at)>=T_LOW_LEAST+pm->lim.ok_ms) {
         c->low=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
     }
     crank_watch(c);
     if(pm->low_batt_latched && c->power==PWR_RUN && !c->low && age(c,c->ok_since)>=pm->lim.ok_ms && !crank_weak(c)) pm->low_batt_latched=false;
 }
-bool power_dipped(const Core *c) { return c->in.supply<=c->pm.lim.low_off && age(c,c->low_since)>=T_GLITCH; }
+bool power_dipped(const Core *c) { return (c->in.supply<=c->pm.lim.low_off || too_high(c->in.supply)) && age(c,c->low_since)>=T_GLITCH; }
 bool power_rap_applies(const Core *c) {
     return c->pm.lim.rap_on && !c->pm.bus_run && !c->pm.rap_closing && c->power==PWR_RUN && !c->low && !c->pm.low_batt_latched &&
         !c->soft && !c->reboot && !c->soft_at;
@@ -401,7 +410,7 @@ static void ask_suspend(Core *c) {
     c->out.acc_out=PIN_LOW; ev0(c,0); ev(c,0x89,0x53);
     amp_off(c); amp_drive(c,false,AMP_POWER); antenna(c,false);     /* No longer updated from here. */
     enter(c,PWR_ASK); pm->ask_at=c->learn_at=c->now; c->learning=false;
-    if(c->low || pm->low_batt_latched) pm->shut_reason=SHUT_LOW_BATT;
+    if((c->low && !high_not_low(c)) || pm->low_batt_latched) pm->shut_reason=SHUT_LOW_BATT;
 }
 static uint32_t left_of(const Core *c, uint32_t since, uint32_t limit) {
     uint32_t gone=age(c,since);
@@ -537,7 +546,7 @@ static uint8_t logical_state(const Core *c) {
     const PowerState *pm=&c->pm;
     bool up=c->power==PWR_RUN;
     /* With the ignition on and the supply back, the latch only waits. */
-    if(c->low ? power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP : pm->low_batt_latched && !(up && c->acc)) return IPM_LOW_BATTERY_SHUTDOWN;
+    if(c->low && !high_not_low(c) ? power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP : pm->low_batt_latched && !(up && c->acc)) return IPM_LOW_BATTERY_SHUTDOWN;
     if(pm->wake_lock_until || (c->power==PWR_OFF && c->cycles)) return IPM_FAULT_RECOVERY;
     if(up && pm->crank_active) return IPM_CRANKING;
     return up && !c->acc ? IPM_RETAINED_ACCESSORY : names[c->power];

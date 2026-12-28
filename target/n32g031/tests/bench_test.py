@@ -205,6 +205,70 @@ def test_stamp_variant(tmp):
     assert code == 1 and 'custom version' in err, err
 
 
+def test_l6315(tmp):
+    """Files for the L6315 head unit, alone and in the container of its updater."""
+    from build import container
+    alone, packed = tmp / 'l6315.bin', tmp / 'mcuall6315.bin'
+    def nor(version):
+        img = bytearray(make_stock_update(version)[:-1])
+        img[0x200:0x240] = (FAMILY + b'*.*').ljust(64, b'\0')
+        return img
+    update = nor(b'2022.11.17 15:09:47 NOR_53_L6315_N32P48F64_E60_V:1.0_FYT')
+    update = bytes(update) + bytes([~sum(update) & 0xFF])
+    alone.write_bytes(update)
+    packed.write_bytes(container(update))
+    for path in alone, packed:
+        code, out, _ = run_cli('inspect-update', str(path))
+        assert code == 0 and 'Platform: L6315' in out and 'WARNING' not in out, out
+
+    # A second image for the other controller, as in the original, is passed over.
+    two = bytearray(container(update).ljust(0x11000, b'\0') + bytes(0x400))
+    two[4:8] = (0x3FF).to_bytes(4, 'little')
+    two[0x110], two[0x130:0x133] = 2, b'G23'
+    packed.write_bytes(bytes(two))
+    code, out, _ = run_cli('inspect-update', str(packed))
+    assert code == 0 and 'NOR_53_L6315_N32P48F64_E60' in out, out
+    for damage in (lambda d: d.__setitem__(slice(0x120, 0x123), b'XXX'), lambda d: d.__setitem__(slice(0x1200, 0x1203), b'GD3'),
+                   lambda d: d.__delitem__(slice(0x1800, None))):
+        broken = bytearray(container(update))
+        damage(broken)
+        packed.write_bytes(bytes(broken))
+        code, out, err = run_cli('inspect-update', str(packed))
+        assert code == 1 and 'FAIL' in err, out + err
+
+    # The stick needs this platform's updater, which prefers the container.
+    usb = tmp / 'usb6315'
+    usb.mkdir()
+    packed.write_bytes(container(update))
+    (usb / 'mcuall6315.bin').write_bytes(packed.read_bytes())
+    code, out, _ = run_cli('inspect-update', str(packed), '--usb-dir', str(usb))
+    assert code == 1 and 'missing lsec6315update' in out, out
+    (usb / 'lsec6315update').write_bytes(b'updater')
+    code, out, _ = run_cli('inspect-update', str(packed), '--usb-dir', str(usb))
+    assert code == 0, out
+    (usb / 'Stm32ud.bin').write_bytes(update)
+    code, out, _ = run_cli('inspect-update', str(alone), '--usb-dir', str(usb))
+    assert code == 1 and 'takes it instead' in out, out
+
+    # A build is stamped only from an original of its own platform.
+    def openfyt(version):
+        img = nor(version)
+        img[CHECK_AT:CHECK_AT + 8] = MAGIC + len(img).to_bytes(4, 'little')
+        img[CHECK_END - 4:CHECK_END] = zlib.crc32(img[:CHECK_END - 4] + img[CHECK_END:]).to_bytes(4, 'little')
+        return bytes(img) + bytes([~sum(img) & 0xFF])
+    ours, out_file = tmp / 'ours.bin', tmp / 'stamped' / 'mcuall6315.bin'
+    ours.write_bytes(openfyt(b'2026.12.27 10:11:12 NOR_53_L7870_N32P48F64_3G_V:0.7_OpenFYT'))
+    code, _, err = run_cli('stamp-variant', str(ours), '--match-stock', str(packed), '-o', str(tmp / 'x.bin'))
+    assert code == 1 and '--platform L6315' in err, err
+    code, _, err = run_cli('stamp-variant', str(ours), '--variant', 'SHTU', '-o', str(out_file))
+    assert code == 1 and 'only for L6315' in err, err
+    ours.write_bytes(openfyt(b'2026.12.27 10:11:12 NOR_53_L6315_N32P48F64_V:0.7_OpenFYT'))
+    code, out, err = run_cli('stamp-variant', str(ours), '--match-stock', str(packed), '-o', str(out_file))
+    assert code == 0 and 'NOR_53_L6315_N32P48F64_E60_V:0.7_OpenFYT' in out, out + err
+    code, out, _ = run_cli('inspect-update', str(out_file))
+    assert code == 0 and out_file.read_bytes()[0x100:0x103] == b'NEW', out
+
+
 def test_version(tmp):
     """Builds of two commits differ in the version, builds of one commit do not. Compiles nothing."""
     repo = tmp / 'repo'
@@ -249,6 +313,7 @@ def main():
         test_inspect_dump(tmp)
         test_inspect_apk(tmp)
         test_stamp_variant(tmp)
+        test_l6315(tmp)
         jl = tmp / 'cap.jsonl'
         jl.write_text('{"time":1.0,"dir":"mcu","hex":"e92e20020101db"}\n{"time":1.015,"dir":"host","hex":"e9ff"}\n', encoding='utf-8')
         assert bench.main(['inspect-capture', '--jsonl', str(jl), '--json']) == 0

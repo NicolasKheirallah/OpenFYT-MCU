@@ -68,11 +68,12 @@ public final class GitHubReleaseChecker {
 
         /**
          * The update file for the installed branch and camera tag: Stm32ud[_BRANCH][_E60].bin, where a
-         * name without a branch means NOR. Null if the release has none or the installed version is unknown.
+         * name without a branch means NOR. Null if the release has none, if the installed version is unknown
+         * or if the unit is not an L7870: these file names are for that platform only.
          */
         public Asset findStm32Asset(String currentMcuVersion) {
             String branch = UpdateValidator.branchOf(currentMcuVersion == null ? "" : currentMcuVersion);
-            if (branch == null) return null;
+            if (branch == null || !"L7870".equals(UpdateValidator.platformOf(currentMcuVersion))) return null;
             String wanted = "stm32ud" + (branch.equalsIgnoreCase("NOR") ? "" : "_" + branch)
                     + (currentMcuVersion.toUpperCase(Locale.US).contains("E60") ? "_e60" : "") + ".bin";
             return named(wanted);
