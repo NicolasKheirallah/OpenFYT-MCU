@@ -947,7 +947,7 @@ _Noreturn void board_main(void) {
         bool idle=brd.host<0 && !(u2[3]&0x80u) && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail;
         if(core.out.sleep!=brd.slow && (brd.slow || (idle && u1[0]&0x40 && u2[0]&0x40))) {
             /* Dirty settings must reach flash before the clock and supply sample go away. */
-            if(brd.slow && core.dirty) brd.save_pending=true;
+            if(core.dirty) brd.save_pending=true;
             flush_settings(brd.done,brd.flash_writes);
             brd.slow=!brd.slow;
             if(brd.slow) slow_down(); else { speed_up(); brd.rx_at=0; }

@@ -1253,7 +1253,10 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         const PowerPolicy *pp=power_cfg(c);
         unsigned cap=!power_policy_is_stock(pp) || (pp->flags&(PWR_FLAG_LOW_BATT_DEEP|PWR_FLAG_SLEEP_ADC)) ? 30u : 1440u;
         /* With the ignition on: the delay for the next ignition-off only. Already off: suspend soon. */
-        if(c->acc) power_set_off_limit(c,minutes ? (minutes>cap ? cap : minutes)*60000u-2000u : power_eff_rap_ms(c),SHUT_ACC_TIMEOUT);
+        if(c->acc) {
+            if(minutes) power_set_host_grace(c,(minutes>cap ? cap : minutes)*60000u-2000u);
+            else { c->pm.host_grace=false; power_set_off_limit(c,power_eff_rap_ms(c),SHUT_ACC_TIMEOUT); }
+        }
         else if(!p[0]) power_set_off_limit(c,age(c,c->off_since)+T_OFF_SOON,SHUT_HOST_SOFT);
         break;
     }

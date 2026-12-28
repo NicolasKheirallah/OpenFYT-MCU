@@ -1,6 +1,6 @@
 # Deliverable 1 — Executive Engineering Report (2026-12-28)
 
-**Scope:** Exhaustive read-only audit of power management, system states, lifecycle, wake/sleep behaviour, resource utilization, Android↔MCU coordination, reliability and architecture in `/Users/nicolaskheirallah/Documents/GitHub/OpenFYT-MCU`. Seven parallel specialist investigations plus consolidation; no production source, configuration, firmware or behaviour was modified. The audit covers the **current working tree**, which contains substantial uncommitted power/PA10-wake/ADB-telemetry rework beyond HEAD `789d31b`; `docs/audit/engineering-audit-2026-12-27.md` describes an older revision and was used only as historical context.
+**Scope:** Exhaustive read-only audit of power management, system states, lifecycle, wake/sleep behaviour, resource utilization, Android↔MCU coordination, reliability and architecture in `<repo>`. Seven parallel specialist investigations plus consolidation; no production source, configuration, firmware or behaviour was modified. The audit covers the **current working tree**, which contains substantial uncommitted power/PA10-wake/ADB-telemetry rework beyond HEAD `789d31b`; `docs/audit/engineering-audit-2026-12-27.md` describes an older revision and was used only as historical context.
 
 ## 1. Executive summary
 

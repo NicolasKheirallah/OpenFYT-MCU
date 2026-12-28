@@ -234,6 +234,7 @@ typedef struct {
     uint8_t crank_win_cnt, wake_win_cnt, park_wakes, wake_locks, host_wakes;
     uint8_t sleep_bad;                          /* Low or failed samples in a row, asleep. */
     bool off_noticed, low_noticed, wake_key_low, wake_host_on;  /* Fired guards for one-shot timers. */
+    bool host_grace;                            /* 01 7F host deadline: policy edits must not reset it. */
     int8_t trend;
     bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
     bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */

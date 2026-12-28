@@ -1,6 +1,6 @@
 # Agent 2 — System State Machine & Lifecycle Specialist (READ-ONLY audit)
 
-Scope: CURRENT WORKING TREE at `/Users/nicolaskheirallah/Documents/GitHub/OpenFYT-MCU` (uncommitted changes to `core.c/.h`, `power_mgr.c/.h`, `board.c`, `core_test.c`, plus untracked `DrivingStateBridge.java`, `StockMcu.java`, `StockMcuScreen.java`, `docs/audit/engineering-audit-2026-12-27.md`). No production file was modified. `docs/audit/engineering-audit-2026-12-27.md` was used only as historical context; all line numbers and claims below were verified against the current tree.
+Scope: CURRENT WORKING TREE at `<repo>` (uncommitted changes to `core.c/.h`, `power_mgr.c/.h`, `board.c`, `core_test.c`, plus untracked `DrivingStateBridge.java`, `StockMcu.java`, `StockMcuScreen.java`, `docs/audit/engineering-audit-2026-12-27.md`). No production file was modified. `docs/audit/engineering-audit-2026-12-27.md` was used only as historical context; all line numbers and claims below were verified against the current tree.
 
 ---
 

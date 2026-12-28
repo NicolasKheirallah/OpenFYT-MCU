@@ -49,8 +49,14 @@ public final class SerialLink {
             sharedInstance = new SerialLink(context.getApplicationContext());
         }
         sharedInstance.registerReceiver();
-        sharedRefs++;
         return sharedInstance;
+    }
+
+    /** Retain the process-wide link for one owner; every owner must close() once. */
+    public static synchronized SerialLink retain(Context context) {
+        SerialLink link = shared(context);
+        sharedRefs++;
+        return link;
     }
 
     private final Context context;

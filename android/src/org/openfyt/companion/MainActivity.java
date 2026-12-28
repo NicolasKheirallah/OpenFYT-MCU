@@ -115,7 +115,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     /** Single-flight coalescing for overlapping poll sources; safety writes call serial.send directly. */
     private boolean sendPolled(byte[] frame, long now) {
         int key = frame.length >= 5
-                ? (frame[4] & 0xFF) << 8 | (frame.length >= 7 ? frame[5] & 0xFF : 0) : -1;
+                ? ((frame[4] & 0xFF) << 16) | ((frame.length >= 6 ? frame[5] & 0xFF : 0) << 8)
+                  | (frame.length >= 7 ? frame[6] & 0xFF : 0) : -1;
         long prev = key >= 0 ? lastPolled.get(key, Long.MIN_VALUE) : Long.MIN_VALUE;
         if (prev != Long.MIN_VALUE && now - prev < POLL_MIN_INTERVAL_MS) return true;
         if (key >= 0) lastPolled.put(key, now);
@@ -173,7 +174,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         configureEdgeToEdge();
 
         fyt = new FytServiceClient(this, this);
-        serial = SerialLink.shared(this);
+        serial = SerialLink.retain(this);
         power = new PowerSession((frame, valid, failed) ->
                 serial.send(frame, valid, () -> { if (alive) failed.run(); }),
                 android.os.SystemClock::elapsedRealtime);

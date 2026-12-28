@@ -1,6 +1,6 @@
 # Agent 7 — Consolidated Architecture & Improvement Analysis (READ-ONLY)
 
-Scope: current working tree of `/Users/nicolaskheirallah/Documents/GitHub/OpenFYT-MCU` on 2026-12-28 (uncommitted rework of `core.c/.h`, `power_mgr.c/.h`, `board.c`, `machine.py`, Android companion). **No production source, docs, config, or firmware was modified.** This file is the only permitted write.
+Scope: current working tree of `<repo>` on 2026-12-28 (uncommitted rework of `core.c/.h`, `power_mgr.c/.h`, `board.c`, `machine.py`, Android companion). **No production source, docs, config, or firmware was modified.** This file is the only permitted write.
 
 Sources consolidated:
 - Agent 1 (`pm-architect`, in-conversation): `PWR-01..PWR-12`, four cross-cutting architecture verdicts.

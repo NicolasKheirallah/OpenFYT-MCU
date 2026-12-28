@@ -143,6 +143,7 @@ public final class ThermalFeedService extends Service {
     public void onCreate() {
         super.onCreate();
         ensureChannel();
+        SerialLink.retain(this);
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenFYT:ThermalFeed");
@@ -190,8 +191,8 @@ public final class ThermalFeedService extends Service {
         loop.stop();
         handler.removeCallbacksAndMessages(null);
         releaseWakeLock();
-        // With no screen open nothing else would release the adapter.
-        if (!MainActivity.alive) SerialLink.shared(this).close();
+        // Release this service's reference; the Activity keeps its own while alive.
+        SerialLink.shared(this).close();
         super.onDestroy();
     }
 

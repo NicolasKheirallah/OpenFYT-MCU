@@ -2626,6 +2626,20 @@ static void power_hardening(void) {
 
     CHECK(deep_records==1);                      /* Only the real EVT_DEEP, not EVT_WAKE_REFUSED. */
 
+    /* 01 7F ACC-on deadline lives in event_limit: an unrelated F6 edit must not reset it. */
+    fresh(); SEND(0x7F,0,1); drain(); CHECK(c.off_limit==58000u);
+    SEND(0xF6,2,4,10); drain(); CHECK(c.off_limit==58000u);
+
+    /* fall_asleep(off=true) records exactly one shutdown entry (EVT_SLEEP), not two. */
+    fresh(); SEND(0xF6,2,7,5); drain();          /* 5 s whole-exchange suspend timeout */
+    quiet.acc=false; run(36000);
+    CHECK(c.power==PWR_DEEP);
+    SEND(0xF6,7); drain();
+    unsigned shut_records=0, deep_events=0;
+    for(unsigned i=0;i<out[7];++i) if(out[8+8*i+4]==PWR_HIST_SHUT) ++shut_records;
+    for(unsigned i=0;i<c.event_count;++i) if(c.events[i].code==EVT_DEEP) ++deep_events;
+    CHECK(shut_records==1 && deep_events==0);
+
     quiet=saved_q;
 }
 

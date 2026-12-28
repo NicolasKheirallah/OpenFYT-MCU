@@ -1,4 +1,4 @@
-# Agent 4 — Android & MCU Integration Audit (private note)
+# Agent 4 — Android & MCU Integration Audit (investigation note)
 
 Scope: current working tree (uncommitted changes included), `android/src/org/openfyt/companion/*.java`,
 `android/AndroidManifest.xml`, `android/build.sh`, `docs/protocol.md`, MCU contract checks in

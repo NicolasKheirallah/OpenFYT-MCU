@@ -1,6 +1,6 @@
 # Agent 6 — Reliability, Timing & Failure Analysis (READ-ONLY)
 
-Scope: current working tree of `/Users/nicolaskheirallah/Documents/GitHub/OpenFYT-MCU`, audited on 2026-12-28.
+Scope: current working tree of `<repo>`, audited on 2026-12-28.
 No production source, docs, config or firmware was modified. `docs/audit/engineering-audit-2026-12-27.md` was used only as historical context; every finding below is verified against the current working tree.
 
 ## 0. Provenance and evidence limits

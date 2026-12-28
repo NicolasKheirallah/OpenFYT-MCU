@@ -181,25 +181,26 @@ public final class FytServiceClient implements ServiceConnection {
         });
     }
 
+    private void closeAndRebind(String status) {
+        close();
+        rebindActive = true;
+        postStatus(status, false);
+        scheduleRebind();
+    }
+
     @Override
     public void onServiceDisconnected(ComponentName name) {
-        close();
-        postStatus("Disconnected · waiting for com.syu.ms", false);
-        scheduleRebind();
+        closeAndRebind("Disconnected · waiting for com.syu.ms");
     }
 
     @Override
     public void onBindingDied(ComponentName name) {
-        close();
-        postStatus("FYT service stopped · retrying", false);
-        scheduleRebind();
+        closeAndRebind("FYT service stopped · retrying");
     }
 
     @Override
     public void onNullBinding(ComponentName name) {
-        close();
-        postStatus("FYT service rejected binding", false);
-        scheduleRebind();
+        closeAndRebind("FYT service rejected binding");
     }
 
     private IBinder subscribeMain(IBinder kit, int g) throws RemoteException {

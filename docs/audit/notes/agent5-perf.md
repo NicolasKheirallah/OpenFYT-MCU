@@ -1,6 +1,6 @@
 # Agent 5 — Performance & Resource Optimization (READ-ONLY)
 
-Scope: current working tree of `/Users/nicolaskheirallah/Documents/GitHub/OpenFYT-MCU`
+Scope: current working tree of `<repo>`
 (git status has uncommitted changes; `docs/audit/engineering-audit-2026-12-27.md` is stale).
 No production source, docs, config, or firmware were modified. Evidence labels:
 **MEASURED** = observed from build artifacts or executed read-only in the repository's

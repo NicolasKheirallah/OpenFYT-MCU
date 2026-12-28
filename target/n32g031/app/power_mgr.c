@@ -301,8 +301,19 @@ static void enter(Core *c, Power power) { c->power=power; c->since=c->now; }
 /* One owner of the ignition-off deadline and the reason it will end. A door event limit
  * survives unrelated settings edits until the next run begins. */
 void power_set_off_limit(Core *c, uint32_t limit, uint8_t reason) {
+    if(c->pm.host_grace && reason==SHUT_ACC_TIMEOUT) return;
     c->off_limit=limit;
+    c->pm.host_grace=false;
     if(limit<=c->pm.event_limit) c->pm.shut_reason=reason;
+}
+void power_set_host_grace(Core *c, uint32_t limit) {
+    c->off_limit=limit;
+    c->pm.host_grace=true;
+    c->pm.shut_reason=SHUT_ACC_TIMEOUT;
+}
+void power_set_event_limit(Core *c, uint32_t limit, uint8_t reason) {
+    c->pm.event_limit=limit;
+    if(limit<=c->off_limit) c->pm.shut_reason=reason;
 }
 static void cut(Core *c, uint16_t wait) {
     rest(c);
@@ -344,11 +355,10 @@ static void went_down(Core *c, uint8_t event_code, uint8_t reason) {
     log_event(c,event_code,reason);
 }
 /* The host loses its supply as well. Safe from PWR_SLEEP: rest() is already in effect there. */
-static void power_off(Core *c, uint8_t reason) {
+static void power_off(Core *c) {
     c->clock_due=true; rest(c);
     c->out.supply=c->out.power_key=PIN_LOW;
     enter(c,PWR_DEEP);
-    went_down(c,EVT_DEEP,reason);
 }
 /* The host is off or suspended. `off` also takes its supply away at once. */
 static void fall_asleep(Core *c, uint8_t reason, bool off) {
@@ -359,7 +369,7 @@ static void fall_asleep(Core *c, uint8_t reason, bool off) {
     c->out.antenna=c->out.amp=PIN_RELEASED;
     c->out.host_power=PIN_LOW; c->out.sleep=true;
     plan_sleep(c);
-    if(off) power_off(c,reason);
+    if(off) power_off(c);
     went_down(c,EVT_SLEEP,reason);
 }
 static void run(Core *c) {
@@ -409,7 +419,8 @@ static bool woken(Core *c, uint16_t lead) {
         if(!parked_wake_allowed(c)) return false;
         if(host && ++pm->host_wakes>10) {
             pm->sleep_end=SHUT_WAKE_LOOP;
-            power_off(c,SHUT_WAKE_LOOP);
+            power_off(c);
+            went_down(c,EVT_DEEP,SHUT_WAKE_LOOP);
             log_event(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
             return false;
         }
@@ -418,7 +429,7 @@ static bool woken(Core *c, uint16_t lead) {
     c->temp_seen=false; c->fan_auto=true;
     /* Nobody turned the ignition: long enough for the host to be up when they do, and no longer.
      * A door opened before sleep must not shorten it. */
-    pm->event_limit=UINT32_MAX; pm->off_noticed=false;
+    pm->event_limit=UINT32_MAX; pm->off_noticed=false; pm->host_grace=false;
     power_set_off_limit(c,pm->lim.rap_ms,SHUT_ACC_TIMEOUT);
     pm->bus_run=parked;
     pm->host_wake_hold=host;
@@ -523,7 +534,10 @@ void power_step(Core *c) {
             fall_asleep(c,pm->shut_reason,!c->acc && (power_cfg(c)->sleep_mode==SLEEP_MODE_IMMEDIATE || pm->low_batt_latched));
         break;
     case PWR_SLEEP:
-        if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) power_off(c,pm->sleep_end);
+        if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) {
+            power_off(c);
+            went_down(c,EVT_DEEP,pm->sleep_end);
+        }
         break;
     case PWR_DEEP: (void)woken(c,100); break;
     case PWR_WAKE:
@@ -564,7 +578,7 @@ void power_on_acc(Core *c) {
     pm->rap_closing=false;
     if(!c->acc) { pm->last_run_s=age(c,pm->run_start_at)/1000u; return; }
     pm->run_start_at=c->now;
-    pm->event_limit=UINT32_MAX; pm->off_noticed=false;
+    pm->event_limit=UINT32_MAX; pm->off_noticed=false; pm->host_grace=false;
     pm->adc_min=NONE;
     pm->bus_run=false;
     pm->park_total_s=0; pm->park_wakes=pm->host_wakes=0;
@@ -579,7 +593,7 @@ void power_on_door(Core *c) {
     /* It only ever shortens, so a door that opens again adds nothing. */
     uint32_t soon=age(c,c->off_since)+pm->lim.door_ms;
     uint32_t limit=pm->event_limit<c->off_limit ? pm->event_limit : c->off_limit;
-    if(soon<limit) { pm->event_limit=soon; pm->shut_reason=SHUT_RAP_DOOR; }
+    if(soon<limit) power_set_event_limit(c,soon,SHUT_RAP_DOOR);
 }
 
 /* -- Accounting ------------------------------------------------------- */
