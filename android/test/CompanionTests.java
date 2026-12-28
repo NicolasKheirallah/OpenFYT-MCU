@@ -858,7 +858,6 @@ public final class CompanionTests {
         }
         assert adb.clearTapFrames() == AdbTelemetry.MAX_TAP_FRAMES && adb.tapCount() == 0;
         testStockMcu();
-        testDrivingStateBridge();
     }
 
     private static void testStockMcu() {
@@ -899,93 +898,68 @@ public final class CompanionTests {
         try { StockMcu.cmdIrTouch(50, 50); } catch (IllegalArgumentException e) { threw = true; }
         assert threw;
 
-        // State decoding
+        for (int code : new int[]{11, 15, 24}) {
+            threw = false;
+            try { StockMcu.cmdIrCode(code); } catch (IllegalArgumentException e) { threw = true; }
+            assert threw : "IR code " + code;
+        }
+
+        // The answer of the N32 core to 01 00 00, with mask 41, 0C bits 0, 13 and 15, and 1000 s stored
+        String[] full = {"01012101", "01009601", "0A410000", "7E0203E8", "01002401",
+                "3300000100020003000400050306000700080009000A000B000C000D000E000F0010001100",
+                "062313", "062400", "062507", "06261E"};
         StockMcu.State st = new StockMcu.State();
-        assert Arrays.equals(st.window, new int[]{19, 0, 7, 0});            // As settings_default in core.c
-        assert st.accept(new byte[]{0x0A, 0x00, 0, 0}) && !st.suspendEnabled();
-        assert st.accept(new byte[]{0x0C, 11, 1}) && st.optionBit(11);
-        assert st.accept(new byte[]{0x7E, 2, 0, 45}) && st.shutdownDelaySec == 45;
-        assert st.accept(new byte[]{0x33, 5, 3}) && st.keyModes[5] == 3;
-        assert st.accept(new byte[]{0x36, 5, 120}) && st.lastStoredKey == 5 && st.lastStoredLevel == 120;
-        assert st.accept(new byte[]{0x0D, 26, 12, 28, 1, 2, 3}) && "2026-12-28 01:02:03".equals(st.lastClock);
-        assert st.accept(new byte[]{1, 0, 0x24, 1}) && st.handbrakeReport;
-        assert st.accept(new byte[]{1, 0x10, 0x50, 1}) && st.steerOption;
+        for (int bit = 0; bit < 16; bit++) {
+            assert !st.loaded();
+            assert st.accept(new byte[]{0x0C, (byte) bit, (byte) (bit == 0 || bit == 13 || bit == 15 ? 1 : 0)});
+        }
+        for (String f : full) {
+            assert !st.loaded() : "Complete before " + f;
+            st.accept(hexBytes(f));
+        }
+        assert st.loaded() && st.lastEvent.equals("Settings read from the MCU.");
+        assert st.optionBit(0) && st.optionBit(13) && st.optionBit(15) && !st.optionBit(11);
+        assert st.shutdownDelaySec == 1000 && st.handbrakeReport && st.panelSchedule && st.keyModes[5] == 3;
+        assert Arrays.equals(st.window, new int[]{19, 0, 7, 30});
+        // The other bits of the option byte survive
+        assert st.maskWithSuspend(false) == 0x01 && st.maskWithSuspend(true) == 0x41;
+        assert !st.steerOptionKnown;                 // Not part of that answer
+        st.reset();
+        assert !st.loaded() && st.lastEvent.isEmpty();
+
+        // One answer alone does not make the rest known
+        assert st.accept(hexBytes("01002401")) && !st.loaded();
+
+        // The MCU lists all keys after a clear. That is not a stored key.
+        assert st.accept(hexBytes("01101000")) && st.accept(hexBytes("01105000"));
+        for (int k = 0; k < StockMcu.STEER_KEYS; k++) assert !st.accept(new byte[]{0x36, (byte) k, 50});
+        assert st.lastEvent.equals("Steering keys cleared") && st.lastStoredKey == -1;
+        assert st.steerOptionKnown && !st.steerOption;
+        st.storeRequested(5);
+        assert !st.accept(new byte[]{0x36, 4, 24});
+        assert st.accept(new byte[]{0x36, 5, 24}) && st.lastStoredKey == 5 && st.lastStoredLevel == 24;
+        assert !st.accept(new byte[]{0x36, 5, 24});
+
+        // C4 FF 00 comes before every key press too
+        assert !st.accept(hexBytes("C4FF00"));
+        assert st.accept(hexBytes("C40701")) && st.lastEvent.equals("Panel key pressed: ID 7");
+        assert !st.accept(hexBytes("C40700"));
+        st.panelStopRequested();
+        assert st.accept(hexBytes("C4FF00")) && st.lastEvent.equals("Panel learning stopped");
+
+        assert st.accept(hexBytes("0D1A0C1C010203")) && "2026-12-28 01:02:03".equals(st.lastClock);
         byte[] c5 = new byte[1 + StockMcu.PANEL_TABLE_BYTES];
         Arrays.fill(c5, (byte) 0xFF);
         c5[0] = (byte) 0xC5;
         c5[1] = 42; c5[2] = 7;
         assert st.accept(c5) && st.hasPanelTable && st.formatPanelTable().contains("id=7@42");
+        assert st.accept(hexBytes("C3FF")) && st.lastEvent.equals("No panel keys assigned") && !st.hasPanelTable;
+        assert st.accept(hexBytes("C30107")) && st.lastEvent.equals("Panel key IDs in use: 1, 7");
     }
 
-    private static void testDrivingStateBridge() {
-        DrivingStateBridge br = new DrivingStateBridge();
-        assert br.tick(1000L) == null; // disabled by default
-
-        br.setEnabled(true);
-        assert br.tick(1000L) == null; // no fresh source yet
-
-        // FYT CAN speed + flags take priority
-        br.onFytCanModule(1001, new int[]{42}, 2000L);
-        br.onFytCanModule(1002, new int[]{0}, 2000L);
-        br.onFytCanModule(1003, new int[]{1, 80}, 2000L);
-        br.onFytCanModule(1000, new int[]{1}, 2000L);
-        byte[] frame = br.tick(2100L);
-        assert frame != null;
-        byte[] p = OpenFytProtocol.parseFrames(frame).payloads.get(0);
-        assert p != null && p.length == 5 && (p[0] & 0xFF) == 0xF1 && p[1] == 6;
-        assert (p[2] & 0xFF) == (DrivingStateBridge.FLAG_NIGHT | DrivingStateBridge.FLAG_DOOR_DRIVER | DrivingStateBridge.FLAG_MOVING);
-        assert (p[3] & 0xFF) == 42 && (p[4] & 0xFF) == 80;
-        assert br.tick(2500L) == null; // throttled within 2 s if unchanged
-        assert br.tick(4200L) != null; // periodic refresh after 2 s
-
-        // Opt-in GPS fallback when FYT CAN speed goes stale (>5 s)
-        br.setGpsFallbackEnabled(true);
-        br.onGpsSpeedMps(10.0f, 8000L); // 36 km/h
-        byte[] gpsFrame = br.tick(8100L);
-        assert gpsFrame != null;
-        p = OpenFytProtocol.parseFrames(gpsFrame).payloads.get(0);
-        assert p != null && (p[3] & 0xFF) == 36 && ((p[2] & DrivingStateBridge.FLAG_MOVING) != 0);
-        assert br.statusSummary(8100L).contains("GPS fallback");
-
-        // Disabling GPS fallback clears GPS speed
-        br.setGpsFallbackEnabled(false);
-        assert !br.hasFreshGpsSpeed(8200L);
-
-        // Fresh flags without a speed say nothing about moving: no report at all
-        br = new DrivingStateBridge();
-        br.setEnabled(true);
-        br.onFytCanModule(1002, new int[]{1}, 1000L);
-        assert br.tick(1100L) == null;
-        assert br.statusSummary(1100L).contains("Waiting for speed");
-
-        // A lost speed never turns a moving car into a stopped one, however long it takes
-        br.onFytSpeed(50, 2000L);
-        assert bridgeReport(br, 2100L)[3] == 50;
-        for (long t = 8000L; t < 60000L; t += 2000L) {
-            br.onFytCanModule(1003, new int[]{(int) (t / 2000L) & 1}, t);   // Flags keep coming
-            p = bridgeReport(br, t);
-            assert (p[2] & DrivingStateBridge.FLAG_MOVING) != 0 && p[3] == 0;
-        }
-        assert (bridgeReport(br, 90000L)[2] & DrivingStateBridge.FLAG_MOVING) != 0;    // No source left
-        assert br.statusSummary(90000L).contains("MOVING");
-
-        // Only a fresh speed ends that
-        br.onFytSpeed(0, 91000L);
-        p = bridgeReport(br, 91000L);
-        assert (p[2] & DrivingStateBridge.FLAG_MOVING) == 0 && p[3] == 0;
-        assert br.tick(97000L) == null;                                     // Stopped, then unknown
-
-        // Or turning the bridge off
-        br.onFytSpeed(50, 100000L);
-        assert bridgeReport(br, 100000L) != null;
-        br.setEnabled(false);
-        br.setEnabled(true);
-        assert br.tick(100500L) == null;
-    }
-
-    private static byte[] bridgeReport(DrivingStateBridge br, long now) {
-        byte[] frame = br.tick(now);
-        assert frame != null : "no report at " + now;
-        return OpenFytProtocol.parseFrames(frame).payloads.get(0);
+    private static byte[] hexBytes(String hex) {
+        byte[] b = new byte[hex.length() / 2];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        return b;
     }
 }

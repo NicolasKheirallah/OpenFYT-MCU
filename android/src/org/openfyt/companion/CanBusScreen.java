@@ -30,7 +30,6 @@ public final class CanBusScreen {
         void onSetCanFilter(int slot, int type, int action, int intervalDs);
         void onSetCanRule(int slot, int profile, int type, int offset, int mask, int match, int target, int arg, int flags);
         void onSendVehicleState(int flags, int speedKmh, int illumPct);
-        void onDrivingBridgeChanged(boolean enabled, boolean gpsFallback, int thresholdKmh);
         void onClearCanCounters();
         void onResetCanConfig();
         void onCopyCanLog(String text);
@@ -41,14 +40,11 @@ public final class CanBusScreen {
     private final Actions actions;
 
     private final M3Components.StatusChip healthChip;
-    private final TextView diagBanner, summaryView, statsView, autoBaudView, filtersView, rulesView, autoBridgeStatus;
+    private final TextView diagBanner, summaryView, statsView, autoBaudView, filtersView, rulesView;
     private final M3Components.SliderRow sProfile, sUartMode, sAutoAck, sSilentS, sStuckKeyDs;
     private final M3Components.SwitchRow swPa14Low, swAutoBaud, swLivenessReinit, swPdcBeep, swWakeExti, swStuckKey;
-    private final M3Components.SwitchRow swAutoBridge, swGpsFallback;
-    private final M3Components.SliderRow sMovingThresh;
     private final M3Components.SwitchRow swVehNight, swVehRev, swVehBrake, swVehDoor, swVehMoving;
     private final M3Components.SliderRow sVehSpeed, sVehIllum;
-    private boolean bindingBridge;
     private final View applyBtn;
     private final M3Components.SegmentedToggle tapToggle;
     private final EditText injectInput, filterInput, ruleInput;
@@ -302,36 +298,14 @@ public final class CanBusScreen {
 
         M3Components.addGap(ctx, root, 12);
 
-        // --- Card 5: Host Vehicle State Bridge (F1 06 · Auto + Manual / Bench) ---
+        // --- Card 5: Manual / Bench Host Vehicle State Bridge (F1 06) ---
         LinearLayout vehCard = M3Components.outlinedCard(ctx, M3Tokens.SURFACE_CONTAINER_LOW, M3Tokens.R_LG, 16);
-        vehCard.addView(M3Components.text(ctx, "Host Vehicle State Bridge (0xF1 06)", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true));
+        vehCard.addView(M3Components.text(ctx, "Host Vehicle State Bridge (0xF1 06 · Manual / Bench)", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true));
         M3Components.addGap(ctx, vehCard, 4);
         vehCard.addView(M3Components.text(ctx,
-                "Auto mode feeds com.syu.ms CAN signals (with opt-in GPS speed fallback) every 2 s. Off by default for bench safety.",
+                "Sends one explicit F1 06 report (expires after 5 s on MCU). For bench testing only; never auto-sent.",
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false));
         M3Components.addGap(ctx, vehCard, 8);
-
-        autoBridgeStatus = M3Components.monoBlock(ctx, "Auto bridge: OFF (manual/bench only)");
-        vehCard.addView(autoBridgeStatus);
-        M3Components.addGap(ctx, vehCard, 8);
-
-        swAutoBridge = new M3Components.SwitchRow(ctx, "Auto Driving-State Bridge (FYT CAN)",
-                "Automatically sends F1 06 when com.syu.ms CAN or GPS reports vehicle state", false, c -> emitBridgeConfig());
-        vehCard.addView(swAutoBridge.root);
-        M3Components.addGap(ctx, vehCard, 6);
-        swGpsFallback = new M3Components.SwitchRow(ctx, "Opt-in Android GPS Speed Fallback",
-                "Uses LocationManager speed if FYT CAN speed is absent (requests location permission)", false, c -> emitBridgeConfig());
-        vehCard.addView(swGpsFallback.root);
-        M3Components.addGap(ctx, vehCard, 6);
-        sMovingThresh = new M3Components.SliderRow(ctx, "Moving Threshold",
-                "Speed at or above which bit 4 (Vehicle Moving) is asserted", 1, 30, 1, 3,
-                v -> v + " km/h", v -> emitBridgeConfig());
-        vehCard.addView(sMovingThresh.root);
-        M3Components.addGap(ctx, vehCard, 12);
-        vehCard.addView(M3Components.hairlineDivider(ctx));
-        M3Components.addGap(ctx, vehCard, 10);
-        vehCard.addView(M3Components.text(ctx, "Manual / Bench Injection (single 5 s lease)", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
-        M3Components.addGap(ctx, vehCard, 6);
 
         swVehNight = new M3Components.SwitchRow(ctx, "Night / Illumination (bit 0)", "OR with physical illumination input", false, c -> {});
         vehCard.addView(swVehNight.root);
@@ -358,26 +332,6 @@ public final class CanBusScreen {
         M3Components.addGap(ctx, vehCard, 10);
         vehCard.addView(M3Components.tonalButton(ctx, "Send Vehicle State (F1 06)", 0, v -> emitVehicleState()));
         root.addView(vehCard);
-    }
-
-    private void emitBridgeConfig() {
-        if (bindingBridge) return;
-        actions.onDrivingBridgeChanged(swAutoBridge.isChecked(), swGpsFallback.isChecked(), sMovingThresh.getValue());
-    }
-
-    public void restoreDrivingBridge(boolean enabled, boolean gpsFallback, int thresholdKmh) {
-        bindingBridge = true;
-        try {
-            swAutoBridge.setCheckedQuiet(enabled);
-            swGpsFallback.setCheckedQuiet(gpsFallback);
-            sMovingThresh.setValue(Math.max(1, Math.min(30, thresholdKmh)), false);
-        } finally {
-            bindingBridge = false;
-        }
-    }
-
-    public void updateDrivingBridgeStatus(String status) {
-        autoBridgeStatus.setText(status);
     }
 
     private void emitVehicleState() {

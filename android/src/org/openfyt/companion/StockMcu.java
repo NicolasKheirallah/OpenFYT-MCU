@@ -76,8 +76,13 @@ public final class StockMcu {
         return OpenFytProtocol.frame(p);
     }
 
+    /** The MCU ignores 11..15. */
+    public static boolean irCodeUsed(int code) {
+        return code >= 0 && code <= 10 || code >= 16 && code <= 23;
+    }
+
     public static byte[] cmdIrCode(int code) {
-        if (code < 0 || code > 23) throw new IllegalArgumentException("IR code out of range: " + code);
+        if (!irCodeUsed(code)) throw new IllegalArgumentException("The MCU has no IR code " + code);
         return OpenFytProtocol.frame(new byte[]{1, 9, (byte) code});
     }
 
@@ -151,30 +156,69 @@ public final class StockMcu {
 
     // --- Decoded state from stock MCU replies ---
 
+    /** What the MCU reported. Values that it has not reported yet hold a default and do not count as known. */
     public static final class State {
-        public boolean synced;
-        public int optionMask = 0x40; // bit 6 = suspend by default
+        private static final int ALL_BITS = 0xFFFF, ALL_KEYS = (1 << STEER_KEYS) - 1;
+
+        public int optionMask;
         public int optionBits;        // 16 bits from 0x0C
         public int shutdownDelaySec;  // from 7E 02 hi lo
         public boolean handbrakeReport;
         public boolean panelSchedule;
         public boolean panelLit;
         public boolean steerOption;
-        public final int[] window = {19, 0, 7, 0};    // Firmware default
+        public boolean steerOptionKnown;             // A full read does not report it
+        public final int[] window = new int[4];
         public final int[] keyModes = new int[STEER_KEYS];
         public final int[] panelTable = new int[PANEL_TABLE_BYTES];
         public boolean hasPanelTable;
-        public int lastStoredKey = -1;
-        public int lastStoredLevel = -1;
-        public String lastClock = "";
-        public String lastEvent = "";
+        public int lastStoredKey;
+        public int lastStoredLevel;
+        public String lastClock;
+        public String lastEvent;
 
-        public State() {
+        private boolean maskKnown, delayKnown, handbrakeKnown, scheduleKnown;
+        private int bitsKnown, windowKnown, modesKnown;
+        private int storing;                         // Key of a store request without an answer
+        private boolean stopping;                    // Panel learning was asked to stop
+
+        public State() { reset(); }
+
+        /** Forgets everything: before a full read, and when the link or the MCU restarted. */
+        public void reset() {
+            maskKnown = delayKnown = handbrakeKnown = scheduleKnown = false;
+            bitsKnown = windowKnown = modesKnown = 0;
+            optionMask = 0x40;
+            optionBits = shutdownDelaySec = 0;
+            handbrakeReport = panelSchedule = panelLit = steerOption = steerOptionKnown = false;
+            int[] night = {19, 0, 7, 0};             // Firmware default
+            System.arraycopy(night, 0, window, 0, night.length);
+            Arrays.fill(keyModes, 0);
             Arrays.fill(panelTable, 0xFF);
+            hasPanelTable = false;
+            lastStoredKey = lastStoredLevel = storing = -1;
+            stopping = false;
+            lastClock = lastEvent = "";
         }
+
+        /** Every setting on the screen has been reported, so it can be shown and changed safely. */
+        public boolean loaded() {
+            return maskKnown && delayKnown && handbrakeKnown && scheduleKnown
+                    && bitsKnown == ALL_BITS && windowKnown == 0xF && modesKnown == ALL_KEYS;
+        }
+
+        /** The MCU answers with 36 only if it stored the key, but also sends 36 for every key after other changes. */
+        public void storeRequested(int key) { storing = key; }
+
+        public void panelStopRequested() { stopping = true; }
 
         public boolean suspendEnabled() {
             return (optionMask & 0x40) != 0;
+        }
+
+        /** The option byte with only the suspend bit changed. */
+        public int maskWithSuspend(boolean on) {
+            return on ? optionMask | 0x40 : optionMask & ~0x40;
         }
 
         public boolean optionBit(int bit) {
@@ -182,15 +226,20 @@ public final class StockMcu {
         }
 
         public boolean accept(byte[] p) {
+            boolean before = loaded();
+            if (!decode(p)) return false;
+            if (!before && loaded()) lastEvent = "Settings read from the MCU.";
+            return true;
+        }
+
+        private boolean decode(byte[] p) {
             if (p == null || p.length == 0) return false;
             int op = p[0] & 0xFF;
             switch (op) {
                 case 0x0A:
                     if (p.length >= 2) {
                         optionMask = p[1] & 0xFF;
-                        synced = true;
-                        lastEvent = String.format(Locale.US, "Option mask 0x%02X (%s)",
-                                optionMask, suspendEnabled() ? "suspend" : "full off");
+                        maskKnown = true;
                         return true;
                     }
                     return false;
@@ -200,7 +249,7 @@ public final class StockMcu {
                         if (bit <= 15) {
                             if (p[2] != 0) optionBits |= (1 << bit);
                             else optionBits &= ~(1 << bit);
-                            synced = true;
+                            bitsKnown |= 1 << bit;
                             return true;
                         }
                     }
@@ -210,7 +259,7 @@ public final class StockMcu {
                         int sub = p[1] & 0xFF;
                         if (sub >= 0x23 && sub <= 0x26) {
                             window[sub - 0x23] = p[2] & 0xFF;
-                            synced = true;
+                            windowKnown |= 1 << (sub - 0x23);
                             return true;
                         }
                     }
@@ -229,14 +278,18 @@ public final class StockMcu {
                         for (int i = 1; i + 1 < p.length; i += 2) {
                             int k = p[i] & 0xFF;
                             int m = p[i + 1] & 0xFF;
-                            if (k < STEER_KEYS && m <= 6) keyModes[k] = m;
+                            if (k < STEER_KEYS && m <= 6) {
+                                keyModes[k] = m;
+                                modesKnown |= 1 << k;
+                            }
                         }
-                        synced = true;
                         return true;
                     }
                     return false;
                 case 0x36:
                     if (p.length >= 3) {
+                        if ((p[1] & 0xFF) != storing) return false;
+                        storing = -1;
                         lastStoredKey = p[1] & 0xFF;
                         lastStoredLevel = p[2] & 0xFF;
                         lastEvent = String.format(Locale.US, "Stored steering key #%d (level %d)",
@@ -247,8 +300,7 @@ public final class StockMcu {
                 case 0x7E:
                     if (p.length >= 4 && (p[1] & 0xFF) == 2) {
                         shutdownDelaySec = ((p[2] & 0xFF) << 8) | (p[3] & 0xFF);
-                        synced = true;
-                        lastEvent = "Shutdown delay: " + shutdownDelaySec + " s";
+                        delayKnown = true;
                         return true;
                     }
                     return false;
@@ -262,24 +314,38 @@ public final class StockMcu {
                         return true;
                     }
                     return false;
-                case 0xC4:
-                    if (p.length >= 3) {
-                        lastEvent = "Panel learning stopped (C4)";
+                case 0xC3: {                         // Key IDs in use, after learning or clearing
+                    StringBuilder ids = new StringBuilder();
+                    for (int i = 1; i < p.length; i++) {
+                        if (p[i] != (byte) 0xFF) ids.append(ids.length() > 0 ? ", " : "").append(p[i] & 0xFF);
+                    }
+                    lastEvent = ids.length() == 0 ? "No panel keys assigned" : "Panel key IDs in use: " + ids;
+                    hasPanelTable = false;           // It may have changed: read it again
+                    return true;
+                }
+                case 0xC4:                           // FF 00: learning stopped, and also before each press
+                    if (p.length < 3) return false;
+                    if (p[1] == (byte) 0xFF) {
+                        if (!stopping) return false;
+                        stopping = false;
+                        lastEvent = "Panel learning stopped";
                         return true;
                     }
-                    return false;
+                    if (p[2] == 0) return false;
+                    lastEvent = "Panel key pressed: ID " + (p[1] & 0xFF);
+                    return true;
                 case 0x01:
                     if (p.length >= 4 && (p[1] & 0xFF) == 0) {
                         int sub = p[2] & 0xFF;
                         int val = p[3] & 0xFF;
                         if (sub == 0x24) {
                             handbrakeReport = val != 0;
-                            synced = true;
+                            handbrakeKnown = true;
                             return true;
                         }
                         if (sub == 0x96) {
                             panelSchedule = val != 0;
-                            synced = true;
+                            scheduleKnown = true;
                             return true;
                         }
                         if (sub == 0x13) {
@@ -295,11 +361,22 @@ public final class StockMcu {
                             return true;
                         }
                     }
-                    if (p.length >= 4 && (p[1] & 0xFF) == 0x10 && (p[2] & 0xFF) == 0x50) {
-                        steerOption = p[3] != 0;
-                        synced = true;
-                        lastEvent = "Steering option: " + (steerOption ? "ON" : "OFF");
-                        return true;
+                    if (p.length >= 4 && p[1] == 0x10) {
+                        if (p[2] == 0x50) {
+                            steerOption = p[3] != 0;
+                            steerOptionKnown = true;
+                            return true;
+                        }
+                        if (p[2] == 0x10) {
+                            storing = lastStoredKey = -1;
+                            lastEvent = "Steering keys cleared";
+                            return true;
+                        }
+                        if (p[2] == (byte) 0x80) {
+                            if (p[3] == 0) storing = -1;
+                            lastEvent = "Steering key learning " + (p[3] != 0 ? "started" : "stopped");
+                            return true;
+                        }
                     }
                     return false;
                 default:

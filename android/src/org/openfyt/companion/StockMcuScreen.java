@@ -1,11 +1,13 @@
 package org.openfyt.companion;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Locale;
 
@@ -15,8 +17,9 @@ import java.util.Locale;
  */
 public final class StockMcuScreen {
     public interface Actions {
-        void onSendRaw(byte[] frame, String feedback);
-        void onSendRawBatch(byte[][] frames, String feedback);
+        /** False if the frame could not be sent. */
+        boolean onSendRaw(byte[] frame, String feedback);
+        boolean onSendRawBatch(byte[][] frames, String feedback);
     }
 
     private static final String[] CAT_LABELS = {
@@ -34,7 +37,6 @@ public final class StockMcuScreen {
     private TextView statusBanner;
 
     // Steering keys
-    private M3Components.SwitchRow swSteerOpt;
     private M3Components.SliderRow sSteerKey;
     private M3Components.SliderRow sSteerMode;
     private TextView steerModeView;
@@ -63,7 +65,12 @@ public final class StockMcuScreen {
     private M3Components.SliderRow sShutDelay;
     private M3Components.SliderRow sSuspDelay;
 
-    private boolean binding;
+    private TextView delayView;
+    private boolean delayEdited;
+
+    private static final String READ_FIRST = "Tap Read Full State first: the current settings are not known yet.";
+    /** What each slider last took from the MCU. An unrelated reply must not undo a change that was not sent yet. */
+    private final int[] shown = new int[6];
 
     public StockMcuScreen(Context ctx, Actions actions) {
         this.ctx = ctx;
@@ -76,14 +83,17 @@ public final class StockMcuScreen {
         topCard.addView(M3Components.text(ctx, "Stock FYT MCU Controls", M3Tokens.TYPE_TITLE_MD, M3Tokens.ON_SURFACE, true));
         M3Components.addGap(ctx, topCard, 4);
         statusBanner = M3Components.text(ctx,
-                "Tap Read Full State (01 00 00) over USB-UART to load current stock options, schedule, and key modes.",
+                READ_FIRST,
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         topCard.addView(statusBanner);
         M3Components.addGap(ctx, topCard, 10);
         LinearLayout topBtns = new LinearLayout(ctx);
         topBtns.setOrientation(LinearLayout.HORIZONTAL);
         topBtns.addView(M3Components.filledButton(ctx, "Read Full State (01 00 00)", 0,
-                v -> actions.onSendRaw(StockMcu.cmdFullState(), "Requested full MCU state (01 00 00)")));
+                v -> {
+            disconnected();
+            actions.onSendRaw(StockMcu.cmdFullState(), "Requested full MCU state (01 00 00)");
+        }));
         M3Components.addGap(ctx, topBtns, 8);
         topBtns.addView(M3Components.tonalButton(ctx, "Sync Clock Now (0D)", 0, v -> syncClockNow()));
         topCard.addView(topBtns);
@@ -114,6 +124,32 @@ public final class StockMcuScreen {
             sections[i].setVisibility(i == 0 ? View.VISIBLE : View.GONE);
             root.addView(sections[i]);
         }
+        disconnected();
+    }
+
+    /** The settings are unknown again: the link or the MCU restarted, or a full read is about to start. */
+    public void disconnected() {
+        state.reset();
+        Arrays.fill(shown, -1);
+        refreshUi();
+    }
+
+    private void setSteerOption(boolean on) {
+        state.storeRequested(-1);                    // The answer lists every key, which is not a stored key
+        actions.onSendRaw(StockMcu.cmdSteerOption(on), "Asked for steering option " + (on ? "ON" : "OFF"));
+    }
+
+    private boolean unread() {
+        if (state.loaded()) return false;
+        statusBanner.setText(READ_FIRST);
+        return true;
+    }
+
+    private void confirm(String title, String message, String yes, Runnable run) {
+        new AlertDialog.Builder(ctx).setTitle(title).setMessage(message)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(yes, (d, w) -> run.run())
+                .show();
     }
 
     private void selectCategory(int idx) {
@@ -142,25 +178,28 @@ public final class StockMcuScreen {
                 v -> actions.onSendRaw(StockMcu.cmdSteerLearn(0), "Stopped steering key learning (01 10 00)")));
         M3Components.addGap(ctx, learnRow, 8);
         learnRow.addView(M3Components.outlinedDangerButton(ctx, "Clear Keys", 0,
-                v -> actions.onSendRaw(StockMcu.cmdSteerLearn(2), "Cleared learned steering keys (01 10 02)")));
+                v -> confirm("Clear all steering keys?",
+                        "Erases all 18 learned steering-wheel keys. They must be learned again.", "Clear keys",
+                        () -> actions.onSendRaw(StockMcu.cmdSteerLearn(2), "Asked the MCU to clear the steering keys (01 10 02)"))));
         card.addView(learnRow);
         M3Components.addGap(ctx, card, 10);
 
-        swSteerOpt = new M3Components.SwitchRow(ctx, "Steering Option (01 10 50/51)",
-                "Saved flag; learning a new key turns it off", false, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdSteerOption(checked),
-                    "Set steering option " + (checked ? "ON" : "OFF"));
-        });
-        card.addView(swSteerOpt.root);
+        card.addView(M3Components.text(ctx, "Steering option: saved in the MCU. Learning a new key turns it off.",
+                M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false));
+        M3Components.addGap(ctx, card, 6);
+        LinearLayout optRow = new LinearLayout(ctx);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        optRow.addView(M3Components.tonalButton(ctx, "Option ON (01 10 51)", 0,
+                v -> setSteerOption(true)));
+        M3Components.addGap(ctx, optRow, 8);
+        optRow.addView(M3Components.tonalButton(ctx, "Option OFF (01 10 50)", 0,
+                v -> setSteerOption(false)));
+        card.addView(optRow);
         M3Components.addGap(ctx, card, 10);
 
         sSteerKey = new M3Components.SliderRow(ctx, "Target Key Slot (0..17)",
                 "Select slot to store held key or configure key mode", 0, 17, 1, 0,
-                v -> "Key #" + v, v -> {
-            binding = true;
-            sSteerMode.setValue(state.keyModes[v], false);
-            binding = false;
-        });
+                v -> "Key #" + v, v -> showKeyMode());
         card.addView(sSteerKey.root);
         M3Components.addGap(ctx, card, 8);
 
@@ -174,7 +213,9 @@ public final class StockMcuScreen {
         actRow.setOrientation(LinearLayout.HORIZONTAL);
         actRow.addView(M3Components.filledButton(ctx, "Store Held Key (35 k)", 0, v -> {
             int k = sSteerKey.getValue();
-            actions.onSendRaw(StockMcu.cmdSteerStore(k), "Stored held steering key as #" + k);
+            if (actions.onSendRaw(StockMcu.cmdSteerStore(k),
+                    "Asked to store key #" + k + ". It only works while learning, with the button held."))
+                state.storeRequested(k);
         }));
         M3Components.addGap(ctx, actRow, 8);
         actRow.addView(M3Components.tonalButton(ctx, "Set Key Mode (32 k m)", 0, v -> {
@@ -206,10 +247,16 @@ public final class StockMcuScreen {
                 v -> actions.onSendRaw(StockMcu.cmdPanelLearn(1), "Started panel key learning (C1 01)")));
         M3Components.addGap(ctx, btnRow, 8);
         btnRow.addView(M3Components.tonalButton(ctx, "Stop (C1 02)", 0,
-                v -> actions.onSendRaw(StockMcu.cmdPanelLearn(2), "Stopped panel key learning (C1 02)")));
+                v -> {
+            if (actions.onSendRaw(StockMcu.cmdPanelLearn(2), "Asked to stop panel key learning (C1 02)"))
+                state.panelStopRequested();
+        }));
         M3Components.addGap(ctx, btnRow, 8);
         btnRow.addView(M3Components.outlinedDangerButton(ctx, "Clear (C1 03)", 0,
-                v -> actions.onSendRaw(StockMcu.cmdPanelLearn(3), "Cleared panel key table (C1 03)")));
+                v -> confirm("Clear all panel keys?",
+                        "Erases every learned front-panel key. They must be learned again. The MCU only does this while panel learning is on.",
+                        "Clear keys",
+                        () -> actions.onSendRaw(StockMcu.cmdPanelLearn(3), "Asked the MCU to clear the panel keys (C1 03)"))));
         card.addView(btnRow);
         M3Components.addGap(ctx, card, 10);
 
@@ -247,7 +294,7 @@ public final class StockMcuScreen {
 
         sIrCode = new M3Components.SliderRow(ctx, "IR Request Code (01 09 n)",
                 "0..10 standard NEC, 16..23 extended stock codes", 0, 23, 1, 0,
-                v -> String.format(Locale.US, "Code %d (0x%02X)", v, v), v -> {});
+                v -> StockMcu.irCodeUsed(v) ? String.format(Locale.US, "Code %d (0x%02X)", v, v) : "Code " + v + " (unused)", v -> {});
         card.addView(sIrCode.root);
         M3Components.addGap(ctx, card, 8);
 
@@ -255,6 +302,10 @@ public final class StockMcuScreen {
         irRow.setOrientation(LinearLayout.HORIZONTAL);
         irRow.addView(M3Components.filledButton(ctx, "Send IR Code", 0, v -> {
             int code = sIrCode.getValue();
+            if (!StockMcu.irCodeUsed(code)) {
+                statusBanner.setText("The MCU has no IR code " + code + ". Use 0..10 or 16..23.");
+                return;
+            }
             actions.onSendRaw(StockMcu.cmdIrCode(code), "Sent IR code " + code + " (01 09)");
         }));
         M3Components.addGap(ctx, irRow, 8);
@@ -299,7 +350,7 @@ public final class StockMcuScreen {
 
         swSchedule = new M3Components.SwitchRow(ctx, "Time-of-Day Panel Schedule (01 00 96/97)",
                 "Automatically lights PC13 inside the night window below", false, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdPanelSchedule(checked),
+            actions.onSendRaw(StockMcu.cmdPanelSchedule(checked),
                     "Panel schedule " + (checked ? "enabled (97)" : "disabled (96)"));
         });
         card.addView(swSchedule.root);
@@ -320,6 +371,7 @@ public final class StockMcuScreen {
         M3Components.addGap(ctx, card, 8);
 
         card.addView(M3Components.filledButton(ctx, "Apply Night Window (06 23–26)", 0, v -> {
+            if (unread()) return;
             byte[][] batch = new byte[][]{
                     StockMcu.cmdNightWindowPart(0, sWinStartH.getValue()),
                     StockMcu.cmdNightWindowPart(1, sWinStartM.getValue()),
@@ -355,26 +407,23 @@ public final class StockMcuScreen {
 
         swSuspend = new M3Components.SwitchRow(ctx, "Suspend on ACC Off (0A bit 6)",
                 "ON = suspend to RAM, OFF = full host power-off", true, checked -> {
-            if (!binding) {
-                int mask = checked ? (state.optionMask | 0x40) : (state.optionMask & ~0x40);
-                actions.onSendRaw(StockMcu.cmdOptionMask(mask),
-                        checked ? "Set suspend mode (0A bit 6)" : "Set full power-off mode (0A)");
-            }
+            actions.onSendRaw(StockMcu.cmdOptionMask(state.maskWithSuspend(checked)),
+                    checked ? "Set suspend mode (0A bit 6)" : "Set full power-off mode (0A)");
         });
         card.addView(swSuspend.root);
         M3Components.addGap(ctx, card, 6);
 
         swIgnoreRev = new M3Components.SwitchRow(ctx, "Ignore Physical Reverse Input (0C bit 0)",
                 "Ignores PB2 reverse trigger wire", false, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdOptionBit(0, checked),
+            actions.onSendRaw(StockMcu.cmdOptionBit(0, checked),
                     "0C bit 0 (ignore reverse): " + (checked ? "ON" : "OFF"));
         });
         card.addView(swIgnoreRev.root);
         M3Components.addGap(ctx, card, 6);
 
-        swStartStop = new M3Components.SwitchRow(ctx, "Start-Stop 1.7 s Grace (0C bit 11)",
-                "Delays ignition-off report for 1.7 s on start-stop engines", false, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdOptionBit(11, checked),
+        swStartStop = new M3Components.SwitchRow(ctx, "Start-Stop Mode (0C bit 11)",
+                "Reports ignition-off only once PC13 goes dark, about 2 s after the ignition", false, checked -> {
+            actions.onSendRaw(StockMcu.cmdOptionBit(11, checked),
                     "0C bit 11 (start-stop): " + (checked ? "ON" : "OFF"));
         });
         card.addView(swStartStop.root);
@@ -382,7 +431,7 @@ public final class StockMcuScreen {
 
         swKeepCamPwr = new M3Components.SwitchRow(ctx, "Keep PC14 Camera Power On (0C bit 13)",
                 "OFF drops PC14 ~3 s after reverse exit; ON keeps it powered while running", true, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdOptionBit(13, checked),
+            actions.onSendRaw(StockMcu.cmdOptionBit(13, checked),
                     "0C bit 13 (keep PC14): " + (checked ? "ON" : "OFF"));
         });
         card.addView(swKeepCamPwr.root);
@@ -390,7 +439,7 @@ public final class StockMcuScreen {
 
         swManualPanel = new M3Components.SwitchRow(ctx, "Disable Auto PC13 Switching (0C bit 15)",
                 "Only explicit C6/C7 switch PC13 (ignores reverse, PB11, and schedule)", false, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdOptionBit(15, checked),
+            actions.onSendRaw(StockMcu.cmdOptionBit(15, checked),
                     "0C bit 15 (manual PC13): " + (checked ? "ON" : "OFF"));
         });
         card.addView(swManualPanel.root);
@@ -398,18 +447,25 @@ public final class StockMcuScreen {
 
         swHandbrake = new M3Components.SwitchRow(ctx, "Handbrake Reporting (01 00 42/43)",
                 "OFF always reports handbrake ON (check local driving laws)", false, checked -> {
-            if (!binding) actions.onSendRaw(StockMcu.cmdHandbrakeReport(checked),
+            actions.onSendRaw(StockMcu.cmdHandbrakeReport(checked),
                     "Handbrake reporting " + (checked ? "ON (43)" : "OFF (42)"));
         });
         card.addView(swHandbrake.root);
         M3Components.addGap(ctx, card, 10);
 
         sShutDelay = new M3Components.SliderRow(ctx, "Shutdown Delay (7E 00)",
-                "Seconds before ignition loss is recognized (0 = normal 0.5 s)", 0, 600, 10, 0,
-                v -> v == 0 ? "0 s (default)" : v + " s", v -> {});
+                "Seconds before ignition loss is recognized (0 = normal, 0.5 to 1 s)", 0, 600, 10, 0,
+                v -> v == 0 ? "0 s (default)" : v + " s", v -> delayEdited = true);
         card.addView(sShutDelay.root);
+        delayView = M3Components.text(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        card.addView(delayView);
         M3Components.addGap(ctx, card, 6);
         card.addView(M3Components.tonalButton(ctx, "Apply Shutdown Delay (7E)", 0, v -> {
+            if (unread()) return;
+            if (!delayEdited) {                      // The slider cannot show a stored delay above 600 s
+                statusBanner.setText("Move the shutdown delay slider first. Stored: " + state.shutdownDelaySec + " s.");
+                return;
+            }
             int sec = sShutDelay.getValue();
             actions.onSendRaw(StockMcu.cmdShutdownDelay(sec), "Set shutdown delay to " + sec + " s (7E)");
         }));
@@ -446,40 +502,62 @@ public final class StockMcuScreen {
         return true;
     }
 
-    private void refreshUi() {
-        binding = true;
-        try {
-            if (!state.lastEvent.isEmpty()) statusBanner.setText(state.lastEvent);
-            else if (state.synced) statusBanner.setText("Synced stock MCU state.");
-            swSteerOpt.setCheckedQuiet(state.steerOption);
-            sSteerMode.setValue(state.keyModes[sSteerKey.getValue()], false);
-            swSchedule.setCheckedQuiet(state.panelSchedule);
-            sWinStartH.setValue(state.window[0], false);
-            sWinStartM.setValue(state.window[1], false);
-            sWinEndH.setValue(state.window[2], false);
-            sWinEndM.setValue(state.window[3], false);
-            swSuspend.setCheckedQuiet(state.suspendEnabled());
-            swIgnoreRev.setCheckedQuiet(state.optionBit(0));
-            swStartStop.setCheckedQuiet(state.optionBit(11));
-            swKeepCamPwr.setCheckedQuiet(state.optionBit(13));
-            swManualPanel.setCheckedQuiet(state.optionBit(15));
-            swHandbrake.setCheckedQuiet(state.handbrakeReport);
-            sShutDelay.setValue(Math.min(600, state.shutdownDelaySec), false);
-            if (!state.lastClock.isEmpty()) clockView.setText("MCU clock: " + state.lastClock);
-            panelTableView.setText(state.formatPanelTable());
+    private boolean changed(M3Components.SliderRow row, int slot, int value) {
+        if (shown[slot] == value || row.seekBar.isPressed()) return false;
+        shown[slot] = value;
+        return true;
+    }
 
-            StringBuilder sb = new StringBuilder("Key modes (0..17): ");
-            for (int i = 0; i < StockMcu.STEER_KEYS; i++) {
-                if (i > 0) sb.append(' ');
-                sb.append(i).append(':').append(state.keyModes[i]);
+    private void sync(M3Components.SliderRow row, int slot, int value) {
+        if (changed(row, slot, value)) row.setValue(value, false);
+    }
+
+    private void showKeyMode() {
+        int key = sSteerKey.getValue();
+        if (changed(sSteerMode, 5, key * 8 + state.keyModes[key])) sSteerMode.setValue(state.keyModes[key], false);
+    }
+
+    private static void show(M3Components.SwitchRow row, boolean known, boolean on) {
+        row.root.setEnabled(known);
+        row.toggle.setEnabled(known);
+        row.root.setAlpha(known ? 1f : 0.5f);
+        row.setCheckedQuiet(known && on);
+    }
+
+    private void refreshUi() {
+        boolean known = state.loaded();
+        statusBanner.setText(!state.lastEvent.isEmpty() ? state.lastEvent : READ_FIRST);
+        show(swSchedule, known, state.panelSchedule);
+        show(swSuspend, known, state.suspendEnabled());
+        show(swIgnoreRev, known, state.optionBit(0));
+        show(swStartStop, known, state.optionBit(11));
+        show(swKeepCamPwr, known, state.optionBit(13));
+        show(swManualPanel, known, state.optionBit(15));
+        show(swHandbrake, known, state.handbrakeReport);
+        delayView.setText(known ? "Stored in the MCU: " + state.shutdownDelaySec + " s" : "Stored in the MCU: not read yet");
+        if (known) {
+            sync(sWinStartH, 0, state.window[0]);
+            sync(sWinStartM, 1, state.window[1]);
+            sync(sWinEndH, 2, state.window[2]);
+            sync(sWinEndM, 3, state.window[3]);
+            if (changed(sShutDelay, 4, state.shutdownDelaySec)) {
+                sShutDelay.setValue(state.shutdownDelaySec, false);
+                delayEdited = false;
             }
-            if (state.lastStoredKey >= 0) {
-                sb.append(String.format(Locale.US, "\nLast stored: key #%d (ADC %d)",
-                        state.lastStoredKey, state.lastStoredLevel));
-            }
-            steerModeView.setText(sb.toString());
-        } finally {
-            binding = false;
+            showKeyMode();
         }
+        if (!state.lastClock.isEmpty()) clockView.setText("MCU clock: " + state.lastClock);
+        panelTableView.setText(state.formatPanelTable());
+
+        StringBuilder sb = new StringBuilder("Steering option: ")
+                .append(!state.steerOptionKnown ? "not reported yet" : state.steerOption ? "ON" : "OFF")
+                .append("\nKey modes (0..17): ");
+        if (!known) sb.append("not read yet");
+        else for (int i = 0; i < StockMcu.STEER_KEYS; i++) sb.append(i > 0 ? " " : "").append(i).append(':').append(state.keyModes[i]);
+        if (state.lastStoredKey >= 0) {
+            sb.append(String.format(Locale.US, "\nLast stored: key #%d (level %d)",
+                    state.lastStoredKey, state.lastStoredLevel));
+        }
+        steerModeView.setText(sb.toString());
     }
 }
