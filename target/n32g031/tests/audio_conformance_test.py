@@ -8,14 +8,9 @@ Pure schema checks need neither an image nor an emulator; conformance() uses
 the shared machine model to verify live replies on every built variant.
 """
 import struct
-import sys
 import unittest
-from pathlib import Path
 
 from compare import audio_differences, unique_results
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rig import Machine, ready, standalone  # noqa: E402
 
 # Golden sizes and formats (docs/protocol.md:155-266, target/n32g031/app/audio.h:25).
 F2_SIZE = 70                 # F2 01 + 68 diagnostic bytes
@@ -279,6 +274,11 @@ class StockAudioComparison(unittest.TestCase):
 
 def conformance(image_bytes):
     """Verify the live F2/F3/F4 02/F4 09/F4 0A wire contract on a built image."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from rig import Machine, ready, standalone
     m = ready(Machine(standalone(image_bytes), uart_rate=11.5, tim6_per_slice=8))
 
     def ask(request, wait=200):
