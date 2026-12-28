@@ -160,7 +160,7 @@ public final class StockMcu {
         public boolean panelSchedule;
         public boolean panelLit;
         public boolean steerOption;
-        public final int[] window = {19, 0, 6, 59};
+        public final int[] window = {19, 0, 7, 0};    // Firmware default
         public final int[] keyModes = new int[STEER_KEYS];
         public final int[] panelTable = new int[PANEL_TABLE_BYTES];
         public boolean hasPanelTable;

@@ -895,6 +895,7 @@ public final class CompanionTests {
 
         // State decoding
         StockMcu.State st = new StockMcu.State();
+        assert Arrays.equals(st.window, new int[]{19, 0, 7, 0});            // As settings_default in core.c
         assert st.accept(new byte[]{0x0A, 0x00, 0, 0}) && !st.suspendEnabled();
         assert st.accept(new byte[]{0x0C, 11, 1}) && st.optionBit(11);
         assert st.accept(new byte[]{0x7E, 2, 0, 45}) && st.shutdownDelaySec == 45;
@@ -943,5 +944,42 @@ public final class CompanionTests {
         // Disabling GPS fallback clears GPS speed
         br.setGpsFallbackEnabled(false);
         assert !br.hasFreshGpsSpeed(8200L);
+
+        // Fresh flags without a speed say nothing about moving: no report at all
+        br = new DrivingStateBridge();
+        br.setEnabled(true);
+        br.onFytCanModule(1002, new int[]{1}, 1000L);
+        assert br.tick(1100L) == null;
+        assert br.statusSummary(1100L).contains("Waiting for speed");
+
+        // A lost speed never turns a moving car into a stopped one, however long it takes
+        br.onFytSpeed(50, 2000L);
+        assert bridgeReport(br, 2100L)[3] == 50;
+        for (long t = 8000L; t < 60000L; t += 2000L) {
+            br.onFytCanModule(1003, new int[]{(int) (t / 2000L) & 1}, t);   // Flags keep coming
+            p = bridgeReport(br, t);
+            assert (p[2] & DrivingStateBridge.FLAG_MOVING) != 0 && p[3] == 0;
+        }
+        assert (bridgeReport(br, 90000L)[2] & DrivingStateBridge.FLAG_MOVING) != 0;    // No source left
+        assert br.statusSummary(90000L).contains("MOVING");
+
+        // Only a fresh speed ends that
+        br.onFytSpeed(0, 91000L);
+        p = bridgeReport(br, 91000L);
+        assert (p[2] & DrivingStateBridge.FLAG_MOVING) == 0 && p[3] == 0;
+        assert br.tick(97000L) == null;                                     // Stopped, then unknown
+
+        // Or turning the bridge off
+        br.onFytSpeed(50, 100000L);
+        assert bridgeReport(br, 100000L) != null;
+        br.setEnabled(false);
+        br.setEnabled(true);
+        assert br.tick(100500L) == null;
+    }
+
+    private static byte[] bridgeReport(DrivingStateBridge br, long now) {
+        byte[] frame = br.tick(now);
+        assert frame != null : "no report at " + now;
+        return OpenFytProtocol.parseFrames(frame).payloads.get(0);
     }
 }

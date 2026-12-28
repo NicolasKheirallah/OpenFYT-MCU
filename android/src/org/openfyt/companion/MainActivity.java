@@ -817,7 +817,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     drivingBridge.setGpsFallbackEnabled(false);
                     canBusScreen.restoreDrivingBridge(enabled, false, thresholdKmh);
-                    requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION}, REQ_LOCATION);
+                    /* Android 12 and later ignore a request for the precise location alone. */
+                    requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
                 } else {
                     drivingBridge.setGpsFallbackEnabled(gpsFallback);
                 }
@@ -1087,7 +1089,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         if (request == REQ_LOCATION) {
-            boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            /* The user can allow the approximate location only. GPS speed needs the precise one. */
+            boolean granted = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
             drivingBridge.setGpsFallbackEnabled(granted);
             if (canBusScreen != null) {
                 canBusScreen.restoreDrivingBridge(drivingBridge.enabled, granted, drivingBridge.movingThresholdKmh);
@@ -1096,7 +1100,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             getPreferences(MODE_PRIVATE).edit().putBoolean("gpsFallback", granted).apply();
             syncGpsListener();
             snackbar.show(granted ? "GPS speed fallback enabled for F1 06"
-                    : "Location permission denied; GPS fallback stays off", null, null);
+                    : "GPS fallback stays off: it needs the precise location", null, null);
             return;
         }
         if (request != REQ_NOTIFY) return;

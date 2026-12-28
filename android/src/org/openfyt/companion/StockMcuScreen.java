@@ -311,10 +311,10 @@ public final class StockMcuScreen {
         sWinStartM = new M3Components.SliderRow(ctx, "Night Start Minute (06 24)", "", 0, 59, 5, 0,
                 v -> String.format(Locale.US, "%02d m", v), v -> {});
         card.addView(sWinStartM.root);
-        sWinEndH = new M3Components.SliderRow(ctx, "Night End Hour (06 25)", "Default 06:59", 0, 23, 1, 6,
+        sWinEndH = new M3Components.SliderRow(ctx, "Night End Hour (06 25)", "Default 07:00", 0, 23, 1, 7,
                 v -> String.format(Locale.US, "%02d h", v), v -> {});
         card.addView(sWinEndH.root);
-        sWinEndM = new M3Components.SliderRow(ctx, "Night End Minute (06 26)", "", 0, 59, 5, 59,
+        sWinEndM = new M3Components.SliderRow(ctx, "Night End Minute (06 26)", "", 0, 59, 5, 0,
                 v -> String.format(Locale.US, "%02d m", v), v -> {});
         card.addView(sWinEndM.root);
         M3Components.addGap(ctx, card, 8);

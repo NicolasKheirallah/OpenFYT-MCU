@@ -42,13 +42,19 @@ public final class DrivingStateBridge {
     private int lastIllum = -1;
     private long lastSentAt;
     private String lastSource = "Off";
+    /** The last known speed was a moving one. Only a fresh speed or turning the bridge off clears it. */
+    private boolean heldMoving;
 
     public void setEnabled(boolean on) {
         if (enabled != on) {
             enabled = on;
             lastSentAt = 0;
             lastFlags = -1;
-            if (!on) lastSource = "Off";
+            if (!on) {
+                lastSource = "Off";
+                heldMoving = false;
+                fytSpeedKmh = gpsSpeedKmh = -1;
+            }
         }
     }
 
@@ -124,7 +130,10 @@ public final class DrivingStateBridge {
 
     /**
      * Evaluate current inputs and return an encoded 0xF1 06 frame if an update should be sent,
-     * or null if disabled, no fresh source exists, or the keepalive interval has not elapsed.
+     * or null if disabled, the speed is unknown, or the keepalive interval has not elapsed.
+     *
+     * The MCU takes speed 0 without the moving flag as "stopped", and so it does after 5 s without a report.
+     * So "stopped" is only sent with a fresh speed, and a car last seen moving stays moving until then.
      */
     public byte[] tick(long nowMs) {
         if (!enabled) {
@@ -134,12 +143,14 @@ public final class DrivingStateBridge {
         boolean fytSpd = hasFreshFytSpeed(nowMs);
         boolean gpsSpd = !fytSpd && hasFreshGpsSpeed(nowMs);
         boolean fytFlg = hasFreshFytFlags(nowMs);
-        if (!fytSpd && !gpsSpd && !fytFlg) {
-            lastSource = "Waiting for FYT CAN" + (gpsFallbackEnabled ? " or GPS" : "");
+        boolean known = fytSpd || gpsSpd;
+        if (!known && !heldMoving) {
+            lastSource = "Waiting for speed from FYT CAN" + (gpsFallbackEnabled ? " or GPS" : "");
             return null;
         }
         int speed = fytSpd ? fytSpeedKmh : (gpsSpd ? gpsSpeedKmh : 0);
-        boolean moving = speed >= movingThresholdKmh;
+        boolean moving = known ? speed >= movingThresholdKmh : heldMoving;
+        heldMoving = moving;
         int flags = 0;
         int illum = 0;
         if (fytFlg) {
@@ -153,7 +164,7 @@ public final class DrivingStateBridge {
 
         if (fytSpd) lastSource = "FYT CAN";
         else if (gpsSpd) lastSource = "GPS fallback";
-        else lastSource = "FYT flags";
+        else lastSource = "Speed lost";
 
         boolean changed = (flags != lastFlags || speed != lastSpeed || illum != lastIllum);
         if (!changed && lastSentAt > 0 && nowMs - lastSentAt < SEND_INTERVAL_MS) {
@@ -170,10 +181,11 @@ public final class DrivingStateBridge {
         if (!enabled) return "Auto bridge: OFF (manual/bench only)";
         boolean fytSpd = hasFreshFytSpeed(nowMs);
         boolean gpsSpd = !fytSpd && hasFreshGpsSpeed(nowMs);
-        if (!fytSpd && !gpsSpd && !hasFreshFytFlags(nowMs)) {
-            return "Auto bridge: ON · " + lastSource;
+        if (!fytSpd && !gpsSpd) {
+            return heldMoving ? "Auto bridge: speed lost, still reported as MOVING until a new speed arrives. Turn the bridge off to clear it."
+                    : "Auto bridge: ON · " + lastSource;
         }
-        int speed = fytSpd ? fytSpeedKmh : (gpsSpd ? gpsSpeedKmh : 0);
+        int speed = fytSpd ? fytSpeedKmh : gpsSpeedKmh;
         boolean moving = speed >= movingThresholdKmh;
         return String.format(Locale.US, "Auto bridge: %s · %d km/h (%s, thresh %d)",
                 lastSource, speed, moving ? "MOVING" : "PARKED", movingThresholdKmh);
