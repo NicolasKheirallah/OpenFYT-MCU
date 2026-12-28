@@ -3,8 +3,8 @@
 0 acc on
 5000 acc off
 5000 reverse on
-5600 expect sent 01 00 23 03
-5600 expect sent 01 00 00 32
+6100 expect sent 01 00 23 03
+6100 expect sent 01 00 00 32
 8000 acc on
 9000 acc off
 9000 acc on

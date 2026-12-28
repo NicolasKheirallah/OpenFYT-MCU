@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "power_mgr.h"
+#include "core_internal.h"
 
 static uint32_t left(const Core *c, uint32_t until) { return (int32_t)(until-c->now)>0 ? until-c->now : 0; }
 
@@ -76,14 +77,18 @@ void audio_record(Core *c) {
     if(!FEATURE_AUDIO_LOG) return;
     AudioLog *a=&c->audio;
     if(audio_resting(c)) return;
+    /* In the order of the TRACE_ numbers. The three zeros and the gain are worked out below. */
+    static const uint16_t signals[]={
+        FIELD(AS_8,power), FIELD(AS_8,acc), FIELD(AS_8,low), FIELD(AS_8,crank_held), 0, FIELD(AS_8,ready),
+        FIELD(AS_8,source), FIELD(AS_8,call), FIELD(AS_8,user_muted), FIELD(AS_8,mute_reason), FIELD(AS_8,mute_more),
+        FIELD(AS_8,out.unmute), FIELD(AS_8,out.mute), 0, 0, FIELD(AS_8,out.amp), FIELD(AS_8,gain_now), FIELD(AS_8,out.beep) };
+    _Static_assert(sizeof signals/sizeof *signals==TRACE_SIGNALS && TRACE_REVERSE==4 && TRACE_PA13_CAUSE==13 && TRACE_AMP_STATE==14 &&
+        TRACE_GAIN==16,"same order as TRACE_");
     uint32_t remaining;
-    uint8_t before=a->level[TRACE_PB13], now[TRACE_SIGNALS]={
-        [TRACE_POWER]=(uint8_t)c->power, [TRACE_ACC]=c->acc, [TRACE_LOW]=c->low, [TRACE_CRANK]=c->crank_held,
-        [TRACE_REVERSE]=audio_reverse(c), [TRACE_READY]=c->ready, [TRACE_SOURCE]=c->source, [TRACE_CALL]=c->call,
-        [TRACE_USER_MUTE]=c->user_muted, [TRACE_CAUSES]=c->mute_reason, [TRACE_MORE]=c->mute_more,
-        [TRACE_PB6]=(uint8_t)c->out.unmute, [TRACE_PA13]=(uint8_t)c->out.mute, [TRACE_PA13_CAUSE]=audio_quiet_cause(c),
-        [TRACE_AMP_STATE]=audio_amp_state(c,&remaining), [TRACE_PB13]=(uint8_t)c->out.amp,
-        [TRACE_GAIN]=c->out.gain0==PIN_RELEASED ? 0xFF : c->gain_now, [TRACE_BUZZER]=c->out.beep};
+    uint8_t before=a->level[TRACE_PB13], now[TRACE_SIGNALS];
+    (void)PACK(c,now,signals);
+    now[TRACE_REVERSE]=audio_reverse(c); now[TRACE_PA13_CAUSE]=audio_quiet_cause(c); now[TRACE_AMP_STATE]=audio_amp_state(c,&remaining);
+    if(c->out.gain0==PIN_RELEASED) now[TRACE_GAIN]=0xFF;
     bool rise=now[TRACE_PB13]==PIN_HIGH && before!=PIN_HIGH, fall=now[TRACE_PB13]!=PIN_HIGH && before==PIN_HIGH;
     if(a->primed) {
         if(rise) core_sat_inc16(&a->amp_starts);
@@ -143,14 +148,18 @@ unsigned audio_trace(const Core *c, uint8_t out[AUDIO_TRACE]) {
     return (unsigned)(to-out);
 }
 void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
+    static const uint16_t counts[]={
+        FIELD(AS_16,audio.amp_starts), FIELD(AS_16,audio.amp_stops), FIELD(AS_16,audio.amp_blocked),
+        FIELD(AS_16,audio.crank_mutes), FIELD(AS_16,audio.gain_changes) };
+    static const uint16_t levels[]={
+        FIELD(AS_8,audio.supply_min), FIELD(AS_8,audio.supply_amp), FIELD(AS_8,set.gain), FIELD(AS_8,gain_now) };
     const AudioLog *a=&c->audio;
     uint8_t *to=out;
     *to++=10; *to++=1;
-    to=core_be16(to,a->amp_starts); to=core_be16(to,a->amp_stops); to=core_be16(to,a->amp_blocked);
-    to=core_be16(to,a->crank_mutes); to=core_be16(to,a->gain_changes);
+    to=PACK(c,to,counts);
     to=core_be32(to,a->amp_ms/1000u);
     to=core_be32(to,a->muted_up ? core_age(c,a->muted_at) : 0); to=core_be32(to,a->longest_mute);
-    *to++=a->supply_min; *to++=a->supply_amp; *to++=c->set.gain; *to++=c->gain_now;
+    to=PACK(c,to,levels);
     to=core_be32(to,c->out.amp==PIN_HIGH ? core_age(c,c->amp_on_at) : 0);
     *to++=c->source; *to=c->call;
 }

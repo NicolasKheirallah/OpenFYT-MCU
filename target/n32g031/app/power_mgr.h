@@ -63,7 +63,7 @@ enum { PWR_CAL_VALID = 1u << 0 };
 /* Wake and shutdown reason codes. */
 enum {
     WAKE_NONE = 0, WAKE_POWER_ON = 1, WAKE_IGNITION = 2,
-    WAKE_CAN_VALID = 3, WAKE_WATCHDOG = 4       /* 5 was never sent. */
+    WAKE_CAN_VALID = 3, WAKE_WATCHDOG = 4, WAKE_HOST_SERIAL = 5
 };
 enum {
     SHUT_NONE = 0, SHUT_ACC_TIMEOUT = 1, SHUT_RAP_DOOR = 2,
@@ -118,6 +118,8 @@ bool power_rap_applies(const Core *c);
 static inline bool power_rap_keep_on(const Core *c) { return !c->acc && power_rap_applies(c); }
 /* The supply is low right now, for longer than a glitch. */
 bool power_dipped(const Core *c);
+/* True while a PA10 wake is waiting for ACC and power-on settle (stock 0x20000AA5 != 0). */
+static inline bool power_table_held(const Core *c) { return c->pm.host_wake_hold; }
 
 /* In the order in which core_tick uses them. */
 void power_init(Core *c);

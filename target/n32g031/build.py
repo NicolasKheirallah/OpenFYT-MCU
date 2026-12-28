@@ -53,10 +53,12 @@ def default_compiler():
 def toolchain(compiler):
     """Return the compiler command, its optimization level, its own C flags and its libraries."""
     if compiler == 'clang':
-        # These only save flash, about 1.2 KB. What follows -mllvm is internal to Clang and can change
+        # These only save flash, about 1.4 KB. What follows -mllvm is internal to Clang and can change
         # with its version: measure again after an upgrade.
-        smaller = ['-fno-jump-tables', '-mllvm', '-inline-threshold=-10', '-mllvm', '-disable-lsr',
-                   '-mllvm', '-consthoist-gep']
+        smaller = ['-fno-jump-tables']
+        for option in ('-inline-threshold=-10', '-disable-lsr', '-consthoist-gep', '-split-spill-mode=size',
+                       '-join-globalcopies', '-disable-machine-licm', '-sink-common-insts'):
+            smaller += ['-mllvm', option]
         return [os.environ.get('OPENFYT_CLANG', 'clang'), '--target=arm-none-eabi', *CPU], '-Oz', smaller, []
     command = [os.environ.get('OPENFYT_GCC', 'arm-none-eabi-gcc'), *CPU]
     if not shutil.which(command[0]):
@@ -65,9 +67,15 @@ def toolchain(compiler):
     library = subprocess.run([*command, '-print-libgcc-file-name'], check=True, capture_output=True,
                              text=True).stdout.strip()
     # Without this flag GCC may turn the loop inside memcpy in lib.c into a call to memcpy.
-    # The last three only save flash, about 800 bytes.
+    # The others only save flash, about 2 KB. They were picked for GCC 13, which CI uses and which needs
+    # the most room: measure again there after an upgrade.
     return command, '-Os', ['-fno-lto', '-fno-tree-loop-distribute-patterns', '-fno-inline-functions-called-once',
-                            '-fipa-pta', '-fno-jump-tables'], [library]
+                            '-fipa-pta', '-fno-jump-tables', '-fno-tree-forwprop', '-fno-if-conversion',
+                            '-fno-partial-inlining', '-fno-ipa-cp', '-fno-move-loop-invariants',
+                            '-fno-tree-dominator-opts', '-fno-reorder-blocks', '-fno-tree-loop-optimize',
+                            '-fno-tree-ccp', '-fno-code-hoisting', '-fno-tree-tail-merge', '-fno-schedule-insns2',
+                            '-fno-tree-slsr', '-fno-tree-loop-im', '--param=max-crossjump-edges=1000',
+                            '--param=max-completely-peeled-insns=0'], [library]
 
 
 def flatten(elf):
