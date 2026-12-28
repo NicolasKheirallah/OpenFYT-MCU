@@ -7,6 +7,7 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 ### Corrected from the vendor software (host tests and emulator only, never run on a unit)
 - **`0B 05` (PF0, PF1) and `0B 03` (PB4) are the LCD panel's AVDD and VCOM supplies, not audio gain and backlight.** Options that moved them by themselves are kept in the stored layout but do nothing: gain per source, in standby and in reverse, the mute around a gain change, gamma, fade, night floor and the backlight macro. The host's own commands work as in stock. `control.py audio-test` and the companion app no longer step the panel supplies, and `0xF4 02` bit `6` is now always `0` (`0x00FFFFBF` instead of `0x00FFFFFF`).
 - **Names settled from the vendor's Android service and kernel driver:** PB11 is the parking-light input, PF6/PF7 are the left and right turn signals, PC13 is the illumination output, PC14 is camera power, PB4 is VCOM and PF0/PF1 are AVDD. What was called a call is the standby source (`01 00 1C`). See [the head-unit specification](../../specifications/head-unit.md).
+- **Size:** 44,200 bytes with Clang (44,652 before) and 43,460 with GCC 16 (43,912 before), against a limit of 48,128.
 
 ### Added
 - **Experimental build for `L6315` (UIS7862, TS10) units with the `N32G031`:** `build.py --platform L6315`, emulator only. It adds that original's cut-off at a high supply, skips the settings import, and writes `mcuall6315.bin`. Steering keys do not work with that unit's Android app yet. See the [user guide](../../docs/user-guide.md#l6315-head-units-uis7862-ts10).

@@ -48,6 +48,8 @@ A size review of every source file followed, on the source that also builds for 
 | GCC 16 with example settings | 47,364 | 44,268 | 3,096 | 3,860 |
 | GCC 16 for L6315 | 45,956 | 43,024 | 2,932 | 5,104 |
 
+Removing the options that moved the LCD panel's supplies saved another 452 bytes with Clang 23.1.0 and GCC 16.2.0: the four builds above are now 44,200, 44,592, 43,460 and 43,816 bytes.
+
 ## Where the savings came from
 
 1. The first 512 bytes contain 192 bytes of vectors and previously held 129 bytes of power tables. The linker now places selected immutable baud, frame sync, timer offset, source, pin and color tables there too. The region after the vectors then used 317 of 320 bytes including alignment. Relinking the original Clang objects alone reduced the image to 47,692 bytes, saving 188. GCC saved 192. Keep the overflow assertion. Check the map after toolchain upgrades because compiler-generated names can change.
