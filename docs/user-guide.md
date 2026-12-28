@@ -100,6 +100,7 @@ What the original does and this build does not:
 |---|---|---|
 | Steering keys | 24 fixed functions, stored with `01 11`–`01 1D` and `01 80`–`01 8A`, listed as `01 10 n level`, sent as actions such as `01 00 21 07` or `01 10 70 n` | 18 free keys as on the `L7870`: `35 k`, `36 k level`, `34 k n`. An Android app that only knows the older commands can neither learn nor use them |
 | PC14 after ignition off | Off after 0.6 s | Off after about 30 s |
+| Panel light (PC13) at ignition off | Dark after about 1.1 s, also with `0C 0F 01` | Dark about 1 s later. With `0C 0F 01` it stays lit |
 | Ignition back during suspend, wake from suspend | Restarts the host in the emulator | Resumes it with a pulse on the power key |
 | Fan (PC15) at start | Off | On |
 | Replies to `32`, `06 23`–`06 26` and `C6` | None | As on the `L7870` |
