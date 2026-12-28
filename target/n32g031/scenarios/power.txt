@@ -18,15 +18,15 @@
 
 # Ignition off: enters RETAINED_ACCESSORY keeping panel and audio live.
 7000 acc off
-7700 expect power run
-7700 expect ipm retained_accessory
-7700 expect panel on
-7700 expect sound on
+8020 expect power run
+8020 expect ipm retained_accessory
+8020 expect panel on
+8020 expect sound on
 
 # Driver door opens via F1 06: accelerates suspend after 0.2 s grace.
-8000 send F1 06 08 00 00
-8300 expect power settle
-8300 expect ipm suspend_pending
+8050 send F1 06 08 00 00
+8350 expect power settle
+8350 expect ipm suspend_pending
 
 # Host acknowledges suspend and enters FAST_SLEEP (11201 + 5100 ms = 16301 ms).
 17000 expect power sleep

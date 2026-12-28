@@ -32,7 +32,7 @@ stateDiagram-v2
     RUNNING --> CRANKING : Supply <= low_off (CRANK_PROTECT)
     CRANKING --> RUNNING : Supply >= low_on within crank_max_ds
     CRANKING --> LOW_BATTERY_SHUTDOWN : Sustained dip
-    RUNNING --> RETAINED_ACCESSORY : ACC off (debounced 500 ms)
+    RUNNING --> RETAINED_ACCESSORY : ACC off (first 1 s tick after 500 ms)
     RETAINED_ACCESSORY --> RUNNING : ACC returns
     RETAINED_ACCESSORY --> SUSPEND_PENDING : RAP timeout / driver door / low_batt
     RETAINED_ACCESSORY --> LOW_BATTERY_SHUTDOWN : Sustained undervoltage / too many starts
@@ -71,7 +71,7 @@ During fast sleep with suspend enabled, the MCU samples PA3 every 100 ms until i
 ## 3. Retained Accessory Power (RAP) & 2011 Saab 9-5 NG Notes
 
 - When `PowerPolicy` configures `rap_s > 0` (up to `1800 s` = 30 min) and `PWR_FLAG_RAP_CAN_ACC` is clear:
-  - After ignition (`PB12`) goes inactive (500 ms debounce), the controller enters `IPM_RETAINED_ACCESSORY` while keeping Android (`PB3`/`PB14`), display panel (`PC13`), and audio (`PB6`/`PA13`/`PB13`) operational.
+  - After ignition (`PB12`) goes inactive (counted at the first one-second tick after at least 500 ms), the controller enters `IPM_RETAINED_ACCESSORY` while keeping Android (`PB3`/`PB14`), display panel (`PC13`), and audio (`PB6`/`PA13`/`PB13`) operational.
   - Opening the driver door (reported via `F1 06` bit 3 `VEH_DOOR_DRIVER` or a configured `F5 06` CAN rule targeting `CAN_SIG_DOOR_DRIVER`) triggers suspend after `rap_door_grace_ds` (default 0.2 s in profiles).
   - Repeated door open/close events cannot extend the shortened deadline.
   - Stale `F1 06` / CAN vehicle states automatically expire after 5 s of silence.

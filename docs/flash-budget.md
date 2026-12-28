@@ -24,11 +24,24 @@ Four Clang options were then added in `toolchain()` of `build.py`, on that same 
 | Clang | 47,236 | 46,060 | 1,176 | 892 | 2,068 |
 | Clang with example settings | 47,608 | 46,420 | 1,188 | 520 | 1,708 |
 
+Closing the gaps to stock 2026.07.21 then added about 2 KB. More size options for both compilers and shared two- and three-byte replies made room for it. Measured on December 28, 2026, with Clang 23.1.0 and Arm GCC 16.2.0:
+
+| Build | Before | After | Margin after |
+|---|---:|---:|---:|
+| Clang | 46,060 | 47,152 | 976 |
+| Clang with example settings | 46,420 | 47,540 | 588 |
+| GCC | 47,212 | 47,556 | 572 |
+| GCC with example settings | 47,568 | 47,908 | 220 |
+
+GCC with the example settings is now the tightest build.
+
 ## Where the savings came from
 
 1. The first 512 bytes contain 192 bytes of vectors and previously held 129 bytes of power tables. The linker now places selected immutable baud, frame sync, timer offset, source, pin and color tables there too. The region after the vectors now uses 317 of 320 bytes including alignment. Relinking the original Clang objects alone reduced the image to 47,692 bytes, saving 188. GCC saved 192. Keep the overflow assertion. Check the map after toolchain upgrades because compiler-generated names can change.
 2. Compiling only Clang's `core.c` with `-fno-jump-tables` saved another 204 bytes. GCC already uses this option. Comparisons can change dispatch latency. Check busy UART traffic and control-loop timing on hardware before release.
 3. `-fno-jump-tables` for every Clang file, `-inline-threshold=-10`, `-disable-lsr` and `-consthoist-gep` saved another 1,176 bytes. The last three follow `-mllvm`: they are internal to Clang, so measure again after an upgrade. Without one of them the image is 46,644, 46,672 or 46,188 bytes in that order, and inline thresholds of −20, −15, −5 and 0 were all larger than −10. In the emulator a control tick awake takes 2,362 instructions instead of 2,395, and a millisecond asleep 1,092 instead of 1,039. The effect on standby current was not measured.
+
+4. `-split-spill-mode=size`, `-join-globalcopies`, `-disable-machine-licm` and `-sink-common-insts` for Clang save about 270 bytes. For GCC, `-fno-tree-forwprop` alone saves about 500, and with seven more options in `toolchain()` about 1,000. They were chosen by measuring one at a time, so measure again after an upgrade.
 
 The fixed header still begins at offset 0x200, the integrity fields at 0x304 and reset code at 0x340. Clang's BSS remained 5,128 bytes and retained state 28 bytes. The settings journal, trial rollback log and stock settings occupy separate pages and remain intact.
 

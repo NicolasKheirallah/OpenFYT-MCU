@@ -19,6 +19,13 @@ static void drain(void) { int v; out_length=0; while((v=core_host_tx(&c))>=0) if
 static void run(unsigned ms) { while(ms--) { core_tick(&c,&quiet); c.out.infrared=0; if(!(ms%50)) drain(); } }
 /* Without collecting what is sent, which the next drain() then returns in one piece. */
 static void ticks(unsigned ms) { while(ms--) core_tick(&c,&quiet); }
+/* Drops the ignition line and waits until the loss counts: at the first one-second tick, but not within 0.5 s. */
+static void acc_lost(void) {
+    unsigned ms=0;
+    quiet.acc=false;
+    while(c.acc && ms<=1000) { core_tick(&c,&quiet); ++ms; }
+    CHECK(ms>=500 && ms<=1000);
+}
 static void bytes(const uint8_t *p, unsigned n) { while(n--) core_byte(&c,*p++); }
 static unsigned pack(uint8_t *to, const uint8_t *payload, unsigned n) {
     uint8_t check=(uint8_t)(n>>8^n);
@@ -606,14 +613,14 @@ static void amplifier(void) {
     for(int low=0;low<2;++low) {
         quiet.acc=true; quiet.supply=200; core_init(&c,0,"audio"); c.set.policy.flags=POLICY_AMP_ALWAYS_ON;
         run(4000); SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
-        if(low) quiet.supply=40; else quiet.acc=false;
-        run(550); CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
+        if(low) { quiet.supply=40; run(500); } else acc_lost();
+        run(50); CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
         run(60); CHECK(c.out.amp==PIN_LOW);
     }
     quiet.acc=true; quiet.supply=200;
     /* Ignition off: the sound goes first, the amplifier 0.1 s later. It returns by itself. */
     playing(0);
-    quiet.acc=false; run(502); CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
+    acc_lost(); run(2); CHECK(c.out.unmute==PIN_LOW && c.out.amp==PIN_HIGH);
     run(100); CHECK(c.out.amp==PIN_LOW && last_arg(EVT_AMP)==2);
     run(3000); quiet.acc=true; run(1000); SEND(1,0xAA,0x60); run(3000); SEND(1,0,0); run(6000); CHECK(c.out.amp==PIN_LOW);
     run(600); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
@@ -622,11 +629,11 @@ static void amplifier(void) {
     playing(0); SEND(1,0,1); run(2); CHECK(c.out.amp==PIN_LOW && c.out.unmute==PIN_LOW);
     playing(0); SEND(1,0xAA,0x70); run(2); CHECK(c.out.amp==PIN_LOW && c.out.unmute==PIN_LOW);
     /* mute_lead_ds keeps it on longer after the mute. The next power state ends that in any case. */
-    playing(0); SEND(0xF1,1,6,10); quiet.acc=false; run(1400); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_LOW);
+    playing(0); SEND(0xF1,1,6,10); acc_lost(); run(900); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_LOW);
     run(200); CHECK(c.out.amp==PIN_LOW);
-    playing(0); SEND(0xF1,1,6,255); SEND(0xF1,1,3,3); quiet.acc=false; run(3700); CHECK(c.power==PWR_ASK && c.out.amp==PIN_LOW);
+    playing(0); SEND(0xF1,1,6,255); SEND(0xF1,1,3,3); acc_lost(); run(3200); CHECK(c.power==PWR_ASK && c.out.amp==PIN_LOW);
     /* Ignition back while the amplifier is about to go off: neither it nor the mute may stick. */
-    playing(0); SEND(0xF1,1,18,20); quiet.acc=false; run(700); CHECK(c.out.amp==PIN_HIGH);
+    playing(0); SEND(0xF1,1,18,20); acc_lost(); run(200); CHECK(c.out.amp==PIN_HIGH);
     quiet.acc=true; run(3000); CHECK(c.out.amp==PIN_LOW && !(c.mute_reason&32));
     SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
     /* A suspended host finds it as it left it. */
@@ -650,7 +657,7 @@ static void muting(void) {
     playing(0); SEND(1,0xAA,0x71); run(10); CHECK(c.out.unmute==PIN_LOW); SEND(1,0xAA,0x60); run(2); CHECK(c.out.unmute==PIN_HIGH);
     SEND(1,0,5); run(10); SEND(1,0xAA,0x60); run(10); CHECK(c.out.unmute==PIN_LOW); SEND(1,0xAA,0x56); run(2); CHECK(c.out.unmute==PIN_HIGH);
     /* Ignition off, low supply and soft off end a mute by the user and say so. */
-    SEND(1,0,5); run(10); drain(); quiet.acc=false; ticks(502); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
+    SEND(1,0,5); run(10); drain(); acc_lost(); ticks(2); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
     playing(0); SEND(1,0,5); run(10); drain(); quiet.supply=40; ticks(520); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
     playing(0); SEND(1,0,5); run(10); drain(); SEND(1,0,1); drain(); CHECK(SAID(1,0,0,3) && !c.user_muted);
     /* The mute key while the sound is still on its way back means mute. */
@@ -665,7 +672,7 @@ static void muting(void) {
     for(int i=0;i<40;++i) { quiet.supply=i&1 ? 65 : 64; for(int k=0;k<20;++k) { run(1); edges+=c.out.unmute!=was; was=c.out.unmute; } }
     CHECK(edges==1); quiet.supply=200; run(310); CHECK(c.out.unmute==PIN_HIGH);
     /* The antenna supply bridges 3 s, then returns with the panel. */
-    playing(0); SEND(1,0,0x63); quiet.acc=false; run(3000); CHECK(c.out.antenna==PIN_HIGH); run(700); CHECK(c.out.antenna==PIN_LOW);
+    playing(0); SEND(1,0,0x63); acc_lost(); run(2500); CHECK(c.out.antenna==PIN_HIGH); run(700); CHECK(c.out.antenna==PIN_LOW);
     quiet.acc=true; run(1000); CHECK(c.out.antenna==PIN_LOW); run(400); CHECK(c.out.antenna==PIN_HIGH);
     /* Using the mute key for a while leaves the rest of the log alone. */
     playing(0); for(int i=0;i<60;++i) { SEND(1,0,5); run(1000); }
@@ -1024,7 +1031,7 @@ static void amp_gate(void) {
     Inputs saved=quiet;
     /* The host asks for the full state and the amplifier while the unit goes down. */
     for(unsigned at=0;at<40000;at+=733) {
-        playing(0); quiet.acc=false; run(600+at); CHECK(c.out.amp!=PIN_HIGH);
+        playing(0); acc_lost(); run(100+at); CHECK(c.out.amp!=PIN_HIGH);
         SEND(1,0,0); SEND(1,0,0x57);
         for(unsigned i=0;i<300;++i) { run(1); if(c.out.amp==PIN_HIGH) { FAIL("amplifier on without ignition"); break; } }
         CHECK(c.audio.amp_blocked==1 || !c.ready);
@@ -1136,7 +1143,7 @@ static void audio_soak(void) {
     }
     CHECK(rises>20);
     /* Hundreds of ignition cycles end as they began. */
-    playing(0); for(unsigned i=0;i<300;++i) { quiet.acc=false; run(700); quiet.acc=true; run(100); SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH && !c.mute_reason); }
+    playing(0); for(unsigned i=0;i<300;++i) { acc_lost(); run(200); quiet.acc=true; run(100); SEND(1,0xAA,0x60); SEND(1,0,0); run(7000); CHECK(c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH && !c.mute_reason); }
     CHECK(c.audio.amp_starts>=300);
     quiet=saved;
 }
@@ -1166,7 +1173,7 @@ static void source_map(void) {
     drain(); quiet.reverse=false; ticks(20); drain(); CHECK(SAID(1,0,0,2) && c.out.unmute==PIN_LOW);
     quiet.reverse=true; run(20); SEND(1,0,5); quiet.reverse=false; run(1000); CHECK(!c.user_muted && c.out.unmute==PIN_HIGH);
     quiet.reverse=true; run(20); SEND(1,0,5); run(5); CHECK(!c.user_muted); quiet.reverse=false; run(20);
-    SEND(1,0,5); quiet.reverse=true; run(20); quiet.acc=false; run(600); quiet.acc=true; quiet.reverse=false; run(20); CHECK(!c.user_muted);
+    SEND(1,0,5); quiet.reverse=true; run(20); acc_lost(); run(100); quiet.acc=true; quiet.reverse=false; run(20); CHECK(!c.user_muted);
     playing(POLICY_REV_MUTE); SEND(1,0,5); quiet.reverse=true; run(1500); CHECK(c.mute_reason==9 && c.user_muted);
     quiet.reverse=false; run(20); CHECK(c.mute_reason==1);
     /* The silence of the idle source covers later changes. A state request ends the short mute. */
@@ -1409,7 +1416,7 @@ static void adapter_extended(void) {
     fresh();
     SEND(0xF5,6,0,CAN_PROF_2E,0x24,0,0x01,0x01,CAN_SIG_REVERSE,0,0);
     feed(hb_rev,sizeof hb_rev); run(10); CHECK(c.can_reverse);
-    quiet.acc=false; run(600); quiet.acc=true; run(600);
+    acc_lost(); run(100); quiet.acc=true; run(600);
     CHECK(!c.can_reverse);
     quiet=saved_q;
     /* #5: Stuck-key guard held for 15 s reports key exactly once (not 3 times). */
@@ -1525,16 +1532,12 @@ static void adapter_extended(void) {
     quiet.panel[0]=0x40; ticks(40); drain(); CHECK(SAID(0xC4,7,1));
     quiet.panel[0]=0xFF; ticks(40); drain(); CHECK(SAID(0xC4,7,0));
 
-    /* Stock opcodes 74 and E4 are stored only: nothing is sent and no pin moves. */
+    /* Stock opcodes 74 and E4 are ignored: nothing is sent and no pin moves. */
     fresh(); drain();
     SEND(0x74,1,0x0E,0x11); SEND(0x74,2,0,61); SEND(0x74,9,1,2); SEND(0x74,1,5);
     SEND(0xE4,0xCD,1,2,3); SEND(0xE4,0xCB,9); SEND(0xE4,0xD0,9);
     drain();
     CHECK(out_length==0);
-    CHECK(c.media_time[0][0]==1 && c.media_time[0][1]==0 && c.media_time[0][2]==1);  /* 0x0E11 = 3601 s */
-    CHECK(c.media_time[1][0]==0 && c.media_time[1][1]==1 && c.media_time[1][2]==1);
-    CHECK(c.media_raw[0][0]==0x0E && c.media_raw[0][1]==0x11 && c.media_raw[8-1][0]==0);
-    CHECK(c.e4_len[1]==3 && c.e4_arg[1][2]==3 && !c.e4_len[0] && !c.e4_len[3]);
     quiet=saved_q;
 
     /* CAN review fixes: FD 16-bit checksum, corrupted length byte recovery, EVT_BUS_DROP/BAD, F2 real hw baud. */
@@ -1616,7 +1619,7 @@ static void power_mgr_tests(void) {
     SEND(1,0,0); SEND(1,0xAA,0x60); SEND(1,0,0xC7); run(3500); drain();
     SEND(0xF6,8,PWR_PROF_BALANCED); drain(); CHECK(SAID(0xF6,8,PWR_PROF_BALANCED));
     CHECK(c.out.panel==PIN_HIGH && c.out.unmute==PIN_HIGH);
-    quiet.acc=false; run(700); /* ACC off debounced (500 ms) */
+    acc_lost(); run(200);
     CHECK(c.power==PWR_RUN && c.pm.logical==IPM_RETAINED_ACCESSORY);
     CHECK(c.out.panel==PIN_HIGH && c.out.unmute==PIN_HIGH); /* Still operational during RAP! */
     /* Driver door opens via F1 06 -> accelerates suspend to ~200 ms (rap_door_grace_ds=2). */
@@ -1630,7 +1633,7 @@ static void power_mgr_tests(void) {
     run(3000); CHECK(c.power==PWR_RUN && c.pm.logical==IPM_RUNNING);
 
     /* 4. RAP overridden by sustained undervoltage -> LOW_BATTERY_SHUTDOWN -> DEEP_SLEEP. */
-    quiet.acc=false; run(700); CHECK(c.pm.logical==IPM_RETAINED_ACCESSORY);
+    acc_lost(); run(200); CHECK(c.pm.logical==IPM_RETAINED_ACCESSORY);
     quiet.supply=40; run(4500); /* Exceeds BALANCED 4.0 s crank_max_ds -> low_batt_latched */
     CHECK(c.low && c.pm.low_batt_latched && c.pm.logical==IPM_LOW_BATTERY_SHUTDOWN);
     CHECK(c.power==PWR_ASK);
@@ -2103,7 +2106,7 @@ static void crank_and_latch(void) {
     drive(PWR_PROF_BALANCED);
     for(unsigned i=0;i<6;++i) { quiet.supply=50; live(500); quiet.supply=140; live(1500); }
     CHECK(c.pm.low_batt_latched && c.pm.logical==IPM_RUNNING && c.out.unmute==PIN_HIGH);
-    quiet.acc=false; CHECK(park_ms(PWR_ASK,2000)<=510); CHECK(until(PWR_DEEP,20000) && c.pm.last_shutdown_reason==SHUT_LOW_BATT);
+    quiet.acc=false; CHECK(park_ms(PWR_ASK,2000)<=1010); CHECK(until(PWR_DEEP,20000) && c.pm.last_shutdown_reason==SHUT_LOW_BATT);
     /* A minute later that is over, and retained power is back. */
     drive(PWR_PROF_BALANCED);
     for(unsigned i=0;i<6;++i) { quiet.supply=50; live(500); quiet.supply=140; live(1500); }
@@ -2487,13 +2490,14 @@ static void stock_options(void) {
     quiet.acc=false; run(3000); CHECK(c.acc && c.panel_on && c.out.unmute==PIN_HIGH && c.out.mute==PIN_HIGH);
     quiet.acc=true; run(50); quiet.acc=false; run(4900); CHECK(c.acc);
     ticks(1200); drain(); CHECK(!c.acc && SAID(1,0,0,0x32));
-    /* 0C 0B 01 (start-stop): delays only 01 00 00 32 until PC13 goes dark (~1.6 s); 1 s dip still drops PC13. */
+    /* 0C 0B 01 (start-stop): 01 00 00 32 waits until PC13 goes dark. A dip long enough to count still drops PC13. */
     start(); SEND(1,0,0); SEND(1,0,0x97); SEND(12,11,1); run(100);
-    quiet.acc=false; ticks(1500); drain();
+    acc_lost(); ticks(1000); drain();
     CHECK(!c.acc && c.panel_on && !SAID(1,0,0,0x32));
     ticks(1200); drain(); CHECK(!c.panel_on && SAID(1,0,0,0x32));
     quiet.acc=true; run(2000); SEND(1,0,0); SEND(1,0,0x97); run(100); CHECK(c.panel_on);
-    quiet.acc=false; run(1000); quiet.acc=true; run(700); CHECK(!c.panel_on);
+    acc_lost(); quiet.acc=true; run(1000); CHECK(c.panel_on);
+    run(200); CHECK(!c.panel_on);
     run(1500); CHECK(c.panel_on);
     quiet.acc=true;
 }

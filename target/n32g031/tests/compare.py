@@ -277,7 +277,6 @@ SCENARIOS.update({
     'sound: beeps in a row': [step for _ in range(4) for step in (send(1, 0, 0x52), wait(25))] + [wait(400)],
 })
 
-# Scenario: (pattern that a whole problem line must match, reason).
 # Host commands added after the first set.
 LINES.update({
     'idle notice': [send(1, 1, 0x11), wait(3500), send(1, 0, 0x12), wait(2000), send(1, 0, 0x10), wait(2500)],
@@ -287,6 +286,62 @@ LINES.update({
                                                send(0x35, 4), wait(600), analog(6, 0xFF), wait(200), send(1, 0x10, 0), wait(400)],
 })
 
+# Lighting options, the ignition delay and what survives a shutdown, each found by sending the
+# option first and the input, ignition or power event afterwards.
+ACC_OFF, ACC_ON = level('B', 12, 1), level('B', 12, 0)
+HOST_UP = [send(1, 0xAA, 0x60), wait(500), send(1, 0, 0), wait(4000)]
+NOON, EVENING = send(13, 26, 1, 1, 12, 0, 0), send(13, 26, 1, 1, 21, 0, 0)
+OVER_ACC = [ACC_OFF, wait(4000), ACC_ON, wait(3500)] + HOST_UP
+OVER_HOST_POWER = [send(1, 0xAA, 0x70), wait(14000)] + HOST_UP
+OVER_SUSPEND = [ACC_OFF, wait(4500), send(1, 0xAA, 0x5F), wait(100), send(1, 0xAA, 0x61), wait(3100), send(1, 0xAA, 0x62),
+                wait(12000), ACC_ON, wait(3500)] + HOST_UP
+LINES.update({
+    'lighting: PB11 with 97 outside the window': [NOON, wait(50), send(1, 0, 0x97), wait(1500), level('B', 11, 0), wait(1500), level('B', 11, 1), wait(1500)],
+    'lighting: PB11 with 97 in the window': [send(1, 0, 0x97), EVENING, wait(1500), level('B', 11, 0), wait(1500), level('B', 11, 1), wait(1500),
+                                             send(1, 0, 0x96), wait(500)],
+    'lighting: PB11 held, 97 then 96': [NOON, level('B', 11, 0), wait(1000), send(1, 0, 0x97), wait(1000), send(1, 0, 0x96), wait(1000)],
+    'lighting: PB11 over an ignition cycle': [level('B', 11, 0), wait(600), ACC_OFF, wait(3000), ACC_ON, wait(4000), send(1, 0, 0), wait(2500)],
+    'lighting: PB11 and C6': [level('B', 11, 0), wait(700), send(1, 0, 0xC6), wait(2000), level('B', 11, 1), wait(1500)],
+    'lighting: 97 before the clock': [send(6, 0x23, 6), send(6, 0x25, 8), wait(100), send(1, 0, 0x97), wait(1500), send(6, 0x23, 19), send(6, 0x25, 7), wait(1500)],
+    'lighting: 97 and C6': [send(1, 0, 0x97), wait(700), send(1, 0, 0xC6), wait(3000), send(1, 0, 0xC7), wait(500)],
+    'lighting: manual, every trigger': [send(12, 15, 1), wait(200), level('B', 11, 0), wait(600), level('B', 11, 1), wait(1500), send(1, 0, 0x97), wait(600),
+                                        send(1, 0, 0x96), wait(300), send(1, 0, 0xC7), wait(500), level('B', 2, 0), wait(600), level('B', 2, 1), wait(500),
+                                        send(1, 0, 0xC6), wait(300)],
+    'lighting: manual while 97 is lit': [send(1, 0, 0x97), wait(500), send(12, 15, 1), wait(1500), send(12, 15, 0), wait(1500)],
+    'lighting: manual over an ignition cycle': [send(12, 15, 1), send(1, 0, 0xC7), wait(300), ACC_OFF, wait(3000), ACC_ON, wait(4000), send(1, 0, 0), wait(2500)],
+    'lighting: manual, PB11 over an ignition cycle': [send(12, 15, 1), level('B', 11, 0), wait(300), ACC_OFF, wait(3000), ACC_ON, wait(4000), send(1, 0, 0), wait(2500)],
+    'lighting: manual and soft off': [send(12, 15, 1), send(1, 0, 0xC7), wait(300), send(1, 0, 1), wait(3000)],
+    'lighting: manual over a host power cycle': [send(12, 15, 1), send(1, 0, 0xC7), wait(300)] + OVER_HOST_POWER,
+    'ignition: hold 8 s, off for 5 s': [send(0x7E, 0, 0, 8), wait(300), ACC_OFF, wait(5000), ACC_ON, wait(6500)],
+    'ignition: start-stop': [send(1, 0, 0x97), send(12, 11, 1), wait(200), ACC_OFF, wait(5000)],
+    'ignition: start-stop and hold 3 s': [send(1, 0, 0x97), send(12, 11, 1), send(0x7E, 0, 0, 3), wait(200), ACC_OFF, wait(7000)],
+    'ignition: off for 700 ms': [wait(100), ACC_OFF, wait(700), ACC_ON, wait(5000)],
+    'keep: idle source over ignition off': [send(1, 0, 0x10), wait(1500)] + OVER_ACC,
+    'keep: idle source, ignition off 1.3 s': [send(1, 0, 0x10), wait(1500), ACC_OFF, wait(1300), ACC_ON, wait(5000)],
+    'keep: idle source and soft off': [send(1, 0, 0x10), wait(1500), send(1, 0, 1), wait(5000)],
+    'keep: idle source and low supply': [send(1, 0, 0x10), wait(1500), analog(1, 0x30), wait(3000), analog(1, 0xFF), wait(5000)],
+    'keep: idle source over a host power cycle': [send(1, 0, 0x10), wait(1500)] + OVER_HOST_POWER,
+    'keep: idle source over a suspend': [send(1, 0, 0x10), wait(1500)] + OVER_SUSPEND,
+    'keep: source over ignition off': [send(1, 0, 0x12), wait(1500)] + OVER_ACC,
+    'keep: source and soft off': [send(1, 0, 0x12), wait(1500), send(1, 0, 1), wait(3000)],
+    'keep: source over a host power cycle': [send(1, 0, 0x12), wait(1500)] + OVER_HOST_POWER,
+    'keep: source over a suspend': [send(1, 0, 0x12), wait(1500)] + OVER_SUSPEND,
+    'keep: call over ignition off': [send(1, 0, 0x12), wait(200), send(1, 0, 0x1C), wait(500)] + OVER_ACC,
+    'keep: call and soft off': [send(1, 0, 0x12), wait(200), send(1, 0, 0x1C), wait(500), send(1, 0, 1), wait(3000)],
+    'keep: call over idle and soft off': [send(1, 0, 0x10), wait(1500), send(1, 0, 0x1C), wait(500), send(1, 0, 1), wait(3000)],
+    'keep: call and host power cycle': [send(1, 0, 0x12), wait(200), send(1, 0, 0x1C), wait(500), send(1, 0xAA, 0x70), wait(4000)],
+    'keep: clock over a host power cycle': [send(13, 26, 12, 27, 22, 14, 5), wait(1500)] + OVER_HOST_POWER,
+    'keep: clock past midnight': [send(13, 26, 2, 28, 23, 59, 55), wait(500)] + OVER_HOST_POWER,
+})
+for at in 100, 500, 900:       # Where the loss falls between two one-second ticks.
+    LINES['ignition: off at %d ms' % at] = [wait(at), ACC_OFF, wait(4800)]
+for hold in 1, 2, 3, 4, 5, 8:
+    LINES['ignition: hold %d s' % hold] = [send(1, 0, 0x97), wait(200), send(0x7E, 0, 0, hold), wait(300), ACC_OFF, wait(hold * 1000 + 3500)]
+    LINES['ignition: hold %d s, off for 1 s' % hold] = [send(1, 0, 0x97), wait(200), send(0x7E, 0, 0, hold), wait(300), ACC_OFF, wait(1000), ACC_ON, wait(6500)]
+for off in 300, 700, 1000, 1500, 2000:
+    LINES['ignition: start-stop, off for %d ms' % off] = [send(1, 0, 0x97), send(12, 11, 1), wait(200), ACC_OFF, wait(off), ACC_ON, wait(5000)]
+
+# Scenario: (pattern that a whole problem line must match, reason).
 ACCEPTED = {
     'antenna and short ignition loss': (r'final pins B6 0/1|C13=1 at .*|audio edge sequence differs \(2/3 edges\)',
         'the original skips the early return of the sound only just after a start'),

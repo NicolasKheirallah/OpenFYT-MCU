@@ -12,8 +12,9 @@
 9000 reverse off
 9100 expect a8 on
 20000 acc off
-20600 expect sent 01 00 00 32
-20600 expect sound off
+# The loss counts at the first one-second tick after at least 0.5 s.
+21100 expect sent 01 00 00 32
+21100 expect sound off
 49000 expect power run
 60000 expect power sleep
 60000 expect host off

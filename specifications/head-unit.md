@@ -8,7 +8,7 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 
 | Pin | Use | Idle or notes |
 |---|---|---|
-| PB12, PB2 | Ignition and reverse inputs | Active low. Default ignition debounce is 20 ms on, 500 ms off. Reverse: 5 ms |
+| PB12, PB2 | Ignition and reverse inputs | Active low. The ignition counts as on after 20 ms, and as off at the first one-second tick that is at least 0.5 s after the loss. Reverse: 5 ms |
 | PB11 | Probably the headlight wire | Active low. Lights PC13 and the buttons, off 0.9 s after release. Reports `01 00 13 00` on and `01 00 12 00` off |
 | PF6, PF7 | Probably turn signals | Active low. Reported each second as `01 00 17 n`: `00` none, `01` PF6, `03` PF7, `05` both |
 | PA1, PA3 | Supply and light level | Low below 64 of 255 for 0.5 s. Normal again from 70 for 1.2 s |
@@ -71,7 +71,7 @@ Each state is reset in [reset.txt](../target/n32g031/scenarios/reset.txt). The o
 | Fully off | Wake, supply on (drive) | No change | No change | |
 | Waking | No change | Applies once running (wake) | No change | Running after 0.4 to 2.6 s |
 
-Only the ignition wakes it. Reverse, supply changes and serial traffic do not. Ignition pulses under 20 ms on or 500 ms off are ignored.
+Only the ignition wakes it. Reverse, supply changes and serial traffic do not. Ignition pulses under 20 ms on or 500 ms off are ignored. A loss of 0.5 to 1 s may be, depending on the one-second tick.
 
 ## Host link
 
@@ -103,11 +103,11 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `32 k m` | Key mode: 0 press, 1 repeat, 2 to 6 long press | `33 k m` |
 | `C1`, `C2`, `C5`, `C6` | Panel key learning, key id, read and write table | `C3`, `C5` |
 | `0B 03 n`, `0B 05 n` | Brightness 0 to 100, gain 0 to 3 | `0B 04 n`, `0B 06 n` |
-| `7E 00 hi lo` | Shutdown delay in seconds, big-endian. An ignition loss counts only after this time, up to 1 s later. Zero means the normal 0.5 s. PB6 and PC13 stay on meanwhile, but PA13 mutes on the second one-second tick ([the original differs](../docs/comparison.md#differences-in-the-lighting-and-ignition-options)). Low-supply protection stays active | `7E 02 hi lo` |
+| `7E 00 hi lo` | Shutdown delay in seconds, big-endian. An ignition loss counts at the first one-second tick after this time. PB6 and PC13 stay on and ignition on is reported meanwhile. PA13 mutes for the last 4 s, so at once with a delay of 4 s or less, and returns 3.9 s after the line does. Low-supply protection stays active | `7E 02 hi lo` |
 | `0C 00 01` | Ignore the physical reverse input | Echo |
-| `0C 0B 01` | Start-stop: an ignition loss counts only after 1.7 s. The sound still goes off after about 0.7 s | Echo |
+| `0C 0B 01` | Start-stop: `01 00 00 31` is reported until PC13 is dark, 1.1 s after the ignition loss counts, then `01 00 00 32`. Nothing else changes | Echo |
 | `0C 0D 00` | PC14 goes low on the third one-second tick after camera exit (about 2–3 s). `0C 0D 01`, the default, keeps it on while running | Echo |
-| `0C 0F 01`, or `01 00 DC` (`DB` clears it) | Reverse and the camera no longer switch PC13. The original also ignores PB11 and `97` | Echo |
+| `0C 0F 01`, or `01 00 DC` (`DB` clears it) | PB11, `97`, reverse, the camera and soft off no longer switch PC13. It is on after power-up and wake, `C7` and `C6` switch it, and losing the ignition or supply still turns it off | Echo |
 | `06 23`–`26` | Start hour, start minute, end hour, end minute for `97`. Default 19:00 through 06:59 | Echo |
 | `0A`, `61`, `B6` | Stored options without a known effect, except bit 6 of `0A` | Echo |
 | `67 a b c`, `E9 …` | Adapter baud rate, data to the adapter | `67`, received data as `E9` |
@@ -185,9 +185,12 @@ Source codes are hexadecimal. Gain overrides use the **reported** value in the s
 | `01 00 C5`, `C4` | Camera on, off | `01 00 23 03`, `01 00 23 02` |
 
 - Unless `0C 0F 01` is set, camera changes reapply and report the lighting request from PB11 or the schedule.
-- With `97`, PC13 stays lit until the host supplies time via `0D`, then follows the window. PB11 also lights it outside the window, which the original does not do. The mode survives soft off, host power cycles and sleep. Only `96` or a restart of this controller ends that.
+- With `97`, PC13 follows the window and ignores PB11. The clock starts at 00:00 until the host sends `0D`. The mode survives soft off, host power cycles and sleep. Only `96` or a restart of this controller ends that.
 - Without `97` the panel goes dark 1 s after a soft off or power-cycle request, together with the shutdown.
-- With the ignition or supply lost, a panel the host lit goes dark after about 1.6 s and returns with the power.
+- With the ignition or supply lost, a panel the host lit goes dark 1.1 s after the loss counts and returns with the power.
+- The source and a call are kept over ignition off, suspend, soft off and a host power cycle. A call is reported as held (`01 00 00 11`) when the panel goes dark and resumed (`01 00 00 10`) when it returns. In the state report `01 00 00 10` then stands in for `01 00 04 n`.
+- With the idle source, `01 A1 02 5A` follows 0.1 s after the panel goes dark, the notice `01 A1 50 05` restarts 1.3 s after the state report, and soft off and a host power cycle take 2 s longer.
+- The first state report after the host was without power includes the clock, `0D` and six bytes, just before `01 00 96 n`. The date does not advance at midnight.
 - 2.5 s after reverse ends the source is reported again (`01 00 04 n`), or `01 00 00 10` if a call is on. A reverse shorter than 2.5 s is followed by the same report, 2.5 s after its last change. `01 00 23 03` repeats every 0.1 s while reverse lasts.
 - A short press on a steering key is reported 40 ms after it is recognized.
 

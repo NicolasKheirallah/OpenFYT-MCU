@@ -50,16 +50,15 @@ These are in the stock disassembly, but no test made them do anything visible. T
 - **Behavior that depends on an unconfirmed stored mode value.** The stock disassembly branches on the values `7`, `11`, `22` and `23`–`28`. Setting `61 a b` to these values changed nothing in the tests, and there is no evidence that stock runs vehicle-protocol logic inside the MCU or that `61` sets this value. OpenFYT stores and echoes `61` like stock (and offers optional user-configured CAN profiles and signal rules via `F5`, off by default).
 - **Messages to the host that OpenFYT never sends:** `01 07 20 n`, `01 07 30 n`, `01 38 50 n` and `01 38 60 40`.
 - **Other option bits.** Exhaustive disassembly of `2026.07.21` confirms that only five option bits are ever read anywhere in the binary: `0A` bit 6 (`0x20000C50`: `0x08002570`, `0x08002680`, `0x0800288E`), `0C` bit 0 (`0x20000C54`: `0x08008E5C`), and `0C` bits 11, 13 and 15 (`0x20000C58`: `0x08003074`, `0x08002366`, `0x0800902E`, `0x080074A6`). The remaining 19 bits (`0C` bits 1–10, 12, 14 and `0A` bits 0–5, 7) are never read by any instruction outside flash load/save and command echo. OpenFYT implements all five active bits and stores and echoes the rest, matching stock.
-- **Opcodes `74` and `E4`.** OpenFYT stores their arguments in RAM and does nothing else with them. Disassembly of the stock binary shows neither touches `USART2`, so they are not CAN-box commands. `74` (`0x0800AFCC`) takes three argument bytes, branches on the first (8 cases) and splits a 16-bit value into hours, minutes and seconds by repeated division by 60, storing the result in RAM at `0x20000BE0`. `E4` (`0x080098F2`) handles sub-codes `CC`–`CF` and updates a RAM structure at `0x20000B9C`. Their purpose is inferred only (they look like time and display state for the host), and no test or capture has shown an effect at a pin or on the host link.
+- **Opcodes `74` and `E4`.** OpenFYT accepts and ignores both. Disassembly of the stock binary shows neither touches `USART2`, so they are not CAN-box commands. `74` (`0x0800AFCC`) takes three argument bytes, branches on the first (8 cases) and splits a 16-bit value into hours, minutes and seconds by repeated division by 60, storing the result in RAM at `0x20000BE0`. `E4` (`0x080098F2`) handles sub-codes `CC`–`CF` and updates a RAM structure at `0x20000B9C`. Their purpose is inferred only (they look like time and display state for the host), and no test or capture has shown an effect at a pin or on the host link.
 
 Opcodes `40`, `42` and `43` also appear in the stock command table, but their handlers (`0x08002180`, `0x08002182`, `0x08002184`) are empty `bx lr` stubs with no CAN or other side effects.
 
 ### Smaller differences
 
-- Stock remembers over an ignition cycle that the host chose the idle source, and resumes the notice `01 A1 50 05` once the host is up. OpenFYT resumes it when the host selects the idle source again.
-- With the idle source selected, stock sends one `01 A1 02 5A` at soft off and at ignition off, and mutes again for 1.9 s on a second `01 00 00`. OpenFYT does neither.
-- Stock sends the reply `01 01 10 00` to the idle source twice. OpenFYT sends it once.
-- Stock sends its clock (`0D` + 6 bytes) once after a full power cycle of the host. OpenFYT sends none.
+- When `7F` arrives within the first 3 s after ignition off, stock asks the host to suspend about 3 s after it recognized the ignition loss. OpenFYT asks 1.4 s after `7F`, 0.2 to 0.8 s sooner in the model.
+- When PB11 is released after `C6` already switched PC13 off, stock reports `01 00 12 00` once more. OpenFYT may leave this repeat out.
+- A second `01 00 00` gets the full state again. Stock stays silent.
 - After a silent host, stock spaces its retries further apart. OpenFYT makes the same number of retries, sooner.
 - The infrared words for `01 09 16`–`23` are copied from what stock emits. They have not been tried against a receiver.
 
@@ -72,7 +71,8 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 | Feature | Stock | OpenFYT |
 |---|---|---|
 | Ignition and reverse inputs, debounce | Yes | Same |
-| Shutdown delay `7E 00 hi lo`, in seconds | Holds PB6, PC13 and the ignition-off reports. PA13 mutes 4 s before hold end | Same |
+| Ignition loss | Counts at the first one-second tick, but not within 0.5 s | Same |
+| Shutdown delay `7E 00 hi lo`, in seconds | Holds PB6, PC13 and the ignition-off reports. PA13 mutes for the last 4 s of the hold | Same |
 | Start-stop `0C 0B 01` | Delays only the ignition-off report `01 00 00 32` until PC13 goes dark | Same |
 | Ignore the reverse input `0C 00 01` | Yes | Same |
 | PF6 and PF7 (probably turn signals), reported each second as `01 00 17 n` | Yes | Same |
@@ -173,7 +173,7 @@ The full list with reasons is in the [specification](../specifications/head-unit
 - The amplifier comes on 6.5 s after the state request; stock varies from 6 to 7 s.
 - Just after a start, a short ignition loss returns the sound with the panel.
 - The first infrared code after a start has its leading edge.
-- No clock frame is sent.
+- The clock frame `0D` is sent once after a host power cycle, as stock does.
 - A frame that does not fit the transmit buffer is dropped whole and counted.
 
 ## What OpenFYT adds

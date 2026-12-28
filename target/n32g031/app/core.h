@@ -304,7 +304,7 @@ typedef struct {
     uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
     uint16_t acc_back_ms;
     uint8_t camera_ticks;
-    bool camera_power_off, acc_hold_mute, losing;
+    bool camera_power_off, acc_hold_mute, losing, acc_held;
     bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
     bool paused;                                /* The call or idle source is suspended until the panel returns. */
     bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
@@ -328,10 +328,6 @@ typedef struct {
     uint8_t tx[TX_SIZE];
     uint8_t bus_rx[BUS_RX_SIZE], bus_tx[BUS_SIZE];
     uint8_t bus_end_bits[BUS_RX_SIZE/8+1];      /* One bit for each length of the waiting data at which a frame in it may end. */
-    /* Stock opcodes 74 and E4, kept as state only (see docs/comparison.md). Nothing is sent or driven. */
-    uint8_t media_raw[8][2];                    /* Arguments of 74 sub-code 1..8. */
-    uint8_t media_time[2][3];                   /* 74 sub-codes 1 and 2: hours, minutes, seconds. */
-    uint8_t e4_arg[4][8], e4_len[4];            /* E4 sub-codes CC..CF: last arguments. */
 } Core;
 enum { HEARD_UP=1, HEARD_INIT=2, HEARD_STATE=4, HEARD_SETTING=8, HEARD_OTHER=16 };
 
