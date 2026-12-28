@@ -299,7 +299,7 @@ static bool learned(const uint8_t *key) {
     for(unsigned i=0;i<CHANNELS;++i) if(key[i]!=NONE) return true;
     return false;
 }
-static uint8_t distance(const uint8_t *a, const uint8_t *b) {
+__attribute__((noinline)) static uint8_t distance(const uint8_t *a, const uint8_t *b) {
     uint8_t worst=0;
     for(unsigned i=0;i<CHANNELS;++i) { uint8_t d=apart(a[i],b[i]); if(d>worst) worst=d; }
     return worst;
@@ -561,7 +561,7 @@ APART static void announce(Core *c) {
 void ask_reboot(Core *c) {
     if(!c->reboot) { c->reboot=true; c->reboot_at=c->now; amp_off(c); }
 }
-static void alive(Core *c) { c->alive=true; c->cycles=0; }
+__attribute__((noinline)) static void alive(Core *c) { c->alive=true; c->cycles=0; }
 /* Nothing on the panel to wait for: it is on, the host controls it, or the camera has it. */
 bool settled(const Core *c) { return c->panel_on || c->ready || c->reverse; }
 void lag(Core *c) { c->mute_at=c->now; c->lagging=true; }
@@ -913,7 +913,7 @@ void core_saved(Core *c, bool ok) {
     }
 }
 void core_confirmed(Core *c, bool ok) { send2(c,0xF4,4,ok ? 0 : 1); }
-APART static void send_audio_trace(Core *c) {
+static void send_audio_trace(Core *c) {
     uint8_t data[AUDIO_TRACE];
     send(c,0xF4,data,audio_trace(c,data));
 }
@@ -995,7 +995,7 @@ APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
     }
 }
 /* What a frame tells about the host. Our own tools' requests tell nothing. */
-APART static uint8_t heard_in(uint8_t op, const uint8_t *p, unsigned n) {
+static uint8_t heard_in(uint8_t op, const uint8_t *p, unsigned n) {
     if((op>=0xF0 && op<=0xF6) || op==0xEB) return 0;
     if(op!=0x01) switch(op) {
     case 0x06: case 0x0A: case 0x0B: case 0x0C: case 0x32: case 0x61: case 0x67: case 0x7E: case 0x7F: case 0xB6:
@@ -1130,7 +1130,7 @@ static void enqueue_baud(Core *c, uint32_t target) {
 }
 void core_prompt(Core *c) { ev0(c,0x21); }
 /* p holds n argument bytes. Each case checks the arguments that it reads. */
-APART static void power_mgr_cmd(Core *c, const uint8_t *p, unsigned n) {
+static void power_mgr_cmd(Core *c, const uint8_t *p, unsigned n) {
     uint8_t reply[PWR_REPLY_MAX];
     bool dirty=false;
     unsigned rlen=power_command_f6(c,p,n,reply,veh_moving(c),&dirty);
@@ -2184,7 +2184,7 @@ static void every_second(Core *c) {
     if(slot==0) ev(c,6,brake_state(c));
     if(slot==2) { ev(c,5,0xF2); ev(c,0xD1,c->in.supply); ev(c,0xD2,c->in.light); }
 }
-APART static void input_changes(Core *c) {
+static void input_changes(Core *c) {
     const Policy *pol=&c->set.policy;
     if(c->now>=3000u) c->started_long=true;
     if((pol->flags&POLICY_HW_RECOVERY) && !c->started_long) {

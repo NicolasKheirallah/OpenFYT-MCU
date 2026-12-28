@@ -459,7 +459,7 @@ __attribute__((noinline)) static void slow_down(void) {
     rcc[5]&=~0x1000u; rcc[6]&=~0x6000u; rcc[7]&=~0x00020012u;
     tick_setup(8000);
 }
-__attribute__((noinline)) static void speed_up(void) {
+static void speed_up(void) {
     volatile uint32_t *ex=mmio(0x40010400u);
     uint32_t bits=(1u<<15)|(1u<<10);
     ex[0]&=~bits; ex[5]=bits;
