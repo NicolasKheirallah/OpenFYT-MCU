@@ -650,10 +650,14 @@ class Machine:
             self.step()
 
     def take(self):
-        """Return complete host frames sent since the previous call."""
+        """Return complete host frames sent since the previous call. One still arriving stays for the next."""
         out, junk = frames(self.sent)
-        self.sent.clear()
-        self.junk = junk
+        at = junk.rfind(b'\x88')
+        rest = junk[at:] if at >= 0 else b''
+        arriving = (rest[:2] in (b'\x88', b'\x88\x55') and self.sent.endswith(rest) and
+                    (len(rest) < 4 or len(rest) < 5 + int.from_bytes(rest[2:4], 'big')))
+        self.sent[:] = rest if arriving else b''
+        self.junk = junk[:at] if arriving else junk
         return out
 
 

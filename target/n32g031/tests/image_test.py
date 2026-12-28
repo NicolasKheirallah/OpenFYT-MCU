@@ -370,6 +370,20 @@ def battery_guard_asleep():
     return 'off after %.1f s low, %.1f s without a measurement' % (low / 1000, dead / 1000)
 
 
+def message_in_two_reads():
+    """The emulator must not lose a message that is only half sent when the test looks."""
+    whole = bytes.fromhex('88 55 00 04 01 00 89 55 d9')
+    for cut in range(1, len(whole)):
+        m = machine()
+        m.sent += whole + whole[:cut]
+        assert m.take() == [b'\x01\x00\x89\x55'] and not m.junk, cut
+        m.sent += whole[cut:] + whole
+        assert m.take() == [b'\x01\x00\x89\x55'] * 2 and not m.junk and not m.sent, cut
+    m.sent += whole[:6] + whole                         # Cut off for good, for example by a reset.
+    assert m.take() == [b'\x01\x00\x89\x55'] and m.junk == whole[:6] and not m.sent
+    return ''
+
+
 def light_after_short_sleep():
     """The light itself returns, not only the setting, which did not change while the timers were off."""
     m = ready(machine())
@@ -391,7 +405,7 @@ def light_after_short_sleep():
     return 'back to %d of 320' % before
 
 
-tests = [size_budget, sleeps, host_serial_wake, battery_guard_asleep, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
+tests = [size_budget, sleeps, host_serial_wake, battery_guard_asleep, message_in_two_reads, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')
