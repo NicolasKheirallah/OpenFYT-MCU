@@ -4,6 +4,10 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 ## [Unreleased]
 
+### Added
+- **Experimental build for `L6315` (UIS7862, TS10) units with the `N32G031`:** `build.py --platform L6315`, emulator only. It adds that original's cut-off at a high supply, skips the settings import, and writes `mcuall6315.bin`. Steering keys do not work with that unit's Android app yet. See the [user guide](../../docs/user-guide.md#l6315-head-units-uis7862-ts10).
+- `bench.py` reads `mcuall6315.bin`, checks sticks for `lsec6315update`, and refuses to stamp a build with an original of the other platform.
+
 ### Closer to the stock 2026.07.21 firmware (host tests and emulator only, never run on a unit)
 
 **Check before flashing:** options that were only stored before now act. A saved `7E` delay, `0C` option or `97` changes how the unit behaves after the update. With `97`, PC13 is dark outside the time window, by default from 07:00 to 19:00.

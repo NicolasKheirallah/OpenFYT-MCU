@@ -23,6 +23,11 @@
 #define FEATURE_AUDIO_LOG 1                      /* F4 09 and 0A: sound timeline and counters. */
 #endif
 
+/* The head-unit platform, set by build.py --platform. Zero is L7870 (UIS7870), one is L6315 (UIS7862, TS10). */
+#ifndef PLATFORM_L6315
+#define PLATFORM_L6315 0
+#endif
+
 /* The answer to F4 02. A bit that stands for several requests is clear if any of them is missing. */
 #define FEATURE_BITS (0x00FFFFFFu \
     & ~(FEATURE_MACROS ? 0u : 1u<<14) \

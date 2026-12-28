@@ -11,6 +11,8 @@ enum { KEYS=18, CHANNELS=6, PANEL_ROWS=2, PANEL_KEYS=14, MACROS=8, CAN_RULES=6, 
 /* Supply converter levels: the original's thresholds, and the highest that a setting may reach.
  * A healthy battery (12 V reads about 136) must always count as recovered. */
 enum { SUPPLY_LOW=64, SUPPLY_OK=70, SUPPLY_LOW_MAX=105, SUPPLY_OK_MAX=115 };
+/* The L6315 original also stops at a high supply: from 168, until 162 or less. The L7870 one has no such limit. */
+enum { SUPPLY_HIGH=168, SUPPLY_HIGH_OK=162 };
 
 /* OpenFYT extended policy (24 bytes; defaults keep 100% stock-identical behavior). */
 typedef struct {
@@ -236,6 +238,7 @@ typedef struct {
     bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
     bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */
     bool bus_run;                               /* The vehicle bus started this run, not the ignition. */
+    bool supply_high;                           /* Core.low stands for a high supply. L6315 only. */
     bool host_wake_hold;                        /* PA10 wake: table commands wait for ACC settle. */
     uint16_t adc_filt_q8, adc_fault_cnt, low_batt_events;
     uint16_t ig_transitions, door_events, crank_count, crank_last_ms, crank_max_ms;

@@ -2,6 +2,8 @@
 
 OpenFYT MCU is an open-source replacement microcontroller firmware and host simulation suite for FYT UIS7870 (`L7870`) automotive head units built around the Nations `N32G031` (ARM Cortex-M0, 64 KiB flash, 8 KiB SRAM).
 
+There is also an experimental build for UIS7862 (`L6315`, TS10) units with the same controller, with [known gaps](docs/user-guide.md#l6315-head-units-uis7862-ts10).
+
 It is designed to work with the stock FYT Android services and the resident bootloader, and adds a start-up integrity check, automatic trial-mode rollback, crank-dip ride-through, closed-loop fan control, live hardware diagnostics, and a documented host extension protocol.
 
 ## Warnings: read before flashing

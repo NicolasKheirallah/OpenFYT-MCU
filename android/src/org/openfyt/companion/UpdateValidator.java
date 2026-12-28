@@ -155,6 +155,10 @@ public final class UpdateValidator {
             out.add("This version is already installed");
             return out;
         }
+        String instPlatform = platformOf(installed), candPlatform = platformOf(candidate);
+        if (instPlatform != null && candPlatform != null && !instPlatform.equals(candPlatform)) {
+            out.add("Wrong head unit: installed " + instPlatform + " vs file " + candPlatform + ". Do not flash this file");
+        }
         String instBranch = branchOf(installed), candBranch = branchOf(candidate);
         if (instBranch != null && candBranch != null && !instBranch.equals(candBranch)) {
             out.add("Variant mismatch: installed " + instBranch + " vs file " + candBranch);
@@ -169,6 +173,12 @@ public final class UpdateValidator {
             out.add("Downgrade detected: " + candDate + " is older than installed " + instDate);
         }
         return out;
+    }
+
+    /** The part after _53_, such as L7870 or L6315, or null. */
+    static String platformOf(String ver) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("_53_(L\\d{4})_").matcher(ver);
+        return m.find() ? m.group(1) : null;
     }
 
     /** The part before _53_, such as NOR or SHTU, or null. */

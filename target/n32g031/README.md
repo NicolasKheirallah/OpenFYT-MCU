@@ -13,6 +13,7 @@ Needs Clang 23 (the version from Ubuntu 24.04 makes an image over the size limit
 ```sh
 python3 build.py out
 python3 build.py out-shtu --variant SHTU --e60
+python3 build.py out-l6315 --platform L6315       # UIS7862 (TS10), experimental
 python3 tests/image_test.py out/openfyt.bin
 python3 tests/control_test.py out/openfyt.bin out/Stm32ud.bin
 python3 bench.py inspect-update out/Stm32ud.bin
@@ -36,6 +37,8 @@ python3 bench.py stamp-variant out/Stm32ud.bin --match-stock /path/to/stock/Stm3
 cmake -S ../.. -B ../../build-m0 -DOPENFYT_EMULATE=ON \
   -DOPENFYT_ORIGINAL_HEX=/path/to/original.hex -DOPENFYT_ORIGINAL_UPDATE=/path/to/original/Stm32ud.bin
 ```
+
+`--platform L6315` defines `PLATFORM_L6315` and also writes `mcuall6315.bin`. Read [what does not work there](../../docs/user-guide.md#l6315-head-units-uis7862-ts10) first.
 
 ## Leave parts out
 
@@ -106,7 +109,7 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 | app/audio.c | Audio options, gain, amplifier state, timeline and counters |
 | app/power_mgr.c | All power decisions: the state machine, the supply monitor, retained power, profiles, sleep policy, calibration, `0xF6` protocol |
 | app/core_internal.h | What core.c and power_mgr.c share |
-| app/parts.h | Which optional parts are included, and the `F4 02` bits |
+| app/parts.h | The platform, which optional parts are included, and the `F4 02` bits |
 | app/store.c | Settings log in four flash pages (`0x0800E000`–`0x0800E7FF`) |
 | app/preset.c, presets.py, settings.example.json | Settings built into the image |
 | app/import.c | One-time, read-only import of original settings from `0x0800F000` |
