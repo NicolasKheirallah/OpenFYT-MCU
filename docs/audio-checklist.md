@@ -62,7 +62,8 @@ The [controller](../target/n32g031/app/core.c) owns the GPIO decisions. The [aud
 - [x] Silence diagnostics, millisecond timeline, replay, counters, installation profiles, audio backup and restore, gain by source, reverse and call, and optional mute around gain transitions.
 - [x] Foreground Android reverse ducking requests transient audio focus. It leaves the system volume setting untouched. Device behavior depends on focus policy and the media player.
 - [ ] Test live Android focus with music, spoken navigation, calls, a player that pauses, manual volume changes, focus denial, disconnect and foreground loss. Verify USB detach during both configuration writes and compare the next live read with the intended edits.
-- [ ] Measure gain direction, output voltage, clipping, noise and transitions with an appropriate load. Until then retain G0–G3 labels. No automatic increase in volume is implied by a code.
+- [x] Find out what `0B 05` does. It is the LCD panel's AVDD supply, not a gain, so the gain options no longer act.
+- [ ] Measure output voltage, clipping, noise and transitions with an appropriate load. No automatic increase in volume is implied by a code.
 - [ ] Identify actual amplifier fault, current and temperature feedback before enabling protection based on those readings. Supply ADC and SoC temperature do not measure those quantities.
 - [ ] Identify the codec or DSP, owning service, routing and supported controls before implementing EQ, balance, fader, crossovers, subwoofer controls, timing, limiting or microphone processing. The existing source and GPIO interfaces do not provide those operations.
 

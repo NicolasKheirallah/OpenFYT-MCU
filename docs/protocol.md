@@ -25,7 +25,7 @@ Host link parameters: `115200 8N1` on `USART1` (`PA9` MCU TX, `PA10` MCU RX).
 |---|---|---|
 | `0xF0` | Host -> MCU -> Host | Health, uptime, stack headroom, storage state, and trial status |
 | `0xF1` | Host -> MCU -> Host | Policy read (`00`), one byte (`01`), all bytes (`04`), SoC temperature (`02`), RGB (`03`), user mute (`05`), host vehicle state (`06`) |
-| `0xF2` | Host -> MCU -> Host | Live 10-channel ADC, GPIO, backlight, SoC temp, and UART2 error snapshot |
+| `0xF2` | Host -> MCU -> Host | Live 10-channel ADC, GPIO, panel supply, SoC temp, and UART2 error snapshot |
 | `0xF3` | Host -> MCU -> Host | Fault `PC`/`LR`, UART2 errors, and 24-entry event black-box log |
 | `0xF4` | Host -> MCU -> Host | Maintenance: policy reset (`01`), features (`02`), clear CAN counts (`03`), confirm image (`04`), status (`05`), macros (`06`/`07`), raw settings (`08`), audio trace (`09`), audio counters (`0A`), audio options (`0B`/`0C`) |
 | `0xF5` | Host -> MCU -> Host | CAN-bus extension: status (`00`), live tap (`01`), bench inject (`02`), config read/write (`03`/`04`), filter/rule CRUD (`05`/`06`), reset (`07`), auto-baud (`08`), loopback self-test (`09`) |
@@ -90,7 +90,7 @@ A valid change is saved 2 seconds after the last edit. While the ignition is on 
 **Response (5 bytes):** `F1 06 <flags> <speed_kmh> <illum_pct>`.
 
 Values reported via `F1 06` expire after 5 s without refresh:
-- Bit `0` (`VEH_NIGHT`): OR with physical illumination to activate night backlight floor and RGB night dimming.
+- Bit `0` (`VEH_NIGHT`): OR with physical illumination to activate RGB night dimming.
 - Bit `1` (`VEH_REVERSE`): OR with physical reverse wire to activate reverse camera/mute logic.
 - Bit `2` (`VEH_HANDBRAKE`): fail-closed AND with the physical handbrake wire (both must indicate parked for video to be allowed; clears automatically after 5 s of silence).
 - Bit `3` (`VEH_DOOR_DRIVER`): opening the driver door after ACC-off accelerates the suspend grace countdown (Retained Accessory Power).
@@ -131,13 +131,13 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `5` | `fan_off_c` | °C (`0..120`, `<= fan_on_c`) | `0` | Closed-loop fan OFF hysteresis threshold |
 | `6` | `mute_lead_ds` | `0.1 s` | `0` | Keeps the amplifier output (`PB13`) on this long after the sound is muted for ignition-off, low supply, soft off or a host restart. The mute itself does not come earlier. Stock turns the amplifier off `0.1 s` after the mute, or together with it on soft off and restart. A longer value than `18` wins. The next power state ends it in any case |
 | `7` | `unmute_lag_ds` | `0.1 s` | `0` (stock `0.9 s`) | Delay before `PB6` is unmuted. Applied once, not at every `01 AA 60`. With `0`, a sign of life from the host unmutes at once |
-| `8` | `night_floor` | Percent (`0..100`) | `0` (off) | Minimum backlight % when headlights are on (light reading below 116 turns night on, above 140 off) |
-| `9` | `fade_ms_10` | `10 ms` per 1% step (`0..50`) | `0` (instant) | Smooth backlight fade interval |
+| `8` | `night_floor` | `0..100` | `0` | **No effect.** Stored so that older policies stay valid. It raised `0B 03` at night, which is the LCD panel's VCOM voltage and not its brightness |
+| `9` | `fade_ms_10` | `0..50` | `0` | **No effect**, as `8`. It moved VCOM in steps |
 | `10` | `key_tol` | ADC count (`0..100`) | `0` (stock `25`) | Steering-wheel ladder match tolerance |
 | `11` | `dblclick_ds` | `0.1 s` (`0..50`) | `0` (off) | Double-click window for steering keys; second press emits `34 k 3` |
 | `12..14` | `rgb[0..2]` | `0..254` or `0xFF` | `0xFF, 0xFF, 0xFF` | Fixed RGB button levels (`rgb[0] == 0xFF` runs stock cross-fade) |
-| `15` | `rgb_night_pct` | Percent (`0..100`) | `0` (no dim) | Scales custom RGB at night (as for offset `8`) |
-| `16` | `flags` | Bitmask | `0x00` | Bit `0`: gamma backlight (`0x01`); Bit `1`: instant crank mute (`0x02`), held until the supply has been above the threshold for 0.3 s; Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: turn on `PB13` AMP_CON without `01 00 57` (`0x10`), 6.5 s after the host asked for the state, until the host sends `01 00 56`. The host's own setting is saved, this bit works in addition; Bit `5`: mute `PB6` in reverse (`0x20`). This also silences parking tones and navigation that play through the speakers. Lowering the volume instead is up to Android |
+| `15` | `rgb_night_pct` | Percent (`0..100`) | `0` (no dim) | Scales custom RGB at night: parking lights on, or a light reading below 116 until it is above 140 |
+| `16` | `flags` | Bitmask | `0x00` | Bit `0`: no effect (`0x01`), was gamma on VCOM; Bit `1`: instant crank mute (`0x02`), held until the supply has been above the threshold for 0.3 s; Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: turn on `PB13` AMP_CON without `01 00 57` (`0x10`), 6.5 s after the host asked for the state, until the host sends `01 00 56`. The host's own setting is saved, this bit works in addition; Bit `5`: mute `PB6` in reverse (`0x20`). This also silences parking tones and navigation that play through the speakers. Lowering the volume instead is up to Android |
 | `17` | `amp_on_ds` | `0.1 s` (`0..50`) | `0` (off) | Pop-free unmute delay after `PB13` AMP_CON turns ON |
 | `18` | `amp_off_ds` | `0.1 s` (`0..50`) | `0` (off) | Mutes first, then turns `PB13` AMP_CON OFF after this delay. Also applies when power goes, see `6` |
 | `19` | `temp_mute_ds` | `0.1 s` (`0..100`) | `0` (stock `2.9 s`) | `01 AA 71` PB6 duration. PA13 waits another 2.05 s. Overlapping timed PA13 mutes keep the latest deadline |
@@ -168,7 +168,7 @@ With flag bit `3` set, `2E`, `5A A5`, `A5 5A`, `AA 55`, `55 AA`, and configured 
 | `7..12` | 6 | `steering[0..5]` | Raw 6-channel steering-wheel ladder readings |
 | `13` | 1 | `dig_in` | Bit `0`: `acc`; `1`: `reverse`; `2`: `handbrake` (an unconnected wire reads as on); `3`: `PA13` audio mute is on (an output, kept here because `dig_out` is full) |
 | `14` | 1 | `dig_out` | Bit `0`: `supply`; `1`: `host_power`; `2`: `panel`; `3`: `acc_out`; `4`: `fan`; `5`: `unmute`; `6`: `amp`; `7`: `ant` |
-| `15` | 1 | `backlight` | Active backlight output percent (after fade and gamma) |
+| `15` | 1 | `panel_vcom` | LCD panel VCOM percent, as set by `0B 03`. Called `backlight` before |
 | `16` | 1 | `soc_temp` | Last SoC temperature received via `F1 02` (°C) |
 | `17..18` | 2 | `bus_errors` | Big-endian total `USART2` `ORE`/`FE`/`NE` error counter |
 | `19..20` | 2 | `bus_rx_bytes` | Big-endian total CAN-box bytes received on `USART2` (wraps after 65535) |
@@ -186,18 +186,18 @@ With flag bit `3` set, `2E`, `5A A5`, `A5 5A`, `AA 55`, `55 AA`, and configured 
 | `51..52` | 2 | `can_tx_dropped` | `E9` commands from Android that did not fit the transmit queue |
 | `53..54` | 2 | `can_damaged` | Frames dropped by the checksum filter |
 | `55` | 1 | `can_tx_pin` | `1` once `PA14` carries `USART2_TX` |
-| `56` | 1 | `gain` | Active audio gain setting (`0..3`, mirrored on `PF0`/`PF1`) |
+| `56` | 1 | `panel_avdd` | LCD panel AVDD step (`0..3`, on `PF0`/`PF1`), as set by `0B 05`. Called `gain` before |
 | `57` | 1 | `mute_reason` | Bitmask of active `PB6` mute causes (`0` = `PB6` on. `PA13` can still mute, see `dig_in` bit `3`; bit `0`: muted by the user, or waiting for the host, `1`: `temp_mute`, `2`: `crank_mute`, `3`: `rev_mute`, `4`: `amp_warming`, `5`: `amp_stopping`, `6`: `!on`/`!alive`, `7`: `unmute_lag`) |
 | `58` | 1 | `audio_flags` | Bit `0`: `user_muted`; `1`: `waiting_host`; `2`: `pa13_released`; `3`: `host_silent`; `4`: `beep_enabled`; `5`: `amp_saved`; `6`: `explicit_off`; `7`: `amp_released` |
 | `59` | 1 | `amp_state` | `0` off, `1` pending, `2` warming, `3` on, `4` stopping, `5` inhibited |
-| `60` | 1 | `source` | Active audio source byte (`0x0E` = none) |
-| `61` | 1 | `call` | `1` when Bluetooth/phone call active, `0` otherwise |
+| `60` | 1 | `source` | Active [source](../specifications/head-unit.md#sound-source) byte (`0x0E` = none) |
+| `61` | 1 | `standby` | `1` in standby (`01 00 1C`), `0` otherwise. Called `call` before. A phone call is source `07` |
 | `62..63` | 2 | `amp_remaining` | Big-endian milliseconds remaining on active amplifier transition timer |
 | `64..65` | 2 | `pa13_remaining` | Big-endian milliseconds remaining on `PA13` mute or debug-release timer |
 | `66` | 1 | `pa13_cause` | `0` clear, `1` debug, `2` power/dip, `3` host, `4` startup, `5` temporary, `6` source, `7` pulse, `8` reverse, `9` dip recovery |
 | `67` | 1 | `settings_state` | `0` clean, `1` dirty or awaiting board completion, `2` save failed. This reports global state and does not identify a particular transaction |
-| `68` | 1 | `gain_now` | Gain in use. It differs from `gain` while a source, a call or reverse has its own |
-| `69` | 1 | `mute_more` | Details of `mute_reason`. Bit `0`: gain change, `1`: source change (both also set bit `7` there), `2`: the mute after reverse still runs, `3`: the buzzer sounds (not a mute) |
+| `68` | 1 | `panel_avdd` | The same as `56`. Up to v0.5.0 it was `gain_now` and could differ |
+| `69` | 1 | `mute_more` | Details of `mute_reason`. Bit `0`: not used since the gain options are gone, `1`: source change (also sets bit `7` there), `2`: the mute after reverse still runs, `3`: the buzzer sounds (not a mute) |
 
 `F4 03` clears all CAN-box counts. The two byte counts at `19..22` are the low halves of the totals.
 
@@ -253,15 +253,15 @@ A run of the same sound event (`13` or `14`) keeps only its first and its latest
 ## `0xF4`: Safe maintenance
 
 - `F4 01`: resets the 24-byte OpenFYT `Policy` struct to its defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
-- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x00FFFFFF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` gamma/fade backlight, `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving bootloader interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`), `23` `0xF6` Intelligent Power Management (`F6 00`–`0C`). The mask above is that of a full build. `build.py --without` clears bit `23` for `power`, bits `18`, `19` and `21` for `can`, bit `14` for `macros` and bit `22` for `audio-log`, and the requests of that part then get no answer. Bits `14` and `22` cover several requests, so `F4 08`, `F4 0B` and `F4 0C` still work when they are clear.
+- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x00FFFFBF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` always `0` (was gamma and fade), `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving bootloader interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`), `23` `0xF6` Intelligent Power Management (`F6 00`–`0C`). The mask above is that of a full build. `build.py --without` clears bit `23` for `power`, bits `18`, `19` and `21` for `can`, bit `14` for `macros` and bit `22` for `audio-log`, and the requests of that part then get no answer. Bits `14` and `22` cover several requests, so `F4 08`, `F4 0B` and `F4 0C` still work when they are clear.
 - `F4 03`: clears the CAN-box counters in `F2` and lets the next bus error be logged again. Replies `F4 03 00`.
 - `F4 04` + image ID (4 bytes, from `F4 05`): two-step bench confirmation that ends trial mode for the running image. First call arms and replies `F4 04 02`; a matching second call within 5 s commits confirmation and replies `F4 04 00`, or `F4 04 01` if the ID differs, the supply is low, flash was not usable, or the record could not be written. Use only on a bench: it vouches for a host link that has not proven itself.
 - `F4 05`: status (23 bytes; older builds send 21). `F4 05` + image ID (4), reset flags (1), fault exception number (1), fault stack pointer (4), host UART overrun, framing and ring-overflow counts (2 each), fan mode (`0` manual, `1` automatic, `2` fail-safe), over-temperature flag (1), consecutive failed saves (1), successful flash saves since boot (2).
 - `F4 06`: the 8 steering-key macros, 4 bytes each.
-- `F4 07 <slot> <key> <trigger> <action> <arg>`: writes one macro. Replies `F4 07 <slot> <0 ok|1 refused>`. Triggers: `1` short, `2` long, `3` double. Actions: `0` free slot, `1` toggle mute, `2` fan (`arg` `0`/`1`, only without the automatic fan), `3` backlight (`arg` percent), `4` infrared code `arg`, `5` ignore, `6` report as key `arg`. Records with macros are stored in the long form described in [storage](storage.md).
+- `F4 07 <slot> <key> <trigger> <action> <arg>`: writes one macro. Replies `F4 07 <slot> <0 ok|1 refused>`. Triggers: `1` short, `2` long, `3` double. Actions: `0` free slot, `1` toggle mute, `2` fan (`arg` `0`/`1`, only without the automatic fan), `3` no effect (moved the panel's VCOM voltage before), `4` infrared code `arg`, `5` ignore, `6` report as key `arg`. Records with macros are stored in the long form described in [storage](storage.md).
 - `F4 08`: the stored settings as raw bytes, without the macros, CAN and audio options. The stock settings area itself cannot be read back over the link.
 - `F4 09`: the audio timeline. Replies `F4 09 01`, the time now in ms (4), the number of entries ever written (2), the count (1), then up to 40 entries, oldest first: time in ms (4), signal (1), new value (1). Kept in RAM only. The clock wraps after 49.7 days.
-- `F4 0A`: audio counters, 35 bytes: `F4 0A 01`, amplifier starts, stops, refused requests, crank mutes, gain changes (2 each), seconds with the amplifier on (4), present mute in ms (4), longest mute in ms (4), lowest supply reading while running (1) and at the last amplifier start (1), gain set (1), gain in use (1), ms since the amplifier came on (4), source (1), call (1). `F4 0A 01` as the request also clears them.
+- `F4 0A`: audio counters, 35 bytes: `F4 0A 01`, amplifier starts, stops, refused requests, crank mutes, panel AVDD changes (2 each), seconds with the amplifier on (4), present mute in ms (4), longest mute in ms (4), lowest supply reading while running (1) and at the last amplifier start (1), panel AVDD step (1), the same again (1), ms since the amplifier came on (4), source (1), standby (1). `F4 0A 01` as the request also clears them.
 - `F4 0B`: the 24 audio options below. Replies `F4 0B` + 24 bytes.
 - `F4 0C` + 24 bytes: writes all audio options at once. Replies `F4 0C 00`, or `F4 0C 01` and changes nothing if a value is out of range. `F4 01` does not reset them: write 24 zeros.
 
@@ -270,11 +270,11 @@ A run of the same sound event (`13` or `14`) keeps only its first and its latest
 | Signal | Value |
 |---|---|
 | `0`–`5` | Power state as in `F0`, ignition, low supply, crank mute, reverse, host ready |
-| `6`–`8` | Source, call, user mute |
+| `6`–`8` | Source, standby, user mute |
 | `9`, `10` | `mute_reason`, `mute_more` |
 | `11`, `12`, `15` | `PB6`, `PA13`, `PB13`: `0` low, `1` high, `2` released |
 | `13`, `14` | `pa13_cause`, `amp_state` |
-| `16`, `17` | Gain in use, buzzer |
+| `16`, `17` | Panel AVDD step, buzzer |
 | `32`, `33` | Amplifier command from the host, amplifier command refused because power is going |
 
 ### Audio options
@@ -283,10 +283,10 @@ All zero is the default and behaves like the original.
 
 | Offset | Field | Range | Meaning |
 |---|---|---|---|
-| `0..13` | `source_gain` | 7 pairs | Source, then gain + 1. Gain byte `0`: free place |
-| `14` | `call_gain` | `0..4` | Gain + 1 during a call. `0`: the common gain |
-| `15` | `reverse_gain` | `0..4` | Gain + 1 in reverse. Takes precedence over the other two |
-| `16` | `gain_mute` | `0..50` | Silence before and after a gain change, in 10 ms |
+| `0..13` | `source_gain` | 7 pairs | **No effect**, as are the next three. Stored so that older options stay valid. They switched `PF0` and `PF1`, the LCD panel's AVDD supply |
+| `14` | `call_gain` | `0..4` | No effect |
+| `15` | `reverse_gain` | `0..4` | No effect |
+| `16` | `gain_mute` | `0..50` | No effect |
 | `17` | `source_mute` | `0..100` | Silence on a source change, in 10 ms |
 | `18` | `amp_rest` | `0..100` | Shortest time the amplifier stays off, in 0.1 s |
 | `19` | `amp_start` | `0..150` | Start delay after the first valid state request, in 0.1 s. At `0` saved requests wait 6.5 s and a new `57` is honored from 4.5 s. A nonzero delay applies in full |

@@ -44,7 +44,7 @@ assert code == 0 and 'diag supply=' in text and 'bus_err=0' in text, text
 code, text = run(sim, 'blackbox')
 assert code == 0 and 'blackbox fault_pc=0x00000000' in text and 'events=' in text, text
 code, text = run(sim, 'features')
-assert code == 0 and 'features=0x00FFFFFF' in text, text
+assert code == 0 and 'features=0x00FFFFBF' in text, text
 code, text = run(sim, 'power-caps')
 assert code == 0 and 'power_caps proto=1 policy_ver=1 size=36' in text, text
 code, text = run(sim, 'power-policy')

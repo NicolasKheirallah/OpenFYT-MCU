@@ -55,7 +55,7 @@ Record measured bench current in every state before enabling long-duration sleep
 
 | State | Expected Rail State | Target / Pass Criterion | Measured (mA) |
 |---|---|---|---|
-| `RUNNING` (backlight 50%, idle audio) | `PB14=H, PB3=H, PC13=H` | Baseline reference | `[pending]` |
+| `RUNNING` (screen brightness 50%, no playback) | `PB14=H, PB3=H, PC13=H` | Baseline reference | `[pending]` |
 | `RETAINED_ACCESSORY` (`BALANCED`) | `PB14=H, PB3=H, PC13=H` | Similar to `RUNNING` | `[pending]` |
 | `FAST_SLEEP` (Android RAM retained) | `PB14=H, PB3=L, PC13=Hi-Z` | Record exact mA to size `fast_sleep_m` safely | `[pending]` |
 | `DEEP_SLEEP` (host supply removed) | `PB14=L, PB3=L, PC13=Hi-Z` | Must be low enough for multi-day parking (<15 mA target) | `[pending]` |

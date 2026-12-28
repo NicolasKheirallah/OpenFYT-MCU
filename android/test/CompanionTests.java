@@ -801,7 +801,7 @@ public final class CompanionTests {
         adb.setFytStatus("connected \"ok\"\nline2", true);
         adb.setSerialStatus("USB 115200", true);
         adb.setMcuVersion("OpenFYT-v0.5.0");
-        adb.recordFeatures(new OpenFytProtocol.FeatureInfo(0x00FFFFFFL, "v0.5.0"));
+        adb.recordFeatures(new OpenFytProtocol.FeatureInfo(0x00FFFFBFL, "v0.5.0"));
         adb.recordHealth(new OpenFytProtocol.HealthReport(1, 1, 3, 2, 0, 1024, 42, 0, 0, true, 1, 2, 20, 0), 1000L);
         byte[] adbF2 = new byte[58];
         adbF2[0] = (byte) 0xF2; adbF2[1] = 1; adbF2[2] = (byte) 140; adbF2[3] = (byte) 200;
