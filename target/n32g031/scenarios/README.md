@@ -14,7 +14,7 @@ Each line is `TIME COMMAND`, with time in milliseconds since the start. `#` star
 | `send HEX...` | One payload from the host |
 | `reset` | Controller restarts. Settings and inputs stay |
 | `expect power NAME` | off, supply, host, run, ask, confirm, settle, suspend, sleep, deep, wake |
-| `expect LINE on\|off\|released` | supply, host, key, a8, panel, acc, fan, sleep, sound (PB6), mute (PA13), amp, antenna, beep, gain0, gain1 |
+| `expect LINE on\|off\|released` | supply, host, key, a8, panel, acc, fan, sleep, sound (PB6), mute (PA13), amp, antenna, beep, avdd0 and avdd1 (PF0 and PF1) |
 | `expect sent HEX...`, `expect silent HEX...` | A complete payload was, or was not, sent |
 
 | Audio command | Meaning |
@@ -22,4 +22,4 @@ Each line is `TIME COMMAND`, with time in milliseconds since the start. `#` star
 | `trace audio on` or `trace audio off` | Record the initial state and each subsequent audio edge with a millisecond timestamp |
 | `expect mute_mask N` | Match the PB6 cause mask exactly, decimal 0 to 255 |
 
-[Audio example](audio.txt) covers debug handover, amplifier warm-up, repeated mute, reverse, gain, beep and a 530 ms dip. To replay a captured scenario, retain input commands and generated expectations in order and remove trace controls, power transition messages and the final summary. The scenario test checks both an unchanged replay and a deliberately inverted amplifier edge.
+[Audio example](audio.txt) covers debug handover, amplifier warm-up, repeated mute, reverse, the panel supply step, beep and a 530 ms dip. To replay a captured scenario, retain input commands and generated expectations in order and remove trace controls, power transition messages and the final summary. The scenario test checks both an unchanged replay and a deliberately inverted amplifier edge.

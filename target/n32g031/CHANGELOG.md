@@ -4,6 +4,11 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 ## [Unreleased]
 
+### Corrected from the vendor software (host tests and emulator only, never run on a unit)
+- **`0B 05` (PF0, PF1) and `0B 03` (PB4) are the LCD panel's AVDD and VCOM supplies, not audio gain and backlight.** Options that moved them by themselves are kept in the stored layout but do nothing: gain per source, in standby and in reverse, the mute around a gain change, gamma, fade, night floor and the backlight macro. The host's own commands work as in stock. `control.py audio-test` and the companion app no longer step the panel supplies, and `0xF4 02` bit `6` is now always `0` (`0x00FFFFBF` instead of `0x00FFFFFF`).
+- **Names settled from the vendor's Android service and kernel driver:** PB11 is the parking-light input, PF6/PF7 are the left and right turn signals, PC13 is the illumination output, PC14 is camera power, PB4 is VCOM and PF0/PF1 are AVDD. What was called a call is the standby source (`01 00 1C`). See [the head-unit specification](../../specifications/head-unit.md).
+- **Size:** 44,200 bytes with Clang (44,652 before) and 43,460 with GCC 16 (43,912 before), against a limit of 48,128.
+
 ### Added
 - **Experimental build for `L6315` (UIS7862, TS10) units with the `N32G031`:** `build.py --platform L6315`, emulator only. It adds that original's cut-off at a high supply, skips the settings import, and writes `mcuall6315.bin`. Steering keys do not work with that unit's Android app yet. See the [user guide](../../docs/user-guide.md#l6315-head-units-uis7862-ts10).
 - `bench.py` reads `mcuall6315.bin`, checks sticks for `lsec6315update`, and refuses to stamp a build with an original of the other platform.
@@ -12,9 +17,9 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 **Check before flashing:** options that were only stored before now act. A saved `7E` delay, `0C` option or `97` changes how the unit behaves after the update. With `97`, PC13 is dark outside the time window, by default from 07:00 to 19:00.
 
-- **Lighting:** PB11 (probably the headlight wire) switches PC13. `01 00 97` follows the window in `06 23`–`26`. `0C 0F 01` leaves PC13 to `C7` and `C6`.
+- **Lighting:** PB11 (parking-light input) switches PC13. `01 00 97` follows the window in `06 23`–`26`. `0C 0F 01` leaves PC13 to `C7` and `C6`.
 - **Ignition:** a loss counts at the first one-second tick, but not within 0.5 s, so up to 0.5 s later than before. The delay `7E` and start-stop (`0C 0B 01`) take effect.
-- **Inputs:** PF6 and PF7 (probably turn signals) are reported as `01 00 17 n`. `0C 00 01` ignores reverse. `0C 0D 00` cuts PC14 about 3 s after reverse.
+- **Inputs:** PF6 and PF7 (turn signals) are reported as `01 00 17 n`. `0C 00 01` ignores reverse. `0C 0D 00` cuts PC14 about 3 s after reverse.
 - **Sleep:** seven falling edges on PA10 wake the unit, behind the battery and wake-loop guards. `01 FC CF n` is sent as stock does.
 - **Kept over a shutdown:** the source, a call and the idle source. `01 A1 02 5A` follows when the panel goes dark with the idle source, and the clock `0D` is sent once after a host power cycle.
 - **Idle and call replies** go out twice, as in stock.

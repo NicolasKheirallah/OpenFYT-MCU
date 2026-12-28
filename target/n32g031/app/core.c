@@ -25,7 +25,7 @@ void power_policy_tidy(PowerPolicy *p) {
 }
 void settings_default(Settings *s) {
     static const uint8_t window[4]={19,0,7,0};
-    *s=(Settings){.mask=0x40, .bits={0,0x20}, .backlight=50, .tuple={2,0,0,255}, .baud={0,0x96,0}};
+    *s=(Settings){.mask=0x40, .bits={0,0x20}, .vcom=50, .tuple={2,0,0,255}, .baud={0,0x96,0}};
     fill((uint8_t *)s->steering,NONE,sizeof s->steering);
     fill((uint8_t *)s->panel,NONE,sizeof s->panel);
     for(unsigned i=0;i<4;++i) s->window[i]=window[i];
@@ -51,7 +51,7 @@ static bool policy_valid(const Policy *p) {
 static bool macro_valid(const uint8_t *m) {
     if(!m[2]) return true;
     return m[0]<KEYS && m[1] && m[1]<=TRIGGER_DOUBLE && m[2]<=MACRO_REMAP &&
-        (m[2]!=MACRO_REMAP || m[3]<KEYS) && (m[2]!=MACRO_BACKLIGHT || m[3]<=100) &&
+        (m[2]!=MACRO_REMAP || m[3]<KEYS) && (m[2]!=MACRO_VCOM || m[3]<=100) &&
         (m[2]!=MACRO_FAN || m[3]<=1);
 }
 static bool can_rule_valid(const uint8_t *r) {
@@ -64,7 +64,7 @@ static bool can_head_valid(const uint8_t *cc) {
         !(cc[3] & ~CAN_FLAGS_ALL) && cc[5]<=200;
 }
 bool settings_valid(const Settings *s) {
-    if(s->backlight>100 || s->gain>3 || !baud_ok(baud_of(s->baud))) return false;
+    if(s->vcom>100 || s->avdd>3 || !baud_ok(baud_of(s->baud))) return false;
     if(s->window[0]>23 || s->window[2]>23 || s->window[1]>59 || s->window[3]>59) return false;
     for(unsigned i=0;i<KEYS;++i) if(s->mode[i]>6) return false;
     if(!policy_valid(&s->policy) || !audio_options_valid(&s->audio) ||
@@ -239,13 +239,13 @@ void panel_refresh(Core *c) {
     c->panel_host=c->panel_wish=panel_request(c);
     ev(c,c->panel_host ? 0x13 : 0x12,0);
 }
-/* A call or the idle source pauses with the panel. Both outlast a sleep and a restart of the host. */
-static bool idling(const Core *c) { return !c->source && !c->call; }
+/* Standby or the DVD source (0, also the one after a start) pauses with the panel. Both outlast a sleep and a restart of the host. */
+static bool idling(const Core *c) { return !c->source && !c->standby; }
 static void idle_reply(Core *c) { event(c,1,0x10,0); }
 uint16_t play_pause(Core *c) {
     if(c->paused) return 0;
     c->paused=true;
-    if(c->call) ev0(c,0x11);
+    if(c->standby) ev0(c,0x11);
     if(!idling(c)) return 0;
     c->radio_at=c->now|1u;
     return T_IDLE_HOLD;
@@ -354,7 +354,7 @@ static void dispatch_key(Core *c, uint8_t key, uint8_t trigger) {
         switch(m->action) {
         case MACRO_MUTE: mute_toggle(c); break;
         case MACRO_FAN: if(!c->set.policy.fan_on_c) c->out.fan=m->arg ? PIN_HIGH : PIN_LOW; break;
-        case MACRO_BACKLIGHT: put(c,&c->set.backlight,m->arg); send2(c,0x0B,4,c->set.backlight); break;
+        case MACRO_VCOM: break;                  /* Retired: it moved the panel's VCOM voltage. */
         case MACRO_INFRARED: ir_enqueue(c,infrared_word(m->arg)); break;
         case MACRO_REMAP: send2(c,0x34,m->arg,trigger); break;
         default: break;
@@ -534,13 +534,13 @@ APART static void announce(Core *c) {
     ev(c,0x7A,s->can_opt);
     send(c,0x67,s->baud,3);
     const uint8_t states[][2]={
-        {0x15,0x0E}, {c->call ? 0 : 4,c->call ? 0x10 : c->source}, {0,1}, {0,c->host_silent ? 4 : 5},
+        {0x15,0x0E}, {c->standby ? 0 : 4,c->standby ? 0x10 : c->source}, {0,1}, {0,c->host_silent ? 4 : 5},
         {0x22,0}, {0x24,line(c,LINE_HANDBRAKE)}, {0x62,line(c,LINE_ANTENNA)}, {5,0xF2},
         {0x30,!c->beep_off}, {0x56,line(c,LINE_AMP)} };
     for(unsigned i=0;i<sizeof states/sizeof *states;++i) ev(c,states[i][0],states[i][1]);
     send_text(c,0xEF,"_ivd");
     send1(c,0xC0,1);
-    send2(c,0x0B,4,s->backlight); send2(c,0x0B,6,s->gain);
+    send2(c,0x0B,4,s->vcom); send2(c,0x0B,6,s->avdd);
     for(uint8_t i=0;i<KEYS;++i) { modes[2*i]=i; modes[2*i+1]=s->mode[i]; }
     send(c,0x33,modes,sizeof modes);
     for(uint8_t i=0;i<4;++i) send2(c,6,0x23+i,s->window[i]);
@@ -610,10 +610,10 @@ static void power_command(Core *c, uint8_t code) {
 }
 /* The silence of the idle source covers the change that ends it. */
 static void idle_left(Core *c) { if(c->silent && c->sound_due && c->quiet_why==QUIET_SOURCE) sound(c,T_RADIO_NEXT); }
-/* The host's sound source. Reported when it changes. Choosing one ends a call. */
-/* In reverse the original leaves the source, a call and a soft off alone. */
+/* The host's sound source. Reported when it changes. Choosing one ends standby. */
+/* In reverse the original leaves the source, standby and a soft off alone. */
 static void source(Core *c, uint8_t code) {
-    if(c->reverse || (c->source==code && !c->call)) return;
+    if(c->reverse || (c->source==code && !c->standby)) return;
     if(code==0) { idle_reply(c); idle_reply(c); }
     if(code==0x15) ev(c,0xFD,0x82);
     /* The original reports the radio a little after leaving the idle source. */
@@ -623,13 +623,13 @@ static void source(Core *c, uint8_t code) {
     c->source=code; ev(c,4,code);
     /* While the host stays idle the original keeps saying so. */
     c->idle_at=code ? 0 : (c->now+T_IDLE_FIRST)|1u;
-    if(c->call) { c->call=false; ev0(c,0x11); }
+    if(c->standby) { c->standby=false; ev0(c,0x11); }
 }
-/* Asks the host to return to what played before the call, which lasts until a source is chosen. */
-static void call_ended(Core *c) {
+/* Asks the host to return to what played before standby, which lasts until a source is chosen. */
+static void standby_ended(Core *c) {
     uint8_t was=c->source;
     c->source=0x0E; ev0(c,0x11);
-    if(was==0x0E || was==4) { c->call=false; ev(c,4,0x0E); return; }
+    if(was==0x0E || was==4) { c->standby=false; ev(c,4,0x0E); return; }
     ev(c,0x10,was==0x15 ? 0x0B : (uint8_t)((was&0xF0)*2+(was&0x0F)));
 }
 static bool host_parked(const Core *c) {
@@ -673,13 +673,13 @@ APART static void state_command(Core *c, uint8_t code) {
             if(c->resuming) c->host_back=true;
             else if(c->muted) { c->muted=false; lag(c); }
             ev0(c,3); return;
-        case 0x18: case 0x1B: if(!c->call) source(c,code==0x18 ? 8 : 0x0E); return;
-        case 0x1C:                               /* A call starts, or ends if there is one. */
+        case 0x18: case 0x1B: if(!c->standby) source(c,code==0x18 ? 8 : 0x0E); return;
+        case 0x1C:                               /* Standby starts, or ends if it is on. */
             if(c->reverse) return;
-            if(c->call) call_ended(c); else {
+            if(c->standby) standby_ended(c); else {
                 idle_left(c);
                 if(!c->source) c->radio_at=c->now|1u;
-                c->call=true; c->idle_at=0; ev0(c,0x10); ev0(c,0x10);
+                c->standby=true; c->idle_at=0; ev0(c,0x10); ev0(c,0x10);
             }
             return;
         default: break;
@@ -864,7 +864,7 @@ APART static void send_diag(Core *c) {
     static const uint16_t inputs[]={
         FIELD(AS_8,in.supply), FIELD(AS_8,in.light), FIELD(AS_8,in.panel[0]), FIELD(AS_8,in.panel[1]), FIELD(AS_8,in.knob) };
     static const uint16_t counts[]={
-        FIELD(AS_8,out.backlight), FIELD(AS_8,soc_temp),
+        FIELD(AS_8,out.vcom), FIELD(AS_8,soc_temp),
         FIELD(AS_16,health.bus_errors), FIELD(AS_LOW16,bus_rx_bytes), FIELD(AS_LOW16,bus_tx_bytes),
         FIELD(AS_CAP8,health.bus_ore), FIELD(AS_CAP8,health.bus_fe), FIELD(AS_CAP8,health.bus_ne), FIELD(AS_CAP8,health.bus_ovf) };
     /* Appended later. Readers of the first 29 bytes are not affected. */
@@ -872,7 +872,7 @@ APART static void send_diag(Core *c) {
         FIELD(AS_16,health.bus_ore), FIELD(AS_16,health.bus_fe), FIELD(AS_16,health.bus_ne), FIELD(AS_16,health.bus_ovf),
         FIELD(AS_32,bus_rx_bytes), FIELD(AS_32,bus_tx_bytes), FIELD(AS_32,bus_sent),
         FIELD(AS_16,bus_rx_dropped), FIELD(AS_16,bus_tx_dropped), FIELD(AS_16,bus_bad),
-        FIELD(AS_8,health.bus_tx_on), FIELD(AS_8,set.gain), FIELD(AS_8,mute_reason) };
+        FIELD(AS_8,health.bus_tx_on), FIELD(AS_8,set.avdd), FIELD(AS_8,mute_reason) };
     uint8_t d[58+AUDIO_DIAG-1], *to=d;
     *to++=1; to=PACK(c,to,inputs);
     for(unsigned i=0;i<CHANNELS;++i) *to++=c->in.steering[i];
@@ -1195,8 +1195,8 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x0A: if(n<1) break; put(c,&s->mask,p[0]); send3(c,0x0A,p[0],0,0); break;
     case 0x0B:
         if(n<2) break;
-        if(p[0]==3 && p[1]<=100) { put(c,&s->backlight,p[1]); send2(c,0x0B,4,p[1]); }
-        else if(p[0]==5 && p[1]<4) { put(c,&s->gain,p[1]); send2(c,0x0B,6,p[1]); }
+        if(p[0]==3 && p[1]<=100) { put(c,&s->vcom,p[1]); send2(c,0x0B,4,p[1]); }
+        else if(p[0]==5 && p[1]<4) { put(c,&s->avdd,p[1]); send2(c,0x0B,6,p[1]); }
         break;
     case 0x0C: {
         if(n<2 || p[0]>15) break;
@@ -1988,22 +1988,10 @@ static bool running_until(const Core *c, uint32_t *until) {
     if(*until && (int32_t)(c->now-*until)>=0) *until=0;
     return *until!=0;
 }
-/* A gain change can wait behind a mute. While the sound is off anyway it happens at once. */
-APART static bool gain_step(Core *c) {
-    uint8_t want=audio_gain(c);
-    uint32_t wait=c->set.audio.gain_mute_10ms*10u;
-    if(want==c->gain_now) c->gain_from=0;
-    else if(!wait || c->power!=PWR_RUN) c->gain_now=want;
-    else if(!c->gain_from && c->out.unmute==PIN_HIGH) c->gain_from=(c->now+wait)|1u;
-    else if(!running_until(c,&c->gain_from)) { c->gain_now=want; c->gain_until=(c->now+wait)|1u; }
-    bool settling=running_until(c,&c->gain_until);
-    return c->gain_from || settling;
-}
 APART static void outputs(Core *c) {
     const Policy *pol=&c->set.policy;
     Outputs *out=&c->out;
     bool on=audio_up(c);
-    bool gain_mute=gain_step(c);
     if(c->amp_off_at && !audio_amp_resting(c)) c->amp_off_at=0;
     if(c->power==PWR_RUN) {
         bool rev_eff=audio_reverse(c);
@@ -2047,7 +2035,6 @@ APART static void outputs(Core *c) {
         bool rev_lag=running_until(c,&c->reverse_until) && !rev_mute;
         bool source_mute=running_until(c,&c->source_until);
         uint8_t more=0, reason=0;
-        if(gain_mute) more|=MORE_GAIN;
         if(source_mute) more|=MORE_SOURCE;
         if(rev_lag) more|=MORE_REVERSE_LAG;
         c->mute_more=more;
@@ -2062,7 +2049,7 @@ APART static void outputs(Core *c) {
             uint32_t t_unmute=pol->unmute_lag_ds ? (uint32_t)pol->unmute_lag_ds*100u : T_UNMUTE;
             c->lagging=age(c,c->mute_at)<t_unmute;
         }
-        if(c->lagging || gain_mute || source_mute) reason|=128;
+        if(c->lagging || source_mute) reason|=128;
         c->mute_reason=reason;
         Pin sound=c->mute_reason==0 ? PIN_HIGH : PIN_LOW;
         if(sound!=out->unmute) { out->unmute=sound; log_event(c,EVT_MUTE,c->mute_reason); }
@@ -2091,7 +2078,7 @@ APART static void outputs(Core *c) {
         out->panel=panel_on ? PIN_HIGH : PIN_LOW;
         if(c->paused && panel_on && !c->panel_ending && audio_up(c) && age(c,c->since)>=c->panel_wait) {
             c->paused=false;
-            if(c->call) ev0(c,0x10); else if(!c->source) { idle_reply(c); idle_reply(c); }
+            if(c->standby) ev0(c,0x10); else if(!c->source) { idle_reply(c); idle_reply(c); }
         }
     }
     /* At the first sign that power is going, before the filters agree, unless retained power will keep the sound. */
@@ -2108,22 +2095,12 @@ APART static void outputs(Core *c) {
     if(first) { if(!c->silent || c->quiet_why==QUIET_POWER) c->quiet_why=QUIET_START; c->silent=true; }
     if(first || out->mute!=PIN_RELEASED)
         out->mute=c->silent && !out->sleep ? PIN_HIGH : PIN_LOW;
+    /* PF0 and PF1 select the panel's AVDD supply and PB4 its VCOM voltage. Only 0B 05 and 0B 03 may change them. */
     if(!out->sleep) {
-        out->gain0=c->gain_now&1 ? PIN_HIGH : PIN_LOW;
-        out->gain1=c->gain_now&2 ? PIN_HIGH : PIN_LOW;
+        out->avdd0=c->set.avdd&1 ? PIN_HIGH : PIN_LOW;
+        out->avdd1=c->set.avdd&2 ? PIN_HIGH : PIN_LOW;
     }
-    uint8_t target=c->set.backlight;
-    if(pol->night_floor && is_night(c) && target<pol->night_floor) target=pol->night_floor;
-    if(pol->fade_ms_10 && !out->sleep) {
-        if(c->bl_shown!=target && age(c,c->bl_at)>=(uint32_t)pol->fade_ms_10*10u) {
-            c->bl_at=c->now;
-            c->bl_shown=(uint8_t)(c->bl_shown<target ? c->bl_shown+1 : c->bl_shown-1);
-        }
-    } else c->bl_shown=target;
-    if(pol->flags&POLICY_GAMMA) {
-        uint8_t g=(uint8_t)((uint32_t)c->bl_shown*c->bl_shown/100u);
-        out->backlight=c->bl_shown && !g ? 1 : g;
-    } else out->backlight=c->bl_shown;
+    out->vcom=c->set.vcom;
     if(FEATURE_CAN && c->bus_probe_state==1) out->baud=c->bus_probe_baud;
     else if(c->baud_hold && c->baud_q_tail!=c->baud_q_head) out->baud=c->baud_next[c->baud_q_tail];
     else out->baud=baud_of(c->set.baud);
@@ -2179,7 +2156,7 @@ APART static void hold_ages(Core *c) {
         offsetof(Core,since), offsetof(Core,off_since), offsetof(Core,low_since), offsetof(Core,low_at),
         offsetof(Core,ok_since), offsetof(Core,alive_since), offsetof(Core,mute_at), offsetof(Core,amp_at),
         offsetof(Core,amp_on_at), offsetof(Core,crank_at), offsetof(Core,panel_at), offsetof(Core,heartbeat_at),
-        offsetof(Core,color_at), offsetof(Core,temp_at), offsetof(Core,bl_at), offsetof(Core,last_key_at),
+        offsetof(Core,color_at), offsetof(Core,temp_at), offsetof(Core,last_key_at),
         offsetof(Core,saved_at), offsetof(Core,learn_at), offsetof(Core,bus_at), offsetof(Core,bus_last),
         offsetof(Core,bus_last_valid), offsetof(Core,bus_reinit_at), offsetof(Core,veh_host_at),
         offsetof(Core,can_swc_at), offsetof(Core,can_pdc_at), offsetof(Core,can_rev_at),
@@ -2262,7 +2239,7 @@ APART static void input_changes(Core *c) {
     /* Reports whatever holds once the delay is over, even if that is what the host was last told. */
     if(c->reverse_due && age(c,c->reverse_since)>=T_REVERSE_SHOWN) {
         c->reverse_due=false; c->reverse_shown=c->reverse;
-        if(c->power==PWR_RUN) { if(!c->reverse && c->call) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
+        if(c->power==PWR_RUN) { if(!c->reverse && c->standby) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
     }
     if(settle(&c->brake_filter,c->in.handbrake,T_BRAKE)) {
         c->handbrake=c->brake_filter.stable;
@@ -2289,12 +2266,11 @@ APART void core_init(Core *c, const Settings *settings, const char *version) {
         fill((uint8_t *)c,0,sizeof *c);        /* A literal would need a second Core on the stack. */
         if(ok) c->set=*settings; else settings_default(&c->set);
     }
-    build_version=version; c->source=SOURCE_NONE; c->gain_now=c->set.gain;
+    build_version=version; c->source=SOURCE_NONE;
     c->beep_off=(c->set.audio.flags&AUDIO_KEEP_BEEP) && (c->set.audio.flags&AUDIO_BEEP_IS_OFF);
     c->audio.supply_min=c->audio.supply_amp=NONE;
     c->heartbeat=NONE;
     c->panel_pending=c->panel_down=c->press.key=c->last_key=c->can_swc_key=NONE;
-    c->bl_shown=c->set.backlight;
     c->steer_filter.raw=c->steer_filter.stable=NONE;
     for(unsigned r=0;r<PANEL_ROWS;++r) c->panel_filter[r].raw=c->panel_filter[r].stable=IDLE;
     c->out.fan=PIN_HIGH; c->out.mute=PIN_RELEASED; c->fan_auto=true;

@@ -35,8 +35,8 @@ The comparison is with stock build `2026.07.21`, run side by side with OpenFYT i
 ### The same with default settings
 
 - Ignition, host power, suspend, sleep and wake, host heartbeat, soft off
-- Sound enable, mute, gain, amplifier, antenna, handbrake report, audio source and calls
-- Panel, reverse camera, backlight, button lights, fan, buzzer
+- Sound enable, mute, amplifier, antenna, handbrake report, audio source and standby
+- Illumination, reverse camera, LCD panel supply, button lights, fan, buzzer
 - Steering keys (18 keys, learning, press, repeat and long press), panel keys, rotary knob, infrared codes, screen position sent as infrared
 - CAN-box data both ways, and updates through the resident bootloader
 
@@ -44,16 +44,15 @@ Small [deliberate differences](specifications/head-unit.md#deliberate-difference
 
 ### Missing from OpenFYT
 
-OpenFYT does not yet do everything the stock firmware does:
+Three things in the stock firmware are not in OpenFYT:
 
 | Missing | Stock command |
 |---|---|
-| Host key requests with no reproduced effect (about 140 codes) | `01 01`–`01 04`, `01 0A` |
-| Behavior tied to a vehicle protocol or stored mode | Effect not reproduced |
-| Messages `01 07 …`, `01 38 …` and handlers `74`, `E4` | Effect not reproduced |
-| A few replies around the idle audio source | [Smaller differences](docs/comparison.md#smaller-differences) |
+| Keys for a DVD drive, a TV tuner and a radio run by the MCU (about 140 requests) | `01 01`–`01 04`, `01 0A` |
+| Messages with which stock answers those keys | `01 07 …`, `01 38 …`, `01 A1 02 …`, `01 03 82 …` |
+| A few replies around the DVD source | [Smaller differences](docs/comparison.md#smaller-differences) |
 
-It is not known which of these your Android system or car uses. [Details](docs/comparison.md#what-stock-does-that-openfyt-does-not).
+The vendor's service uses these keys only for a DVD drive, a TV tuner or a radio that the MCU controls. A unit without them loses nothing. [Details](docs/comparison.md#what-stock-does-that-openfyt-does-not).
 
 ### Added by OpenFYT
 
@@ -62,7 +61,7 @@ It is not known which of these your Android system or car uses. [Details](docs/c
 | Recovery | CRC-32 check at every start, trial mode with hand-over to the bootloader, crash-streak fallback, optional key chord |
 | Settings | Power-loss-safe log, one-time import of stock settings, stock settings area left untouched |
 | Car behavior (off by default) | Supply thresholds, crank-dip ride-through, suspend delay, automatic fan, amplifier and unmute delays, mute in reverse |
-| Display and keys (off by default) | Gamma and fading backlight, night floor, button color, double click, tolerance, 8 steering-key macros |
+| Lights and keys (off by default) | Button color, double click, tolerance, 8 steering-key macros |
 | Diagnostics | Health report, live inputs, CAN-box counters, fault address and event log (`0xF0`–`0xF4`) |
 | Tools | `control.py`, `bench.py`, Android companion app, variant tags, MIT-licensed source with tests |
 

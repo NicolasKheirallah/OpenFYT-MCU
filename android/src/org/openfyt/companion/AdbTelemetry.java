@@ -251,7 +251,7 @@ public final class AdbTelemetry {
                 .append(",\"secondMute\":").append(d.secondMute())
                 .append(",\"ampOn\":").append(d.ampOn())
                 .append(",\"antOn\":").append(d.antOn())
-                .append(",\"backlight\":").append(d.backlight)
+                .append(",\"panel_vcom\":").append(d.panelVcom)
                 .append(",\"socTemp\":").append(d.socTemp)
                 .append(",\"busErrors\":").append(d.busErrors);
         if (d.hasCanStats) {
@@ -271,7 +271,7 @@ public final class AdbTelemetry {
                     .append(",\"canTxPin\":").append(d.canTxPin);
         }
         if (d.hasAudioDiag) {
-            sb.append(",\"gain\":").append(d.gain)
+            sb.append(",\"panel_avdd\":").append(d.panelAvdd)
                     .append(",\"muteReason\":").append(d.muteReason);
         }
         sb.append('}');

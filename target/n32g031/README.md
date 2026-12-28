@@ -81,7 +81,7 @@ python3 build.py out --settings my-settings.json
 
 - **Sections:** `policy`, `audio`, `power`, `can` and `macros`. A section replaces that whole group on the unit: a name you leave out of it gets the original's value. A group without a section keeps what is stored.
 - **Applied once:** the unit applies the file at the first start and remembers that it did. What you change later stays, also after an update with the same settings. An image with other settings applies those.
-- **Not touched:** learned keys, brightness and the other stock settings, and the voltage calibration. The voltage limits in millivolts need that calibration, so they cannot be in the file.
+- **Not touched:** learned keys, the LCD panel's supply and the other stock settings, and the voltage calibration. The voltage limits in millivolts need that calibration, so they cannot be in the file.
 - **Clash:** if a new `policy` does not fit supply limits set earlier under power management, those limits are cleared.
 - **Mistakes:** the build stops at an unknown name or a value out of range, and leaves no image.
 
@@ -93,7 +93,7 @@ A power profile brings its values, and names beside it change single ones. Flags
 
 ```sh
 python3 control.py sim:out/openfyt.bin report
-python3 control.py sim:out/openfyt.bin set brightness 40
+python3 control.py sim:out/openfyt.bin set panel-vcom 50
 python3 control.py sim:out/openfyt.bin watch --seconds 10
 python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/to/original/Stm32ud.bin
 ```
@@ -106,7 +106,7 @@ python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/
 |---|---|
 | app/core.c | All behavior, without hardware access. Also runs inside MCU Desk (companion Android simulator app) |
 | app/board.c | Registers, interrupts, watchdog, recovery |
-| app/audio.c | Audio options, gain, amplifier state, timeline and counters |
+| app/audio.c | Audio options, amplifier state, timeline and counters |
 | app/power_mgr.c | All power decisions: the state machine, the supply monitor, retained power, profiles, sleep policy, calibration, `0xF6` protocol |
 | app/core_internal.h | What core.c and power_mgr.c share |
 | app/parts.h | The platform, which optional parts are included, and the `F4 02` bits |
