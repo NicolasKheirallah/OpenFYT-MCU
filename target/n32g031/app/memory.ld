@@ -10,11 +10,14 @@ SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > ROM
     /* Constants in the space between the vectors and the fields at a fixed address. */
     .gap : {
+        /* Clang prefixes local tables with the function name, GCC numbers them. Halfword tables go first. */
+        *core.o(.rodata.*.offsets .rodata.offsets.*)
+        *core.o(.rodata.key_held.limit .rodata.limit.*)
         *power_mgr.o(.rodata*)
-        /* Clang prefixes local tables with the function name, GCC numbers them. */
-        *core.o(.rodata.probe_bauds .rodata.bus_syncs)
-        *core.o(.rodata.*.offsets .rodata.offsets.* .rodata.*.src_map .rodata.src_map.*)
+        *core.o(.rodata.bus_syncs .rodata.probe_bauds_1200)
+        *core.o(.rodata.*.src_map .rodata.src_map.*)
         *core.o(.rodata.*.phases .rodata.phases.*)
+        *core.o(.rodata.infrared_word.first)
     } > ROM
     ASSERT(. <= 0x08002200, "No room left before the image fields")
     .info 0x08002200 : {

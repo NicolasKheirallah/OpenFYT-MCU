@@ -808,6 +808,39 @@ static void adapter_commands(void) {
     SEND(0xF4,3); drain(); CHECK(SAID(0xF4,3,0) && c.bus_clear && !c.health.bus_fe);
     c.health.bus_fe=16; run(2); CHECK(c.event_count==events+2);
 }
+/* F4 03 clears the bus counts by their place in Core: all of them, and nothing beside them. */
+static void clear_counters(void) {
+    start();
+    Health *h=&c.health;
+    h->bus_errors=h->bus_ore=h->bus_fe=h->bus_ne=h->bus_ovf=h->bus_dma_hwm=7; h->uart_ore=h->uart_ovf=7; h->bus_hw_baud=38400;
+    c.bus_rx_dropped=c.bus_rx_dropped_bytes=c.bus_tx_dropped=c.bus_tx_swd_dropped=c.bus_bad=c.bus_auto_acks=7;
+    c.bus_dedup_dropped=c.bus_filtered_dropped=c.bus_tx_hwm=c.bus_bad_base=c.bus_probe_fe0=7;
+    for(unsigned i=0;i<4;++i) c.bus_base[i]=7;
+    c.bus_drop_base[0]=c.bus_drop_base[1]=7;
+    c.bus_rx_bytes=c.bus_tx_bytes=c.bus_sent=c.bus_rx_frames=c.bus_valid_frames=c.bus_tx_frames=c.bus_probe_valid0=7;
+    c.saves=7; c.rtc_ms=7;
+    uint8_t last[sizeof c.bus_last_frame]; memset(c.bus_last_frame,0xA7,sizeof last); memcpy(last,c.bus_last_frame,sizeof last);
+    SEND(0xF4,3);
+    CHECK(!h->bus_errors && !h->bus_ore && !h->bus_fe && !h->bus_ne && !h->bus_ovf && !h->bus_dma_hwm);
+    CHECK(!c.bus_rx_dropped && !c.bus_rx_dropped_bytes && !c.bus_tx_dropped && !c.bus_tx_swd_dropped && !c.bus_bad && !c.bus_auto_acks);
+    CHECK(!c.bus_dedup_dropped && !c.bus_filtered_dropped && !c.bus_tx_hwm && !c.bus_bad_base && !c.bus_probe_fe0);
+    CHECK(!c.bus_base[0] && !c.bus_base[1] && !c.bus_base[2] && !c.bus_base[3] && !c.bus_drop_base[0] && !c.bus_drop_base[1]);
+    CHECK(!c.bus_rx_bytes && !c.bus_tx_bytes && !c.bus_sent && !c.bus_rx_frames && !c.bus_valid_frames && !c.bus_tx_frames && !c.bus_probe_valid0);
+    CHECK(c.saves==7 && c.rtc_ms==7 && h->uart_ore==7 && h->uart_ovf==7 && h->bus_hw_baud==38400);
+    CHECK(!memcmp(last,c.bus_last_frame,sizeof last));
+}
+/* The three groups of one-second reports take turns for as long as the unit runs. */
+static void report_rotation(void) {
+    start(); run(1000);
+    unsigned since=0;
+    for(unsigned s=0;s<600;++s) {
+        run(1); ticks(999); drain();
+        bool group=false;
+        for(unsigned i=0;i+7<out_length;++i) if(out[i]==0x88 && out[i+1]==0x55 && out[i+4]==1 && !out[i+5] && out[i+6]==0xD1) group=true;
+        if(group) { CHECK(!since || since==3); since=1; } else if(since) ++since;
+    }
+    CHECK(since>0);
+}
 static void hardening(void) {
     Inputs saved=quiet;
     /* A supply that hovers between the thresholds stays low without the times running backwards. */
@@ -2538,7 +2571,7 @@ int main(int argc, char **argv) {
     if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); }
     if(rest) {
         suspend_frames(); stock_options(); audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
-        audio_regressions(); hardening(); fallback_ack();
+        audio_regressions(); hardening(); clear_counters(); report_rotation(); fallback_ack();
         link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
         adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands(); regressions();
     }

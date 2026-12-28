@@ -37,26 +37,42 @@ Closing the gaps to stock 2026.07.21 then added about 2 KB. More size options fo
 
 GCC 13 with the example settings is the tightest build. Its images are several hundred bytes larger than those of GCC 16, so a size measured with a newer GCC does not show that CI will pass.
 
+A size review of every source file followed, on the source that also builds for L6315. Measured on December 28, 2026, with Clang 23.1.0 and Arm GCC 16.2.0:
+
+| Build | Before | After | Saved | Margin after |
+|---|---:|---:|---:|---:|
+| Clang | 46,828 | 44,652 | 2,176 | 3,476 |
+| Clang with example settings | 47,216 | 45,044 | 2,172 | 3,084 |
+| Clang for L6315 | 45,752 | 43,740 | 2,012 | 4,388 |
+| GCC 16 | 47,012 | 43,912 | 3,100 | 4,216 |
+| GCC 16 with example settings | 47,364 | 44,268 | 3,096 | 3,860 |
+| GCC 16 for L6315 | 45,956 | 43,024 | 2,932 | 5,104 |
+
 ## Where the savings came from
 
-1. The first 512 bytes contain 192 bytes of vectors and previously held 129 bytes of power tables. The linker now places selected immutable baud, frame sync, timer offset, source, pin and color tables there too. The region after the vectors now uses 317 of 320 bytes including alignment. Relinking the original Clang objects alone reduced the image to 47,692 bytes, saving 188. GCC saved 192. Keep the overflow assertion. Check the map after toolchain upgrades because compiler-generated names can change.
+1. The first 512 bytes contain 192 bytes of vectors and previously held 129 bytes of power tables. The linker now places selected immutable baud, frame sync, timer offset, source, pin and color tables there too. The region after the vectors then used 317 of 320 bytes including alignment. Relinking the original Clang objects alone reduced the image to 47,692 bytes, saving 188. GCC saved 192. Keep the overflow assertion. Check the map after toolchain upgrades because compiler-generated names can change.
 2. Compiling only Clang's `core.c` with `-fno-jump-tables` saved another 204 bytes. GCC already uses this option. Comparisons can change dispatch latency. Check busy UART traffic and control-loop timing on hardware before release.
 3. `-fno-jump-tables` for every Clang file, `-inline-threshold=-10`, `-disable-lsr` and `-consthoist-gep` saved another 1,176 bytes. The last three follow `-mllvm`: they are internal to Clang, so measure again after an upgrade. Without one of them the image is 46,644, 46,672 or 46,188 bytes in that order, and inline thresholds of −20, −15, −5 and 0 were all larger than −10. In the emulator a control tick awake takes 2,362 instructions instead of 2,395, and a millisecond asleep 1,092 instead of 1,039. The effect on standby current was not measured.
 4. `-split-spill-mode=size`, `-join-globalcopies`, `-disable-machine-licm` and `-sink-common-insts` for Clang save about 270 bytes. The GCC options in `toolchain()` were picked by measuring one at a time with GCC 13: `-fno-tree-forwprop` saves about 500 with GCC 16, and `--param=max-crossjump-edges=1000` 168 with GCC 13. Measure again after an upgrade.
 5. Several status replies copied their fields one by one. `core_pack()` now copies them from tables of offsets and types. This saved about 200 bytes with Clang and 300 with GCC 16. The old and the new code gave the same bytes for 4,000 random states.
+6. The size review saved about 2,200 bytes with Clang and 3,100 with GCC 16:
+   - The Cortex-M0 reaches only the first 32 bytes, halfwords or words behind a pointer with a short instruction. The fields of `Core` are now sorted by size, small and busy ones first. Add new fields to the group of their size.
+   - Limits of settings are checked against tables of bytes. The power limits take two bytes for each field instead of four, which leaves 18 bytes free after the vectors.
+   - `board.c` reads a peripheral's registers through one base pointer. Shared helpers start a DMA channel, wait for a clock and stop all peripherals. A pin is one byte.
+   - The five `F6` requests that change settings share one trial copy and one check. The `F5` requests check their length in one table.
+   - Remainders and one division by 10,000 no longer call the division routine.
 
-The fixed header still begins at offset 0x200, the integrity fields at 0x304 and reset code at 0x340. Clang's BSS remained 5,128 bytes and retained state 28 bytes. The settings journal, trial rollback log and stock settings occupy separate pages and remain intact.
+The fixed header still begins at offset 0x200, the integrity fields at 0x304 and reset code at 0x340. Clang's BSS is 5,144 bytes and retained state 28 bytes. The settings journal, trial rollback log and stock settings occupy separate pages and remain intact.
 
 ## Next consolidation work
 
-The optimized Clang map attributes 28,332 bytes of linked code and constants to core, 7,155 to board, 5,435 to power management and 1,946 to audio. These figures exclude linker padding. Function sizes include inlined callees.
+The Clang map attributes 24,914 bytes of linked code and constants to core, 7,030 to power management, 6,723 to board and 1,728 to audio. These figures exclude linker padding.
 
 | Priority | Candidate | Experiment and acceptance criteria |
 |---|---|---|
-| 1 | Host command dispatch (3,348 bytes) and power commands (1,984) | Group cases that share length checks and response layouts. Compare every accepted and malformed packet, including silent rejection, side effects and byte order. Measure table bytes as well as code. |
-| 2 | Core tick (3,656), board main (3,052) and outputs (2,216) | Use the disassembly to identify repeated operations. Extract one repeated sequence at a time and check stack high-water usage, GPIO ordering, wake latency and CAN reception. Keep volatile accesses in order. |
-| 3 | CAN service | The watchdog and baud probe have identical five-byte initialization frames. Share the constant while keeping independent timers. The two one-byte ACK constants offer little space. Check the final image because alignment can absorb small savings. |
-| 4 | Toolchain | Recheck optimization choices on each supported compiler. An exploratory Clang build with inlining disabled grew by over 700 bytes. On the source before v0.5.0, compiling core, audio and power management as one file, or reordering `Core` by how often each field is used, saved nothing on top of the options above. LTO could not be evaluated with LLVM 23 bitcode and LLD 19. Retest with matching versions and verify the early integrity code and fixed fields. |
+| 1 | Host command dispatch | Group cases that share length checks and response layouts. Compare every accepted and malformed packet, including silent rejection, side effects and byte order. Measure table bytes as well as code. |
+| 2 | Core tick and outputs | Use the disassembly to identify repeated operations. Extract one repeated sequence at a time and check stack high-water usage, GPIO ordering, wake latency and CAN reception. Keep volatile accesses in order. |
+| 3 | Toolchain | Recheck optimization choices on each supported compiler. An exploratory Clang build with inlining disabled grew by over 700 bytes. On the source before v0.5.0, compiling core, audio and power management as one file saved nothing on top of the options above. LTO could not be evaluated with LLVM 23 bitcode and LLD 19. Retest with matching versions and verify the early integrity code and fixed fields. |
 
 Removing host tests, Android code or documentation cannot shrink this image. The build already garbage-collects unused sections. Larger buffers in BSS cost RAM, and reducing them could lose frames. Avoid reclaiming log pages or raising the release budget to meet a size target.
 

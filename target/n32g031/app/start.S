@@ -60,6 +60,7 @@ reset_handler:
 .type fault_handler, %function
 .thumb_func
 fault_handler:
+    cpsid i                    /* An unexpected interrupt lands here too, with the others still on. */
     mov r3, sp
     movs r0, #0
     movs r1, #0

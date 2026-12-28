@@ -16,10 +16,18 @@ enum {
 };
 
 /* -- Settings --------------------------------------------------------- */
-static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0]|p[1]<<8); }
+/* Two neighbouring bytes, read through the whole object: a pointer to the first field must not reach the second. */
+static uint16_t le16(const void *base, unsigned at) {
+    const uint8_t *p=(const uint8_t *)base+at;
+    return (uint16_t)(p[0]|p[1]<<8);
+}
+#define PAIR(policy,field) le16(policy,offsetof(PowerPolicy,field##_lo))
+#define PAIRED(field) _Static_assert(offsetof(PowerPolicy,field##_hi)==offsetof(PowerPolicy,field##_lo)+1,"low byte first")
+PAIRED(rap_s); PAIRED(fast_sleep_m); PAIRED(low_shut_mv); PAIRED(low_rec_mv); PAIRED(cal_scale); PAIRED(cal_off);
+#undef PAIRED
 static bool calibrated(const PowerPolicy *p) { return p->cal_flags&PWR_CAL_VALID; }
 /* Both voltage limits are set together, and only with a calibration. */
-static bool has_mv_limits(const PowerPolicy *p) { return calibrated(p) && le16(&p->low_shut_mv_lo); }
+static bool has_mv_limits(const PowerPolicy *p) { return calibrated(p) && PAIR(p,low_shut_mv); }
 
 void power_policy_default(PowerPolicy *p) { *p=(PowerPolicy){0}; }
 bool power_policy_is_stock(const PowerPolicy *p) {
@@ -69,39 +77,45 @@ static void relabel(PowerPolicy *p) {
 
 /* Nearest converter reading for a voltage. It may be more than the 8 bits can hold. */
 static uint32_t mv_to_adc(const PowerPolicy *p, uint16_t mv) {
-    uint16_t scale=le16(&p->cal_scale_lo);
-    int32_t n=((int32_t)mv-(int16_t)le16(&p->cal_off_lo))*256;
+    uint16_t scale=PAIR(p,cal_scale);
+    int32_t n=((int32_t)mv-(int16_t)PAIR(p,cal_off))*256;
     return n<=0 ? 0 : ((uint32_t)n+(scale>>1))/scale;
 }
 uint16_t power_adc_to_mv(const PowerPolicy *p, uint8_t adc) {
     if(!calibrated(p)) return 0;
-    int32_t mv=(int32_t)((uint32_t)adc*le16(&p->cal_scale_lo)>>8)+(int16_t)le16(&p->cal_off_lo);
+    int32_t mv=(int32_t)((uint32_t)adc*PAIR(p,cal_scale)>>8)+(int16_t)PAIR(p,cal_off);
     return mv<0 ? 0 : mv>30000 ? 30000 : (uint16_t)mv;
 }
 
 bool power_policy_valid(const PowerPolicy *p, const Policy *legacy) {
-#define RANGE(field,least,most) {offsetof(PowerPolicy,field),least,most}    /* Zero is always allowed: the default. */
-    static const struct { uint8_t at, least, most; } ranges[]={
-        RANGE(profile,0,PWR_PROF_MAX), RANGE(sleep_mode,0,SLEEP_MODE_MAX), RANGE(reserved[0],0,0), RANGE(reserved[1],0,0),
-        RANGE(rap_door_grace_ds,0,100), RANGE(suspend_timeout_s,5,180), RANGE(max_park_h,0,168), RANGE(sleep_adc_s,5,255),
+    /* Least and most of each byte from profile to low_sleep_adc. Zero is always allowed: the default.
+     * rap_s and fast_sleep_m are checked as a whole below. */
+    enum { FIRST=offsetof(PowerPolicy,profile), LAST=offsetof(PowerPolicy,low_sleep_adc) };
+#define RANGE(field,least,most) [offsetof(PowerPolicy,field)-FIRST]={least,most}
+    static const uint8_t ranges[LAST-FIRST+1][2]={
+        RANGE(profile,0,PWR_PROF_MAX), RANGE(flags,0,PWR_FLAG_CAN_WAKE_VALID-1), RANGE(sleep_mode,0,SLEEP_MODE_MAX),
+        RANGE(rap_s_lo,0,255), RANGE(rap_s_hi,0,255), RANGE(rap_door_grace_ds,0,100), RANGE(suspend_timeout_s,5,180),
+        RANGE(fast_sleep_m_lo,0,255), RANGE(fast_sleep_m_hi,0,255), RANGE(max_park_h,0,168), RANGE(sleep_adc_s,5,255),
         RANGE(crank_max_ds,5,150), RANGE(crank_recover_ds,2,100), RANGE(crank_max_retries,0,10),
         RANGE(wake_limit_cnt,2,20), RANGE(wake_window_m,0,120), RANGE(wake_cooldown_s,5,255),
-        RANGE(adc_filter_shift,0,4), RANGE(low_debounce_ds,2,200), RANGE(low_hyst_adc,2,40), RANGE(low_sleep_adc,40,115),
-        RANGE(seq_panel_ds,0,0), RANGE(seq_ant_ds,0,0), RANGE(seq_fan_off_s,0,0), RANGE(cal_flags,0,PWR_CAL_VALID)
+        RANGE(adc_filter_shift,0,4), RANGE(low_debounce_ds,2,200), RANGE(low_hyst_adc,2,40), RANGE(low_sleep_adc,40,115)
     };
 #undef RANGE
     if(!FEATURE_POWER) return true;
     if(!p->version) return power_policy_is_stock(p);
-    if(p->version!=PWR_POLICY_VER || p->flags&PWR_FLAG_CAN_WAKE_VALID) return false;
+    if(p->version!=PWR_POLICY_VER || p->cal_flags>PWR_CAL_VALID) return false;
+    const uint8_t *raw=(const uint8_t *)p;
     for(unsigned i=0;i<sizeof ranges/sizeof *ranges;++i) {
-        uint8_t v=((const uint8_t *)p)[ranges[i].at];
-        if(v && (v<ranges[i].least || v>ranges[i].most)) return false;
+        uint8_t v=raw[FIRST+i];
+        if(v && (v<ranges[i][0] || v>ranges[i][1])) return false;
     }
-    if(le16(&p->rap_s_lo)>1800 || le16(&p->fast_sleep_m_lo)>1440) return false;
-    uint16_t scale=le16(&p->cal_scale_lo), low_mv=le16(&p->low_shut_mv_lo), ok_mv=le16(&p->low_rec_mv_lo);
-    int16_t offset=(int16_t)le16(&p->cal_off_lo);
-    if(!calibrated(p)) { if(scale || offset || low_mv || ok_mv) return false; }
-    else if(scale<10000 || offset<-5000 || offset>5000) return false;
+    /* The reserved bytes at the end are zero. Without a calibration, so is all that depends on it. */
+    for(unsigned i=calibrated(p) ? offsetof(PowerPolicy,seq_panel_ds) : offsetof(PowerPolicy,low_shut_mv_lo);i<sizeof *p;++i)
+        if(raw[i]) return false;
+    if(PAIR(p,rap_s)>1800 || PAIR(p,fast_sleep_m)>1440) return false;
+    uint16_t low_mv=PAIR(p,low_shut_mv), ok_mv=PAIR(p,low_rec_mv);
+    int16_t offset=(int16_t)PAIR(p,cal_off);
+    if(calibrated(p) && (PAIR(p,cal_scale)<10000 || offset<-5000 || offset>5000)) return false;
     if(low_mv || ok_mv) {
         if(low_mv<9000 || low_mv>13000 || ok_mv<=low_mv || ok_mv>14500) return false;
         /* A limit that the converter cannot tell apart must be refused, not replaced by another. */
@@ -117,8 +131,8 @@ void power_refresh(Core *c) {
     PowerLimits *l=&c->pm.lim;
     if(has_mv_limits(pp)) {
         /* The two voltages are the hysteresis. low_hyst_adc is for the uncalibrated limits. */
-        l->low_off=(uint8_t)mv_to_adc(pp,le16(&pp->low_shut_mv_lo));
-        l->low_on=(uint8_t)mv_to_adc(pp,le16(&pp->low_rec_mv_lo));
+        l->low_off=(uint8_t)mv_to_adc(pp,PAIR(pp,low_shut_mv));
+        l->low_on=(uint8_t)mv_to_adc(pp,PAIR(pp,low_rec_mv));
     } else {
         l->low_off=old->low_off ? old->low_off : SUPPLY_LOW;
         l->low_on=old->low_on ? old->low_on : SUPPLY_OK;
@@ -136,7 +150,7 @@ void power_refresh(Core *c) {
     l->ok_ms=pp->crank_recover_ds ? pp->crank_recover_ds*100u : T_OK;
     /* A vehicle that keeps the ignition line up by itself needs no second delay after it. */
     bool acc_kept=pp->flags&PWR_FLAG_RAP_CAN_ACC;
-    uint16_t rap_s=acc_kept ? 0 : le16(&pp->rap_s_lo);
+    uint16_t rap_s=acc_kept ? 0 : PAIR(pp,rap_s);
     l->rap_on=rap_s!=0;
     l->rap_ms=rap_s ? rap_s*1000u : old->acc_grace_s ? old->acc_grace_s*1000u : acc_kept ? T_ACC_KEPT : T_ACC_OFF;
     l->door_ms=pp->rap_door_grace_ds ? pp->rap_door_grace_ds*100u : 100u;
@@ -261,6 +275,7 @@ bool power_rap_applies(const Core *c) {
     return c->pm.lim.rap_on && !c->pm.bus_run && !c->pm.rap_closing && c->power==PWR_RUN && !c->low && !c->pm.low_batt_latched &&
         !c->soft && !c->reboot && !c->soft_at;
 }
+bool power_rap_keep_on(const Core *c) { return !c->acc && power_rap_applies(c); }
 
 /* -- States ----------------------------------------------------------- */
 /* Everything that belongs to a running host ends here, before a power cut and before sleep. */
@@ -299,7 +314,7 @@ static uint32_t adapted_minutes(const Core *c, uint32_t minutes) {
 static void plan_sleep(Core *c) {
     const PowerPolicy *pp=power_cfg(c);
     PowerState *pm=&c->pm;
-    uint16_t set_m=le16(&pp->fast_sleep_m_lo);
+    uint16_t set_m=PAIR(pp,fast_sleep_m);
     pm->sleep_bad=0; pm->sleep_end=SHUT_FAST_SLEEP_EXP;
     if(!suspends(c)) { pm->sleep_ms=T_DEEP_OFF; return; }
     if(pp->sleep_mode==SLEEP_MODE_IMMEDIATE) { pm->sleep_ms=0; pm->sleep_end=SHUT_IMMEDIATE; return; }
@@ -591,60 +606,64 @@ static uint8_t *put_policy(const Core *c, uint8_t *to) {
     for(unsigned i=0;i<sizeof(PowerPolicy);++i) *to++=((const uint8_t *)&c->set.power_cfg)[i];
     return to;
 }
-static uint8_t *set_byte(Core *c, const uint8_t *p, uint8_t *to, bool *changed) {
-    uint8_t at=p[1], value=p[2];
-    if(at>=sizeof(PowerPolicy)) return refuse(to,2,F6_ERR_RANGE);
-    if(at>=offsetof(PowerPolicy,cal_scale_lo) && at<=offsetof(PowerPolicy,cal_flags)) return refuse(to,2,F6_ERR_ARM);
-    PowerPolicy trial=c->set.power_cfg;
-    if(at>=offsetof(PowerPolicy,low_shut_mv_lo) && at<=offsetof(PowerPolicy,low_rec_mv_hi) && value && !calibrated(&trial))
-        return refuse(to,2,F6_ERR_UNCAL);
-    /* A preset's name alone would claim settings that are not in force. F6 08 selects one. */
-    if(at==offsetof(PowerPolicy,profile) && value!=trial.profile && value!=PWR_PROF_CUSTOM) return refuse(to,2,F6_ERR_RANGE);
-    if(at) trial.version=PWR_POLICY_VER;
-    ((uint8_t *)&trial)[at]=value;
-    if(!commit(c,&trial,changed)) return refuse(to,2,F6_ERR_RANGE);
-    *to++=2;
-    return done(to,at,value);
-}
-static uint8_t *set_policy(Core *c, const uint8_t *p, uint8_t *to, bool moving, bool *changed) {
-    PowerPolicy trial;
-    const uint8_t *now=(const uint8_t *)&c->set.power_cfg;
-    bool cal_differs=false;
-    for(unsigned i=0;i<sizeof trial;++i) {
-        ((uint8_t *)&trial)[i]=p[1+i];
-        if(i>=offsetof(PowerPolicy,cal_scale_lo) && i<=offsetof(PowerPolicy,cal_flags) && p[1+i]!=now[i]) cal_differs=true;
-    }
-    if(cal_differs) {
-        if(!power_policy_is_stock(&trial)) return refuse(to,3,F6_ERR_ARM);
-        if(moving) return refuse(to,3,F6_ERR_MOVING);
-    }
-    if(!calibrated(&trial) && (le16(&trial.low_shut_mv_lo) || le16(&trial.low_rec_mv_lo))) return refuse(to,3,F6_ERR_UNCAL);
-    return commit(c,&trial,changed) ? done(to,3,0) : refuse(to,3,F6_ERR_RANGE);
-}
-/* STOCK, also as F6 0B: everything goes, the calibration too, so not while driving. */
-static uint8_t *set_profile(Core *c, uint8_t sub, uint8_t profile, uint8_t *to, bool moving, bool *changed) {
-    PowerPolicy trial=c->set.power_cfg;
-    if(profile>PWR_PROF_MAX) return refuse(to,sub,F6_ERR_RANGE);
-    if(!profile && moving && calibrated(&trial)) return refuse(to,sub,F6_ERR_MOVING);
-    power_policy_profile(&trial,profile);
-    return commit(c,&trial,changed) ? done(to,sub,profile) : refuse(to,sub,F6_ERR_RANGE);
-}
-static uint8_t *set_calibration(Core *c, const uint8_t *p, unsigned n, uint8_t *to, bool moving, bool *changed) {
+/* The requests that change settings, all through one trial copy. Returns the length of the reply, or -F6_ERR_. */
+APART static int change(Core *c, const uint8_t *p, unsigned n, uint8_t *out, bool moving, bool *changed) {
     enum { ARM, COMMIT, CLEAR };
     PowerState *pm=&c->pm;
-    if(moving) return refuse(to,10,F6_ERR_MOVING);
-    if(n>1 && p[1]>CLEAR) return refuse(to,10,F6_ERR_RANGE);
-    if(n!=(n>1 && p[1]==COMMIT ? 6 : 2)) return refuse(to,10,F6_ERR_LEN);
-    if(p[1]==ARM) { pm->cal_armed=true; pm->cal_arm_at=c->now; return done(to,10,2); }
-    if(!pm->cal_armed || age(c,pm->cal_arm_at)>T_CAL_ARM) return refuse(to,10,F6_ERR_ARM);
-    pm->cal_armed=false;
     PowerPolicy trial=c->set.power_cfg;
-    if(p[1]==COMMIT) {
-        trial.version=PWR_POLICY_VER;
-        trial.cal_scale_hi=p[2]; trial.cal_scale_lo=p[3]; trial.cal_off_hi=p[4]; trial.cal_off_lo=p[5];
-        trial.cal_flags=PWR_CAL_VALID;
-    } else for(unsigned i=offsetof(PowerPolicy,low_shut_mv_lo);i<=offsetof(PowerPolicy,cal_flags);++i) ((uint8_t *)&trial)[i]=0;
-    return commit(c,&trial,changed) ? done(to,10,0) : refuse(to,10,F6_ERR_RANGE);
+    uint8_t *raw=(uint8_t *)&trial;
+    int length=2;
+    out[0]=p[0]; out[1]=0;
+    switch(p[0]) {
+    case 2: {                                    /* One byte. */
+        uint8_t at=p[1], value=p[2];
+        if(at>=sizeof trial) return -F6_ERR_RANGE;
+        if(at>=offsetof(PowerPolicy,cal_scale_lo) && at<=offsetof(PowerPolicy,cal_flags)) return -F6_ERR_ARM;
+        if(at>=offsetof(PowerPolicy,low_shut_mv_lo) && at<=offsetof(PowerPolicy,low_rec_mv_hi) && value && !calibrated(&trial))
+            return -F6_ERR_UNCAL;
+        /* A preset's name alone would claim settings that are not in force. F6 08 selects one. */
+        if(at==offsetof(PowerPolicy,profile) && value!=trial.profile && value!=PWR_PROF_CUSTOM) return -F6_ERR_RANGE;
+        if(at) trial.version=PWR_POLICY_VER;
+        raw[at]=value;
+        out[1]=at; out[2]=value; length=3;
+        break;
+    }
+    case 3: {                                    /* All of them. */
+        bool cal_differs=false;
+        for(unsigned i=0;i<sizeof trial;++i) {
+            if(i>=offsetof(PowerPolicy,cal_scale_lo) && i<=offsetof(PowerPolicy,cal_flags) && raw[i]!=p[1+i]) cal_differs=true;
+            raw[i]=p[1+i];
+        }
+        if(cal_differs) {
+            if(!power_policy_is_stock(&trial)) return -F6_ERR_ARM;
+            if(moving) return -F6_ERR_MOVING;
+        }
+        if(!calibrated(&trial) && (PAIR(&trial,low_shut_mv) || PAIR(&trial,low_rec_mv))) return -F6_ERR_UNCAL;
+        break;
+    }
+    case 10:                                     /* Calibration: armed first, then set or cleared. */
+        if(moving) return -F6_ERR_MOVING;
+        if(n>1 && p[1]>CLEAR) return -F6_ERR_RANGE;
+        if(n!=(n>1 && p[1]==COMMIT ? 6 : 2)) return -F6_ERR_LEN;
+        if(p[1]==ARM) { pm->cal_armed=true; pm->cal_arm_at=c->now; out[1]=2; return 2; }
+        if(!pm->cal_armed || age(c,pm->cal_arm_at)>T_CAL_ARM) return -F6_ERR_ARM;
+        pm->cal_armed=false;
+        if(p[1]==COMMIT) {
+            trial.version=PWR_POLICY_VER;
+            trial.cal_scale_hi=p[2]; trial.cal_scale_lo=p[3]; trial.cal_off_hi=p[4]; trial.cal_off_lo=p[5];
+            trial.cal_flags=PWR_CAL_VALID;
+        } else for(unsigned i=offsetof(PowerPolicy,low_shut_mv_lo);i<=offsetof(PowerPolicy,cal_flags);++i) raw[i]=0;
+        break;
+    default: {                                   /* 8: a profile. 11: STOCK. */
+        uint8_t profile=p[0]==8 ? p[1] : PWR_PROF_STOCK;
+        if(profile>PWR_PROF_MAX) return -F6_ERR_RANGE;
+        /* STOCK takes the calibration too, so not while driving. */
+        if(!profile && moving && calibrated(&trial)) return -F6_ERR_MOVING;
+        power_policy_profile(&trial,profile);
+        out[1]=profile;
+    }
+    }
+    return commit(c,&trial,changed) ? length : -F6_ERR_RANGE;
 }
 static uint8_t *put_status(const Core *c, uint8_t *to) {
     const PowerState *pm=&c->pm;
@@ -676,7 +695,7 @@ static uint8_t *put_statistics(const Core *c, uint8_t *to) {
     enum { FIRST=offsetof(PowerState,ig_transitions), COUNTS=9 };     /* ig_transitions to wake_loop_trips. */
     _Static_assert(offsetof(PowerState,wake_loop_trips)==FIRST+(COUNTS-1)*sizeof(uint16_t),"only counts in between");
     to=head(to,6);
-    for(unsigned i=0;i<COUNTS;++i) to=core_be16(to,le16((const uint8_t *)&c->pm+FIRST+i*sizeof(uint16_t)));
+    for(unsigned i=0;i<COUNTS;++i) to=core_be16(to,le16(&c->pm,FIRST+i*sizeof(uint16_t)));
     to=core_be32(to,c->pm.park_total_s);
     for(unsigned i=0;i<IPM_STATES;++i) to=core_be32(to,c->pm.state_sec[i]);
     return to;
@@ -688,13 +707,14 @@ static uint8_t history_kind(uint8_t code) {
 static uint8_t *put_history(const Core *c, uint8_t *to) {
     unsigned at=c->event_head, left=c->event_count, found=0;
     while(left && found<PWR_HIST_MAX) {
-        at=(at+EVENTS_MAX-1)%EVENTS_MAX; --left;
+        at=(at ? at : EVENTS_MAX)-1; --left;
         if(history_kind(c->events[at].code)) ++found;
     }
     to=head(to,7);
     *to++=(uint8_t)found;
-    for(;found;at=(at+1)%EVENTS_MAX) {
+    while(found) {
         const EventLog *e=&c->events[at];
+        if(++at==EVENTS_MAX) at=0;
         uint8_t kind=history_kind(e->code);
         if(!kind) continue;
         to=core_be32(to,e->up_s); *to++=kind; *to++=e->arg; *to++=e->state; *to++=e->adc;
@@ -706,8 +726,8 @@ static uint8_t *put_calibration(const Core *c, uint8_t *to) {
     const PowerPolicy *pp=&c->set.power_cfg;
     to=head(to,9);
     *to++=calibrated(pp);
-    to=core_be16(to,le16(&pp->cal_scale_lo)); to=core_be16(to,le16(&pp->cal_off_lo));
-    to=core_be16(to,le16(&pp->low_shut_mv_lo)); to=core_be16(to,le16(&pp->low_rec_mv_lo));
+    to=core_be16(to,PAIR(pp,cal_scale)); to=core_be16(to,PAIR(pp,cal_off));
+    to=core_be16(to,PAIR(pp,low_shut_mv)); to=core_be16(to,PAIR(pp,low_rec_mv));
     *to++=c->in.supply;
     return core_be16(to,power_adc_to_mv(pp,c->in.supply));
 }
@@ -736,17 +756,16 @@ unsigned power_command_f6(Core *c, const uint8_t *p, unsigned n, uint8_t *out, b
     else switch(p[0]) {
     case 0: to=put_caps(to); break;
     case 1: to=put_policy(c,to); break;
-    case 2: to=set_byte(c,p,to,changed); break;
-    case 3: to=set_policy(c,p,to,moving,changed); break;
     case 4: to=put_status(c,to); break;
     case 5: to=put_supply(c,to); break;
     case 6: to=put_statistics(c,to); break;
     case 7: to=put_history(c,to); break;
-    case 8: to=set_profile(c,8,p[1],to,moving,changed); break;
     case 9: to=put_calibration(c,to); break;
-    case 10: to=set_calibration(c,p,n,to,moving,changed); break;
-    case 11: to=set_profile(c,11,PWR_PROF_STOCK,to,moving,changed); break;
-    default: to=put_timers(c,to); break;
+    case 12: to=put_timers(c,to); break;
+    default: {
+        int length=change(c,p,n,out,moving,changed);
+        to=length>0 ? out+length : refuse(out,p[0],(uint8_t)-length);
+    }
     }
     return (unsigned)(to-out);
 }

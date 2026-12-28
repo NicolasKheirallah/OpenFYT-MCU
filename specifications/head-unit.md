@@ -41,7 +41,7 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 8. The panel line goes off 1.1 s after ignition loss is recognized, even if the ignition returns in between.
 9. Asleep, OpenFYT runs from the internal 8 MHz clock with the PLL and UARTs off. It halts between ticks, waking the ADC briefly for PA3 and any configured PA1 checks. Sleep current is unmeasured.
 10. During suspend with PB14 high, 48 consecutive PA3 samples below 114 at 100 ms intervals arm PA10. Seven falling edges request a wake without ACC. A failed PA3 conversion disables this path for that sleep. The eleventh host wake request while parked cuts PB14. Ignition return resets the count.
-11. After a PA10 wake, PC14 rises and the host link accepts `01 AA 60` and settings. OpenFYT ignores `01 00 00`, `01 00 1C`, `01 00 97` and `01 00 C7` until ignition returns. The stock exit timing remains uncertain.
+11. After a PA10 wake, PC14 rises and the host link accepts `01 AA 60` and settings. OpenFYT ignores `01 00 00`, `01 00 1C`, `01 00 97` and `01 00 C7` until about 1.25 s after ignition returns, and starts that wait again if the supply is low. [Stock does the same in two stages](../docs/comparison.md#sleep-checks-against-20260721).
 
 ### Sound and amplifier timing
 
