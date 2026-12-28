@@ -16,7 +16,7 @@ BITS = {'power': 1 << 23, 'can': 1 << 18 | 1 << 19 | 1 << 21, 'macros': 1 << 14,
 ASK = {'power': b'\xf6\x00', 'can': b'\xf5\x00', 'macros': b'\xf4\x06', 'audio-log': b'\xf4\x0a'}
 # Bytes that leaving each part out must free. Far below the measured sizes, and above zero effect.
 LEAST = {'power': 3000, 'can': 3500, 'macros': 200, 'audio-log': 700}
-FULL_BITS = 0x00FFFFFF
+FULL_BITS = 0x00FFFFBF
 
 
 def host(full, trimmed):

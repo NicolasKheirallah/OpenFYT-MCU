@@ -68,7 +68,7 @@ static void sample_settings(Settings *s) {
     s->steering[0][2]=0x80; s->steering[17][5]=0x20;
     s->protocol[0]=0x12; s->protocol[1]=0x34; s->can_opt=5;
     s->tuple[0]=7; s->tuple[1]=0x21; s->tuple[2]=0x22; s->tuple[3]=0x23;
-    s->backlight=77; s->gain=2;
+    s->vcom=77; s->avdd=2;
     s->panel[0][0][0]=0x38; s->panel[0][0][1]=9;
     s->panel[1][0][0]=0x90; s->panel[1][0][1]=12; s->panel[1][13][0]=0x30; s->panel[1][13][1]=0;
     s->threshold[0]=0x11; s->threshold[1]=0x40;
@@ -85,7 +85,7 @@ static void conversion(void) {
     uint8_t t[TABLE]; sample_table(t); sample_settings(&expect);
     for(unsigned p=0;p<STOCK_PAGES;++p) { blank(); write_page(p,t); CHECK(imports() && same(&expect)); }
     /* The last record of a key counts. */
-    with(t); word(2,2+KEYS_STORED,(uint32_t)79<<16|10<<8|3); CHECK(imports() && got.backlight==10 && got.gain==3);
+    with(t); word(2,2+KEYS_STORED,(uint32_t)79<<16|10<<8|3); CHECK(imports() && got.vcom==10 && got.avdd==3);
     with(t); word(2,127,(uint32_t)79<<16|10<<8|3); CHECK(!imports());          /* After a gap: damage. */
     /* The original flags a requested update in the marker before it hands over. */
     t[244]=0xA9; with(t); CHECK(imports() && same(&expect)); t[244]=0x56;
@@ -114,14 +114,14 @@ static void partial(void) {
     /* Values out of range fall back one field or one group at a time. */
     t[158]=101; t[159]=4; t[221]=60; t[224+3]=7;
     with(t); CHECK(imports()); CHECK(settings_valid(&got));
-    CHECK(got.backlight==50 && got.gain==0 && got.window[0]==19 && got.window[1]==0 && got.window[2]==7);
+    CHECK(got.vcom==50 && got.avdd==0 && got.window[0]==19 && got.window[1]==0 && got.window[2]==7);
     CHECK(got.mode[3]==0 && got.mode[17]==6 && got.mask==0x55);
     /* Only the records that exist count, and a steering key needs all six. */
     sample_table(t); blank(); header(2,0xEEEE,0);
     unsigned at=2;
     for(unsigned k=0;k<KEYS_STORED;++k) if(k!=(7+18*3+4)/2 && k!=1 && k!=2 && k!=79) word(2,at++,record(t,k));
     CHECK(imports()); CHECK(got.mask==0x40 && got.bits[0]==0 && got.bits[1]==0x20);
-    CHECK(got.backlight==50 && got.gain==0);
+    CHECK(got.vcom==50 && got.avdd==0);
     for(unsigned ch=0;ch<6;++ch) CHECK(got.steering[4][ch]==0xFF);
     CHECK(got.steering[0][2]==0x80 && got.panel[0][0][1]==9);
     /* Two ids at nearly one level cannot be told apart. */
@@ -205,11 +205,11 @@ static void first_save(void) {
     }
     CHECK(cut>(int)offsetof(Settings,macros)/4);
     /* Later changes stay, although the original data is still there. */
-    Settings changed=expect; changed.backlight=5; CHECK(store_save(&changed)==STORE_OK);
-    CHECK(!start(&got)); CHECK(store_load(&got)==STORE_OK && got.backlight==5);
+    Settings changed=expect; changed.vcom=5; CHECK(store_save(&changed)==STORE_OK);
+    CHECK(!start(&got)); CHECK(store_load(&got)==STORE_OK && got.vcom==5);
     /* Records of another version, or unusable ones, also block the import. */
     with(t); CHECK(store_blank()); CHECK(store_save(&expect)==STORE_OK);
-    Settings bad=expect; bad.backlight=200; CHECK(store_save(&bad)==STORE_OK);
+    Settings bad=expect; bad.vcom=200; CHECK(store_save(&bad)==STORE_OK);
     CHECK(store_load(&got)==STORE_OK && same(&expect) && !store_blank());
     with(t); CHECK(store_save(&bad)==STORE_OK);
     CHECK(store_load(&got)==STORE_FAILED && !store_blank());

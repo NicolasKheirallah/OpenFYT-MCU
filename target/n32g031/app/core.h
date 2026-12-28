@@ -21,13 +21,12 @@ typedef struct {
     uint8_t acc_grace_s;                        /* ACC-off suspend grace in seconds (0 = stock 30 s). */
     uint8_t fan_on_c, fan_off_c;                /* Closed-loop SoC fan ON/OFF °C (0 = manual/stock). */
     uint8_t mute_lead_ds, unmute_lag_ds;        /* Pop-free mute lead / unmute lag in 0.1 s (0 = stock). */
-    uint8_t night_floor;                        /* Min backlight % when headlights on (0 = stock). */
-    uint8_t fade_ms_10;                         /* Backlight fade step in 10 ms units (0 = instant). */
+    uint8_t night_floor, fade_ms_10;            /* Stored, no effect: they moved the panel's VCOM voltage. */
     uint8_t key_tol;                            /* Steering ADC tolerance override (0 = stock 25). */
     uint8_t dblclick_ds;                        /* Steering double-click window in 0.1 s (0 = off). */
     uint8_t rgb[3];                             /* Custom button RGB (0xFF = stock cross-fade). */
     uint8_t rgb_night_pct;                      /* RGB dim % when headlights on (0 or 100 = no dim). */
-    uint8_t flags;                              /* Bit 0: gamma, 1: crank mute, 2: hw recovery, 3: CAN checksum, 4: amp always on, 5: rev mute, 6: delayed single click. */
+    uint8_t flags;                              /* Bit 0: no effect, 1: crank mute, 2: hw recovery, 3: CAN checksum, 4: amp always on, 5: rev mute, 6: delayed single click. */
     uint8_t amp_on_ds;                          /* Pop-free unmute delay after AMP ON in 0.1 s (0 = stock/off). */
     uint8_t amp_off_ds;                         /* Pop-free AMP OFF delay after mute in 0.1 s (0 = stock/off). */
     uint8_t temp_mute_ds;                       /* 01 AA 71 temp-mute duration in 0.1 s (0 = stock 2.9 s). */
@@ -41,14 +40,14 @@ void policy_default(Policy *policy);
 /* What a learned steering key does instead of being reported. Action 0: free slot. */
 typedef struct { uint8_t key, trigger, action, arg; } Macro;
 enum { TRIGGER_SHORT=1, TRIGGER_LONG=2, TRIGGER_DOUBLE=3 };
-enum { MACRO_NONE, MACRO_MUTE, MACRO_FAN, MACRO_BACKLIGHT, MACRO_INFRARED, MACRO_IGNORE, MACRO_REMAP };
+enum { MACRO_NONE, MACRO_MUTE, MACRO_FAN, MACRO_VCOM, MACRO_INFRARED, MACRO_IGNORE, MACRO_REMAP };
 
-/* Sound options beyond the policy. All zero: as the original. Gains are stored plus one, 0: not used. */
+/* Sound options beyond the policy. All zero: as the original. */
 enum { GAIN_SLOTS=7 };
 typedef struct {
-    uint8_t source_gain[GAIN_SLOTS][2];         /* Source as in 01 00 04, gain + 1. */
-    uint8_t call_gain, reverse_gain;            /* Gain + 1 during a call, and in reverse. */
-    uint8_t gain_mute_10ms;                     /* PB6 mutes this long before and after a gain change. */
+    uint8_t source_gain[GAIN_SLOTS][2];         /* This and the next three: stored, no effect. They switched */
+    uint8_t call_gain, reverse_gain;            /* PF0 and PF1, the panel's AVDD supply. */
+    uint8_t gain_mute_10ms;
     uint8_t source_mute_10ms;                   /* PB6 mutes this long when the source changes. */
     uint8_t amp_rest_ds;                        /* The amplifier stays off at least this long (0.1 s). */
     uint8_t amp_start_ds;                       /* Wait after the state request, host just powered (0 = 6.5 s). */
@@ -113,7 +112,7 @@ typedef struct {
     uint8_t steering[KEYS][CHANNELS];           /* 0xFF: not learned. */
     uint8_t mode[KEYS];                         /* 0 press, 1 repeat, 2-6 long press. */
     uint8_t panel[PANEL_ROWS][PANEL_KEYS][2];   /* Level, key id. Id 0xFF: free. */
-    uint8_t mask, bits[2], backlight, gain;
+    uint8_t mask, bits[2], vcom, avdd;           /* Panel supplies: VCOM percent (0B 03), AVDD step (0B 05). */
     uint8_t window[4], tuple[4], threshold[2], protocol[2], baud[3];
     uint8_t can_opt;
     uint8_t lines;                              /* LINE_ bits. */
@@ -148,10 +147,10 @@ typedef struct {
 
 typedef enum { PIN_LOW, PIN_HIGH, PIN_RELEASED } Pin;
 typedef struct {
-    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, gain0, gain1, antenna, amp;
+    Pin supply, host_power, power_key, camera, unmute, panel, acc_out, fan, avdd0, avdd1, antenna, amp;
     Pin mute;                                   /* High silences the sound. Released: still a debug pin. */
     bool beep, sleep, bootloader, save;
-    uint8_t backlight;                          /* Percent. */
+    uint8_t vcom;                               /* Percent. */
     uint8_t color[3];                           /* Button lights, 0 to 254. */
     uint32_t baud;
     uint8_t bus_uart_mode;                      /* CAN_UART_* applied by board.c. */
@@ -213,7 +212,7 @@ typedef struct {
 enum { QUIET_NONE, QUIET_DEBUG, QUIET_POWER, QUIET_HOST, QUIET_START, QUIET_TEMP, QUIET_SOURCE, QUIET_PULSE, QUIET_REVERSE, QUIET_DIP };
 enum { AMP_IS_OFF, AMP_PENDING, AMP_WARMING, AMP_IS_ON, AMP_STOPPING, AMP_INHIBITED };
 /* Mutes that have no bit of their own in mute_reason, where they count as the unmute lag or reverse. */
-enum { MORE_GAIN=1, MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
+enum { MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
 
 enum { IPM_STATES=11 };
 /* What the settings amount to. power_refresh works it out when they change. */
@@ -256,11 +255,11 @@ typedef struct {
     uint32_t now;
     Power power;
     bool acc, low, ready, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
-    bool panel_on, panel_host, panel_keep, panel_ending, resuming, call;
+    bool panel_on, panel_host, panel_keep, panel_ending, resuming, standby;
     volatile bool baud_hold;
     bool bus_resync, camera, bus_ack_due;
     bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
-    uint8_t source, bl_shown, veh_host_flags, quiet_why, gain_now;
+    uint8_t source, veh_host_flags, quiet_why;
     uint16_t rx_length, tx_head, tx_tail, bus_length, bus_frame;
     uint16_t bus_searched;                      /* Bytes of the waiting frame already searched for others. */
     volatile uint16_t bus_head, bus_tail;
@@ -269,7 +268,7 @@ typedef struct {
     uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
     uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
     uint32_t amp_off_until, amp_on_at, amp_off_at, learn_at, sound_at, second_at;
-    uint32_t radio_at, lost_at, gain_from, bus_probe_baud;
+    uint32_t radio_at, lost_at, bus_probe_baud;
     Outputs out;
     Inputs in;
     bool dirty, reboot, handbrake, dipped, amp_due, amp_want, amp_explicit_off, amp_session;
@@ -298,7 +297,7 @@ typedef struct {
     bool click_pending, overtemp, started_long, amp_off_host, lagging;
     bool camera_power_off, acc_hold_mute, losing, acc_held;
     bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
-    bool paused;                                /* The call or idle source is suspended until the panel returns. */
+    bool paused;                                /* Standby or the DVD source is suspended until the panel returns. */
     bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
     uint8_t bus_last_frame[8];
     uint8_t dedup_len[CAN_FILTERS];
@@ -322,8 +321,8 @@ typedef struct {
     uint32_t dropped, bad_frames, crank_at, rx_at;
     uint32_t bus_ack_at, bus_ack_dedup_until, bus_reinit_at, bus_probe_at, bus_probe_saved_baud, bus_probe_valid0, bus_lb_at;
     uint32_t veh_host_at, can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
-    uint32_t temp_at, bl_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
-    uint32_t gain_until, source_until, reverse_until, beep_next, beep_from;     /* 0: not running. */
+    uint32_t temp_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
+    uint32_t source_until, reverse_until, beep_next, beep_from;     /* 0: not running. */
     uint32_t baud_next[BAUD_QUEUE];             /* Target baud for each queued mark. */
     uint32_t dedup_at[CAN_FILTERS];
     uint32_t ir_q[4];                           /* Pending NEC infrared words so back-to-back commands do not overwrite. */

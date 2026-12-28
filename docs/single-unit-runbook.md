@@ -2,7 +2,7 @@
 
 **This runbook approves nothing.** There is no spare board, so a failure happens to your only unit. Every step marked **WRITES** needs your own explicit go-ahead at that moment. Stage 4 has been carried out, and OpenFYT has since been installed over the same USB route and boots. Steps not listed as done under the baseline below have not been run.
 
-Labels: **[static]** read from vendor files or source, **[emulator]** run in the machine model, **[inferred]**, **[unknown]**.
+Labels: **[static]** read from vendor files or source, **[emulator]** run in the machine model, **[inferred]**, **[needs the unit]**: no file contains the answer, so it has to be measured on the unit, and the text says how.
 
 ## Current unit baseline (Stage 4 complete)
 
@@ -29,7 +29,7 @@ On 2026-12-26 OpenFYT was installed over USB and boots. A build from that day ma
 |---|---|---|---|
 | A. Vendor USB upgrade (primary) | Recovery-mode updater sends `Stm32ud.bin` over the internal serial line | The official MCU package, a USB stick, a SoC that boots recovery | Used on the unit for the 2026.07.21 update and for OpenFYT |
 | B. Factory MCU service (second software route) | Running Android service, main-module command 27, sub-command 3, file path | `android/OpenFYT-Companion.apk` (`org.openfyt.companion`, built via `./android/build.sh`) | Protocol [emulator], app built and JVM-tested, IPC path [static] (untested on hardware) |
-| C. Debug probe on SWD (only independent fallback) | Writes flash directly | Probe, board pads, read protection off, a dump from this unit | [unknown]. Writing by SWD has no tested procedure |
+| C. Debug probe on SWD (only independent fallback) | Writes flash directly | Probe, board pads, read protection off, a dump from this unit | [needs the unit]. Writing by SWD has no tested procedure |
 
 A and B share the serial line, the resident bootloader and the SoC. They are not independent of each other. If the resident bootloader is damaged, only C remains. **Recovery from an image that does not run is still unproven**: route A has only been used from a working one.
 
@@ -40,7 +40,7 @@ The stock update file holds the application only. It does not hold the resident 
 ## Rules for every stage
 
 - Bench only, never in the car. Current-limited supply. Connect both battery and ignition (ACC) as the harness expects. Keep ACC on unless a step says otherwise.
-- Set the current limit from what the stock unit draws on that supply. Do not guess it. No safe figure is known. [unknown]
+- Set the current limit from what the stock unit draws on that supply. Do not guess it. No file gives a safe figure. [needs the unit]
 - Never change option bytes, "unlock" or mass-erase. Removing read protection erases the whole flash, including the bootloader you cannot get from the update file.
 - Never put `rebootaftermcuupdate.txt` on the stick. After a successful write the updater then loops and does not return. [static]
 - Do not remove power while the MCU is being written.
@@ -72,13 +72,13 @@ The stock update file holds the application only. It does not hold the resident 
 
 ## Stage 2. Record the serial traffic (read-only)
 
-Use a receive-only 3.3 V adapter or logic analyser on both directions, 115200 8N1, common ground. **Leave the adapter's transmit and power wires disconnected.** MCU pins are PA9 and PA10. Board test points are not known. [unknown]
+Use a receive-only 3.3 V adapter or logic analyser on both directions, 115200 8N1, common ground. **Leave the adapter's transmit and power wires disconnected.** MCU pins are PA9 and PA10. Find the board's test points by continuity from those pins with power off. [needs the unit]
 
 Record a cold start, a normal restart of Android, ACC off and ACC on. Frames are `88 55`, two length bytes, payload, XOR.
 
 Check in the capture:
 
-- Android sends `01 AA 60` (or `01 AA 56`) **and** `01 00 00` after each cold start. The replacement's trial mode needs both to confirm itself. Whether the factory service sends both every time is [unknown].
+- Android sends `01 AA 60` (or `01 AA 56`) **and** `01 00 00` after each cold start. The replacement's trial mode needs both to confirm itself. The factory service does: it answers the MCU's `01 00 21` with both, and repeats `01 00 00` every second until it has the MCU's version text. [static] The capture shows that yours does too.
 - The MCU version reply (`E0` plus text) matches stage 1.
 
 You can check a recorded capture offline with:
@@ -91,7 +91,7 @@ python3 target/n32g031/bench.py inspect-capture --host host_tx.bin --mcu mcu_tx.
 
 ## Stage 3. Back up over SWD (read-only, but it stops the MCU)
 
-Pins: SWDIO PA13, SWCLK PA14, NRST, GND, 3.3 V as voltage sense only. Pad positions are [unknown]. Find them by continuity with power off. Never power the board from the probe.
+Pins: SWDIO PA13, SWCLK PA14, NRST, GND, 3.3 V as voltage sense only. Pad positions: [needs the unit]. Find them by continuity with power off. Never power the board from the probe.
 
 Both the stock application and the replacement reuse PA13 shortly after start (the replacement after 10 s). Attach while holding the MCU in reset. [emulator]
 
@@ -119,7 +119,7 @@ python3 target/n32g031/bench.py inspect-dump dump1.bin dump2.bin
 
 The version text on the information screen must change to `2026.07.21`. That shows the write happened.
 
-Then check every function before going further: power up, ACC off and sleep, wake, reverse camera, panel and steering keys, brightness, sound and mute, amplifier, radio reception, handbrake, fan, and several cold starts. Learned keys may need to be taught again: whether this build reads the settings of the 2023 build is not known. [unknown]
+Then check every function before going further: power up, ACC off and sleep, wake, reverse camera, panel and steering keys, brightness, sound and mute, amplifier, radio reception, handbrake, fan, and several cold starts. Learned keys may need to be taught again: the 2023 build's settings layout is not in any file at hand, so only the update itself shows whether they survive. [needs the unit] Photograph the key assignments first.
 
 **Go:** the capture shows the handover `EB 00 01`, `EC` data blocks (173 for the known stock file), and the MCU status `EA F0 05`. The updater's own text "STM32UD update Successful" agrees. The screen shows the new version, and every function above works after a power cycle.
 

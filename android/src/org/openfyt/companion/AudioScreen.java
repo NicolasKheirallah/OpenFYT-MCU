@@ -30,10 +30,6 @@ public final class AudioScreen {
         {"PA13 mute off", OpenFytProtocol.frame(new byte[]{1, 0, (byte) 0xA0}), "PA13 goes low"},
         {"Amplifier off", OpenFytProtocol.cmdAmp(false), "PB13 goes low"},
         {"Amplifier on", OpenFytProtocol.cmdAmp(true), "PB13 goes high"},
-        {"Gain 0", OpenFytProtocol.cmdGain(0), "PF0 low, PF1 low"},
-        {"Gain 1", OpenFytProtocol.cmdGain(1), "PF0 high, PF1 low"},
-        {"Gain 2", OpenFytProtocol.cmdGain(2), "PF0 low, PF1 high"},
-        {"Gain 3", OpenFytProtocol.cmdGain(3), "PF0 high, PF1 high"},
         {"Beep", OpenFytProtocol.frame(new byte[]{1, 0, 0x52}), "One short tone"},
     };
 
@@ -41,13 +37,14 @@ public final class AudioScreen {
     private final Context ctx;
     private final Actions actions;
     private final ReverseDucking ducking;
-    private final TextView why, state, sources, warnings, history, counters;
+    private final TextView why, state, warnings, history, counters;
     private final LinearLayout applyBtn;
-    private final M3Components.SliderRow callGain, reverseGain, gainMute, sourceMute, rest, start, warm, reverseLag;
+    private final M3Components.SliderRow sourceMute, rest, start, warm, reverseLag;
     private final M3Components.SwitchRow keepBeep, longBeep, warnBeep;
     private OpenFytProtocol.DiagSnapshot diag;
     private int[] synced, policy;
-    private final int[] slots = new int[2 * AudioData.SLOTS];
+    /** Bytes of the former gain options. They acted on the panel's AVDD supply, so they are only passed through. */
+    private final int[] retired = new int[AudioData.SOURCE_MUTE];
 
     public AudioScreen(Context ctx, Actions actions) {
         this.ctx = ctx;
@@ -76,10 +73,6 @@ public final class AudioScreen {
         card = card("Sound options");
         warnings = body(card);
         warnings.setTextColor(M3Tokens.WARNING);
-        M3Components.IntFormatter gain = v -> v == 0 ? "Common gain" : "G" + (v - 1);
-        callGain = slider(card, "Gain during a call", "Goes back when the call ends", 4, gain);
-        reverseGain = slider(card, "Gain in reverse", "Applies to wire, CAN and host reverse. Gain codes have no verified loudness order.", 4, gain);
-        gainMute = slider(card, "Mute around a gain change", "Silent before and after the change", 50, v -> v == 0 ? "Off" : v * 10 + " ms");
         sourceMute = slider(card, "Mute on a source change", "Starts when Android reports the new source", 100, v -> v == 0 ? "Off" : v * 10 + " ms");
         start = slider(card, "Amplifier start delay", "After Android's request at a cold start", 150, v -> v == 0 ? "Stock (6.5 s)" : seconds(v));
         warm = slider(card, "Amplifier restart delay", "The same while Android kept its power, as after a short ignition off", 150, v -> v == 0 ? "As the start delay" : seconds(v));
@@ -88,15 +81,6 @@ public final class AudioScreen {
         keepBeep = toggle(card, "Remember the buzzer setting", "Stock turns the buzzer on again after a restart");
         longBeep = toggle(card, "Two beeps for a long press", "On steering keys set to long press");
         warnBeep = toggle(card, "Three beeps for high temperature", "Uses the high temperature limit on the Policy screen");
-        M3Components.addGap(ctx, card, 6);
-        card.addView(M3Components.text(ctx, "Gain per source", M3Tokens.TYPE_LABEL_MD, M3Tokens.ON_SURFACE_VARIANT, true));
-        sources = body(card);
-        row = row(card);
-        for (int g = 0; g < 4; g++) {
-            final int level = g;
-            add(row, M3Components.outlinedButton(ctx, "This source: G" + g, 0, v -> sourceGain(level)));
-        }
-        add(row, M3Components.outlinedButton(ctx, "Common gain", 0, v -> sourceGain(-1)));
         row = row(card);
         applyBtn = M3Components.filledButton(ctx, "Apply options", R.drawable.ic_check_circle, v -> actions.onAudioApply(synced, edited()));
         add(row, applyBtn);
@@ -175,10 +159,7 @@ public final class AudioScreen {
     }
 
     private int[] edited() {
-        int[] v = Arrays.copyOf(slots, AudioData.SIZE);
-        v[AudioData.CALL_GAIN] = callGain.getValue();
-        v[AudioData.REVERSE_GAIN] = reverseGain.getValue();
-        v[AudioData.GAIN_MUTE] = gainMute.getValue();
+        int[] v = Arrays.copyOf(retired, AudioData.SIZE);
         v[AudioData.SOURCE_MUTE] = sourceMute.getValue();
         v[AudioData.AMP_REST] = rest.getValue();
         v[AudioData.AMP_START] = start.getValue();
@@ -189,10 +170,7 @@ public final class AudioScreen {
     }
 
     private void show(int[] v) {
-        System.arraycopy(v, 0, slots, 0, slots.length);
-        callGain.setValue(v[AudioData.CALL_GAIN], false);
-        reverseGain.setValue(v[AudioData.REVERSE_GAIN], false);
-        gainMute.setValue(v[AudioData.GAIN_MUTE], false);
+        System.arraycopy(v, 0, retired, 0, retired.length);
         sourceMute.setValue(v[AudioData.SOURCE_MUTE], false);
         rest.setValue(v[AudioData.AMP_REST], false);
         start.setValue(v[AudioData.AMP_START], false);
@@ -207,24 +185,10 @@ public final class AudioScreen {
     private void changed() {
         int[] v = edited();
         M3Components.setPillButtonEnabled(applyBtn, synced != null && !Arrays.equals(v, synced));
-        sources.setText(AudioData.sourceGains(v) + (diag != null && diag.extendedAudio
-                ? String.format(Locale.US, "\nPlaying now: source 0x%02X", diag.source) : ""));
         List<String> w = AudioData.warnings(policy, v);
         if (synced == null) w.add(0, "Refresh to read the options from the controller before you change them.");
         warnings.setText(String.join("\n", w));
         warnings.setVisibility(w.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
-    }
-
-    private void sourceGain(int gain) {
-        if (diag == null || !diag.extendedAudio || synced == null) return;
-        int[] v = edited();
-        if (!AudioData.setSourceGain(v, diag.source, gain)) {
-            new AlertDialog.Builder(ctx).setTitle("All 7 places are in use")
-                    .setMessage("Play a source that has its own gain and choose Common gain to free a place.")
-                    .setPositiveButton("Close", null).show();
-            return;
-        }
-        show(v);
     }
 
     /** The options as the controller holds them. */
@@ -255,7 +219,7 @@ public final class AudioScreen {
         diag = d;
         why.setText("• " + String.join("\n• ", AudioData.why(d)));
         state.setText(d == null || !d.extendedAudio ? "" : d.gates() + "\n" + d.amplifier()
-                + (d.gainNow >= 0 ? "\nGain in use G" + d.gainNow : "") + " · " + d.storageStatus());
+                + " · " + d.storageStatus());
         changed();
     }
 
@@ -291,8 +255,8 @@ public final class AudioScreen {
         }
         OpenFytProtocol.DiagSnapshot before = diag;
         new AlertDialog.Builder(ctx).setTitle("Test each line")
-                .setMessage("Switches the mutes, the amplifier and the gain in turn so you can measure or listen. Only while parked, "
-                        + "at low volume. Gain changes can be loud. At the end the app requests the previous settings. Verify them after the test. An AMP OFF request can override automatic startup until the next host restart.")
+                .setMessage("Switches the mutes and the amplifier in turn so you can measure or listen. Only while parked, "
+                        + "at low volume. At the end the app requests the previous settings. Verify them after the test. An AMP OFF request can override automatic startup until the next host restart.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Start", (d, w) -> step(0, before)).show();
     }
@@ -309,7 +273,6 @@ public final class AudioScreen {
     }
 
     private void putBack(OpenFytProtocol.DiagSnapshot d) {
-        actions.onAudioTestStep(OpenFytProtocol.cmdGain(d.gain));
         actions.onAudioTestStep(OpenFytProtocol.cmdAmp(d.ampRequested()));
         actions.onAudioTestStep(OpenFytProtocol.frame(new byte[]{1, 0, (byte) ((d.audioFlags & 8) != 0 ? 0xA2 : 0xA0)}));
         actions.onAudioTestStep(OpenFytProtocol.cmdUserMute(d.userMuted()));

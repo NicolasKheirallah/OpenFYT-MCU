@@ -79,7 +79,7 @@ public final class CompanionTests {
         OpenFytProtocol.DiagSnapshot dl = OpenFytProtocol.decodeDiag(f2Long);
         assert dl.hasCanTotals && dl.busOre == 1 && dl.busFe == 300 && dl.canRx == 65536 && dl.canQueued == 131072
                 && dl.canSent == 9 && dl.canRxDropped == 3 && dl.canTxDropped == 4 && dl.canDamaged == 5 && dl.canTxPin
-                && dl.ampOn() && dl.antOn() && dl.hasAudioDiag && dl.gain == 2 && dl.muteReason == 0x05;
+                && dl.ampOn() && dl.antOn() && dl.hasAudioDiag && dl.panelAvdd == 2 && dl.muteReason == 0x05;
         assert !dl.secondMute();
         f2Long[13] |= 8;
         assert OpenFytProtocol.decodeDiag(f2Long).secondMute();
@@ -112,9 +112,6 @@ public final class CompanionTests {
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdKeepAlive()).payloads.get(0)[2] == 0x60;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdMuteToggle()).payloads.get(0)[2] == 5;
         assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdUnmute()).payloads.get(0)[2] == 6;
-        assert OpenFytProtocol.parseFrames(OpenFytProtocol.cmdGain(3)).payloads.get(0)[2] == 3;
-        byte[] br = OpenFytProtocol.parseFrames(OpenFytProtocol.cmdBrightness(75)).payloads.get(0);
-        assert br.length == 3 && br[0] == 0x0B && br[1] == 3 && br[2] == 75;
         assert OpenFytProtocol.decodeMuteReason(0).equals("Unmuted");
         assert OpenFytProtocol.decodeMuteReason(0x09).equals("host-muted, reverse-mute");
         assert OpenFytProtocol.decodeAmpReason(0).equals("Off (host)");
@@ -184,7 +181,6 @@ public final class CompanionTests {
     }
 
     private static void audioData() {
-        assert OpenFytProtocol.decodeDiag(diag(70, 0, 0)).gainNow == 0 && OpenFytProtocol.decodeDiag(diag(68, 0, 0)).gainNow == -1;
         byte[] full = diag(70, 0, 0);
         for (int n = 0; n <= full.length; n++) {
             boolean complete = n == 19 || n == 29 || n == 56 || n == 58 || n == 68 || n == 70;
@@ -196,9 +192,7 @@ public final class CompanionTests {
         assert why.size() == 4 && why.get(0).contains("user mute") && why.get(1).contains("Waiting for Android") : why;
 
         int[] v = new int[AudioData.SIZE];
-        for (int s = 0; s < AudioData.SLOTS; s++) assert AudioData.setSourceGain(v, s, s % 4);
-        assert !AudioData.setSourceGain(v, 9, 1) && AudioData.setSourceGain(v, 3, 0) && v[7] == 1;
-        assert AudioData.setSourceGain(v, 3, -1) && v[7] == 0 && AudioData.setSourceGain(v, 9, 1) && v[6] == 9;
+        for (int s = 0; s < AudioData.SLOTS; s++) { v[2 * s] = s; v[2 * s + 1] = 1 + s % 4; }
         assert AudioData.check(v) == null;
         byte[] sent = OpenFytProtocol.parseFrames(AudioData.cmdSetOptions(v)).payloads.get(0);
         assert sent.length == 26 && sent[1] == 12;
@@ -287,7 +281,7 @@ public final class CompanionTests {
         a.frame(new byte[]{(byte) 0xF1, 5, 1});
         assert !a.busy() && shown[0].contains("acknowledged");
         timers.clear();
-        a.gain(2);
+        a.beep(true);
         timers.get(0).run();
         assert !a.busy() && shown[0].contains("timeout");
         a.mute(false);
@@ -339,13 +333,13 @@ public final class CompanionTests {
         assert a.health(OpenFytProtocol.decodeHealth(health)); // Same boot counter, uptime went backwards.
 
         a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
-        a.gain(1);
+        a.beep(true);
         assert valid[0].getAsBoolean();
         Runnable shortWrite = failure[0];
         shortWrite.run();
         assert !a.busy() && !a.extended() && !valid[0].getAsBoolean() && shown[0].contains("incomplete");
         a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
-        a.gain(2);
+        a.beep(false);
         shortWrite.run();
         assert a.busy() && valid[0].getAsBoolean();
         timers.get(timers.size() - 1).run();
@@ -411,7 +405,7 @@ public final class CompanionTests {
     }
 
     private static void framing() {
-        byte[] one = OpenFytProtocol.cmdBrightness(10), two = OpenFytProtocol.cmdGain(2);
+        byte[] one = OpenFytProtocol.cmdFan(true), two = OpenFytProtocol.cmdAmp(true);
         byte[] stream = new byte[3 + one.length + two.length];
         stream[0] = 1; stream[1] = (byte) 0x88; stream[2] = 7;
         System.arraycopy(one, 0, stream, 3, one.length);
@@ -807,7 +801,7 @@ public final class CompanionTests {
         adb.setFytStatus("connected \"ok\"\nline2", true);
         adb.setSerialStatus("USB 115200", true);
         adb.setMcuVersion("OpenFYT-v0.5.0");
-        adb.recordFeatures(new OpenFytProtocol.FeatureInfo(0x00FFFFFFL, "v0.5.0"));
+        adb.recordFeatures(new OpenFytProtocol.FeatureInfo(0x00FFFFBFL, "v0.5.0"));
         adb.recordHealth(new OpenFytProtocol.HealthReport(1, 1, 3, 2, 0, 1024, 42, 0, 0, true, 1, 2, 20, 0), 1000L);
         byte[] adbF2 = new byte[58];
         adbF2[0] = (byte) 0xF2; adbF2[1] = 1; adbF2[2] = (byte) 140; adbF2[3] = (byte) 200;

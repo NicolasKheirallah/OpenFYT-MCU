@@ -28,8 +28,9 @@
 #define PLATFORM_L6315 0
 #endif
 
-/* The answer to F4 02. A bit that stands for several requests is clear if any of them is missing. */
-#define FEATURE_BITS (0x00FFFFFFu \
+/* The answer to F4 02. A bit that stands for several requests is clear if any of them is missing.
+ * Bit 6 was gamma and fade. They moved the panel's VCOM voltage and are gone. */
+#define FEATURE_BITS (0x00FFFFBFu \
     & ~(FEATURE_MACROS ? 0u : 1u<<14) \
     & ~(FEATURE_CAN ? 0u : 1u<<18|1u<<19|1u<<21) \
     & ~(FEATURE_AUDIO_LOG ? 0u : 1u<<22) \

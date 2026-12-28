@@ -48,7 +48,7 @@ public final class OpenFytProtocol {
         "Black-Box",
         "Policy (F1)",
         "Thermal Fan",
-        "Gamma / Fade",
+        "Gamma / Fade (retired)",
         "SWC Double-Click",
         "Live Diag (F2)",
         "CAN Totals & Filter",
@@ -240,7 +240,7 @@ public final class OpenFytProtocol {
         if (raw[4] != 0 && raw[5] > raw[4]) {
             return "Fan OFF (" + raw[5] + " °C) must be <= Fan ON (" + raw[4] + " °C)";
         }
-        if (raw[8] > 100) return "Night backlight floor must be 0..100%";
+        if (raw[8] > 100) return "Policy byte 8 must be 0..100";
         if (raw[15] > 100) return "RGB night dim must be 0..100%";
         if (raw[17] > 50) return "AMP ON delay must be 0..5.0 s";
         if (raw[18] > 50) return "AMP OFF delay must be 0..5.0 s";
@@ -390,10 +390,6 @@ public final class OpenFytProtocol {
     public static byte[] cmdAntenna(boolean on) { return frame(new byte[]{1, 0, (byte) (on ? 0x63 : 0x62)}); }
     public static byte[] cmdKeyBeep(boolean enabled) { return frame(new byte[]{1, 0, (byte) (enabled ? 0x54 : 0x53)}); }
     public static byte[] cmdFan(boolean on) { return frame(new byte[]{0x7C, (byte) (on ? 1 : 0)}); }
-    public static byte[] cmdBrightness(int percent) {
-        return frame(new byte[]{0x0B, 3, (byte) Math.max(0, Math.min(100, percent))});
-    }
-    public static byte[] cmdGain(int gain) { return frame(new byte[]{0x0B, 5, (byte) Math.max(0, Math.min(3, gain))}); }
     public static byte[] cmdFeatures() { return frame(new byte[]{(byte) 0xF4, 2}); }
     public static byte[] cmdCanStatus() { return frame(new byte[]{(byte) 0xF5, 0}); }
     public static byte[] cmdCanConfigGet() { return frame(new byte[]{(byte) 0xF5, 3, 0}); }
@@ -509,17 +505,17 @@ public final class OpenFytProtocol {
     public static final class DiagSnapshot {
         public final int supply, light, panel0, panel1, knob;
         public final int[] steering = new int[6];
-        public final int digIn, digOut, backlight, socTemp, busErrors;
+        public final int digIn, digOut, panelVcom, socTemp, busErrors;
         public final boolean hasCanStats;
         public final int busRxBytes, busTxBytes, busOre, busFe, busNe, busOvf, baud;
         public final boolean hasCanTotals, canTxPin, hasAudioDiag;
         public final long canRx, canQueued, canSent;
-        public final int canRxDropped, canTxDropped, canDamaged, gain, muteReason;
+        public final int canRxDropped, canTxDropped, canDamaged, panelAvdd, muteReason;
 
         public final boolean extendedAudio;
-        public final int audioFlags, ampState, source, call, ampRemainingMs, pa13RemainingMs, pa13Cause, settingsState;
-        /** The gain in use, which can differ from the one set, or -1. Bits: gain, source, after reverse, buzzer. */
-        public final int gainNow, muteMore;
+        public final int audioFlags, ampState, source, standby, ampRemainingMs, pa13RemainingMs, pa13Cause, settingsState;
+        /** Bits: gain change (firmware up to v0.5.0), source, after reverse, buzzer. */
+        public final int muteMore;
         static final String[] AMP = {"off", "pending", "warming", "on", "stopping", "inhibited"};
         static final String[] PA13 = {"clear", "debug", "power/dip", "host", "startup",
                 "temporary", "source", "pulse", "reverse", "dip recovery"};
@@ -533,7 +529,7 @@ public final class OpenFytProtocol {
             for (int i = 0; i < 6; i++) steering[i] = p[7 + i] & 0xFF;
             digIn = p[13] & 0xFF;
             digOut = p[14] & 0xFF;
-            backlight = p[15] & 0xFF;
+            panelVcom = p[15] & 0xFF;
             socTemp = p[16] & 0xFF;
             busErrors = u16(p, 17);
             hasCanStats = p.length >= 29;
@@ -553,18 +549,17 @@ public final class OpenFytProtocol {
             canDamaged = hasCanTotals ? u16(p, 53) : 0;
             canTxPin = hasCanTotals && p[55] != 0;
             hasAudioDiag = p.length >= 58;
-            gain = hasAudioDiag ? (p[56] & 0xFF) : 0;
+            panelAvdd = hasAudioDiag ? (p[56] & 0xFF) : 0;
             muteReason = hasAudioDiag ? (p[57] & 0xFF) : 0;
             extendedAudio = p.length >= 68;
             audioFlags = extendedAudio ? p[58] & 255 : 0;
             ampState = extendedAudio ? p[59] & 255 : -1;
             source = extendedAudio ? p[60] & 255 : -1;
-            call = extendedAudio ? p[61] & 255 : -1;
+            standby = extendedAudio ? p[61] & 255 : -1;
             ampRemainingMs = extendedAudio ? u16(p, 62) : -1;
             pa13RemainingMs = extendedAudio ? u16(p, 64) : -1;
             pa13Cause = extendedAudio ? p[66] & 255 : -1;
             settingsState = extendedAudio ? p[67] & 255 : -1;
-            gainNow = p.length >= 70 ? p[68] & 255 : -1;
             muteMore = p.length >= 70 ? p[69] & 255 : 0;
         }
 
@@ -941,7 +936,7 @@ public final class OpenFytProtocol {
     }
 
     public static final String[] MACRO_TRIGGERS = {"none", "short", "long", "double"};
-    public static final String[] MACRO_ACTIONS = {"free", "mute", "fan", "backlight", "infrared", "ignore", "remap"};
+    public static final String[] MACRO_ACTIONS = {"free", "mute", "fan", "no effect (3)", "infrared", "ignore", "remap"};
 
     public static final class MacroEntry {
         public final int slot, key, trigger, action, arg;

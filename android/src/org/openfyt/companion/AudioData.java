@@ -43,42 +43,16 @@ final class AudioData {
     static String check(int[] v) {
         if (v == null || v.length != SIZE) return "Expected 24 audio values";
         for (int i = 0; i < SLOTS; i++)
-            if (v[2 * i] < 0 || v[2 * i] > 255 || v[2 * i + 1] < 0 || v[2 * i + 1] > 4) return "Source gain out of range";
+            if (v[2 * i] < 0 || v[2 * i] > 255 || v[2 * i + 1] < 0 || v[2 * i + 1] > 4) return "Audio option out of range";
         for (int i = 0; i < LIMITS.length; i++)
             if (v[CALL_GAIN + i] < 0 || v[CALL_GAIN + i] > LIMITS[i]) return "Audio option out of range";
         return null;
-    }
-
-    /** Gives a source its own gain, or the common one again with gain -1. False: no free slot. */
-    static boolean setSourceGain(int[] v, int source, int gain) {
-        int free = -1;
-        for (int i = 0; i < SLOTS; i++) {
-            boolean used = v[2 * i + 1] != 0;
-            if (used && v[2 * i] == source) { free = i; break; }
-            if (!used && free < 0) free = i;
-        }
-        if (gain < 0) {
-            if (free >= 0 && v[2 * free] == source) v[2 * free] = v[2 * free + 1] = 0;
-            return true;
-        }
-        if (free < 0) return false;
-        v[2 * free] = source;
-        v[2 * free + 1] = gain + 1;
-        return true;
-    }
-
-    static String sourceGains(int[] v) {
-        StringBuilder s = new StringBuilder();
-        for (int i = 0; i < SLOTS; i++) if (v[2 * i + 1] != 0)
-            s.append(s.length() > 0 ? " · " : "").append(String.format(Locale.US, "0x%02X → G%d", v[2 * i], v[2 * i + 1] - 1));
-        return s.length() > 0 ? s.toString() : "None. Every source uses the common gain.";
     }
 
     /** Starting points, not measured values. Null if the name is unknown. */
     static int[] profileOptions(String name) {
         int[] v = new int[SIZE];
         if (name.equals("External amplifier")) {
-            v[GAIN_MUTE] = 5;
             v[AMP_REST] = 20;
         } else if (!name.equals("No amplifier") && !name.equals("Factory amplifier")) return null;
         return v;
@@ -115,7 +89,7 @@ final class AudioData {
 
     static int[] mergeOptions(int[] baseline, int[] edited, int[] current) {
         int[] out = mergeFlags(baseline, edited, current, FLAGS);
-        // A slot is one (source, gain) pair. Mixing bytes can change the wrong source.
+        // A retired slot is one (source, step) pair. Keep both bytes from the same side.
         for (int i = 0; i < CALL_GAIN; i += 2) {
             boolean ours = edited[i] != baseline[i] || edited[i+1] != baseline[i+1];
             boolean theirs = current[i] != baseline[i] || current[i+1] != baseline[i+1];
@@ -160,8 +134,8 @@ final class AudioData {
     }
 
     private static final String[] SIGNALS = {"Power state", "Ignition", "Low supply", "Crank mute", "Reverse", "Android ready",
-            "Source", "Call", "User mute", "Mute causes", "More causes", "PB6 sound", "PA13 mute", "PA13 cause",
-            "Amplifier", "PB13 amplifier", "Gain", "Buzzer"};
+            "Source", "Standby", "User mute", "Mute causes", "More causes", "PB6 sound", "PA13 mute", "PA13 cause",
+            "Amplifier", "PB13 amplifier", "Panel AVDD", "Buzzer"};
     private static final String[] PINS = {"low", "high", "released"};
 
     static String text(Entry e) {
@@ -177,7 +151,7 @@ final class AudioData {
             case 11: case 12: case 15: v = name(PINS, e.value); break;
             case 13: v = name(DiagSnapshot.PA13, e.value); break;
             case 14: v = name(DiagSnapshot.AMP, e.value); break;
-            case 16: v = e.value == 255 ? "released" : "G" + e.value; break;
+            case 16: v = e.value == 255 ? "released" : "step " + e.value; break;
             default: v = e.value != 0 ? "on" : "off";
         }
         return SIGNALS[e.signal] + ": " + v;
@@ -208,17 +182,17 @@ final class AudioData {
         return String.format(Locale.US,
                 "Amplifier: %d starts, %d stops, %d requests refused, on for %d s in total\n"
                 + "Mutes: %d for cranking, longest %d ms, present %d ms\n"
-                + "Gain: set G%d, in use G%d, %d changes\n"
+                + "Panel AVDD: step %d, %d changes\n"
                 + "Lowest supply reading: %s this drive, %s at the last amplifier start",
                 u16(p, 3), u16(p, 5), u16(p, 7), u32(p, 13), u16(p, 9), u32(p, 21), u32(p, 17),
-                p[27] & 255, p[28] & 255, u16(p, 11), reading(p[25]), reading(p[26]));
+                p[27] & 255, u16(p, 11), reading(p[25]), reading(p[26]));
     }
 
     private static String reading(byte b) { return (b & 255) == 255 ? "none" : "ADC " + (b & 255); }
 
     /** Everything that keeps the sound off, in plain sentences. */
     static boolean canDuck(DiagSnapshot d) {
-        return d != null && d.extendedAudio && d.acc() && d.reverse() && d.call == 0
+        return d != null && d.extendedAudio && d.acc() && d.reverse() && d.standby == 0
                 && d.unmuted() && !d.secondMute() && (d.audioFlags & 7) == 0 && d.muteReason == 0;
     }
 

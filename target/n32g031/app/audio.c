@@ -17,14 +17,6 @@ bool audio_up(const Core *c) {
 bool audio_reverse(const Core *c) {
     return c->reverse || c->can_reverse || (c->veh_host_flags&VEH_REVERSE);
 }
-uint8_t audio_gain(const Core *c) {
-    const AudioOptions *o=&c->set.audio;
-    if(audio_reverse(c) && o->reverse_gain) return (uint8_t)(o->reverse_gain-1);
-    if(c->call && o->call_gain) return (uint8_t)(o->call_gain-1);
-    for(unsigned i=0;i<GAIN_SLOTS;++i)
-        if(o->source_gain[i][1] && o->source_gain[i][0]==c->source) return (uint8_t)(o->source_gain[i][1]-1);
-    return c->set.gain;
-}
 uint32_t audio_amp_delay(const Core *c) {
     const AudioOptions *o=&c->set.audio;
     uint8_t wait=c->warm && o->amp_warm_ds ? o->amp_warm_ds : o->amp_start_ds;
@@ -80,18 +72,18 @@ void audio_record(Core *c) {
     if(!FEATURE_AUDIO_LOG) return;
     AudioLog *a=&c->audio;
     if(audio_resting(c)) return;
-    /* In the order of the TRACE_ numbers. The three zeros and the gain are worked out below. */
+    /* In the order of the TRACE_ numbers. The three zeros and AVDD are worked out below. */
     static const uint16_t signals[]={
         FIELD(AS_8,power), FIELD(AS_8,acc), FIELD(AS_8,low), FIELD(AS_8,crank_held), 0, FIELD(AS_8,ready),
-        FIELD(AS_8,source), FIELD(AS_8,call), FIELD(AS_8,user_muted), FIELD(AS_8,mute_reason), FIELD(AS_8,mute_more),
-        FIELD(AS_8,out.unmute), FIELD(AS_8,out.mute), 0, 0, FIELD(AS_8,out.amp), FIELD(AS_8,gain_now), FIELD(AS_8,out.beep) };
+        FIELD(AS_8,source), FIELD(AS_8,standby), FIELD(AS_8,user_muted), FIELD(AS_8,mute_reason), FIELD(AS_8,mute_more),
+        FIELD(AS_8,out.unmute), FIELD(AS_8,out.mute), 0, 0, FIELD(AS_8,out.amp), FIELD(AS_8,set.avdd), FIELD(AS_8,out.beep) };
     _Static_assert(sizeof signals/sizeof *signals==TRACE_SIGNALS && TRACE_REVERSE==4 && TRACE_PA13_CAUSE==13 && TRACE_AMP_STATE==14 &&
         TRACE_GAIN==16,"same order as TRACE_");
     uint32_t remaining;
     uint8_t before=a->level[TRACE_PB13], now[TRACE_SIGNALS];
     (void)PACK(c,now,signals);
     now[TRACE_REVERSE]=audio_reverse(c); now[TRACE_PA13_CAUSE]=audio_quiet_cause(c); now[TRACE_AMP_STATE]=audio_amp_state(c,&remaining);
-    if(c->out.gain0==PIN_RELEASED) now[TRACE_GAIN]=0xFF;
+    if(c->out.avdd0==PIN_RELEASED) now[TRACE_GAIN]=0xFF;
     bool primed=a->primed, amp_was=before==PIN_HIGH, amp_is=now[TRACE_PB13]==PIN_HIGH, rise=amp_is && !amp_was;
     if(primed) {
         if(rise) core_sat_inc16(&a->amp_starts);
@@ -142,11 +134,11 @@ void audio_diag(const Core *c, uint8_t out[AUDIO_DIAG]) {
     if(c->set.lines&LINE_AMP) f|=32;
     if(c->amp_explicit_off) f|=64;
     if(c->out.amp==PIN_RELEASED) f|=128;
-    out[0]=f; out[1]=state; out[2]=c->source; out[3]=c->call;
+    out[0]=f; out[1]=state; out[2]=c->source; out[3]=c->standby;
     (void)put_be16_sat(put_be16_sat(out+4,amp),quiet);
     out[8]=audio_quiet_cause(c);
     out[9]=c->save_failures ? 2 : c->dirty || c->save_outstanding ? 1 : 0;
-    out[10]=c->gain_now; out[11]=(uint8_t)(c->mute_more|(c->out.beep || c->beep_more ? MORE_BUZZER : 0));
+    out[10]=c->set.avdd; out[11]=(uint8_t)(c->mute_more|(c->out.beep || c->beep_more ? MORE_BUZZER : 0));
 }
 unsigned audio_trace(const Core *c, uint8_t out[AUDIO_TRACE]) {
     const AudioLog *a=&c->audio;
@@ -166,7 +158,7 @@ void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
         FIELD(AS_16,audio.amp_starts), FIELD(AS_16,audio.amp_stops), FIELD(AS_16,audio.amp_blocked),
         FIELD(AS_16,audio.crank_mutes), FIELD(AS_16,audio.gain_changes) };
     static const uint16_t levels[]={
-        FIELD(AS_8,audio.supply_min), FIELD(AS_8,audio.supply_amp), FIELD(AS_8,set.gain), FIELD(AS_8,gain_now) };
+        FIELD(AS_8,audio.supply_min), FIELD(AS_8,audio.supply_amp), FIELD(AS_8,set.avdd), FIELD(AS_8,set.avdd) };
     const AudioLog *a=&c->audio;
     uint8_t *to=out;
     *to++=10; *to++=1;
@@ -175,5 +167,5 @@ void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
     to=core_be32(to,a->muted_up ? core_age(c,a->muted_at) : 0); to=core_be32(to,a->longest_mute);
     to=PACK(c,to,levels);
     to=core_be32(to,c->out.amp==PIN_HIGH ? core_age(c,c->amp_on_at) : 0);
-    *to++=c->source; *to=c->call;
+    *to++=c->source; *to=c->standby;
 }

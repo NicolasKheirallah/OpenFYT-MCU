@@ -2,25 +2,25 @@
 
 Behavior of the replacement application in [target/n32g031](../target/n32g031/README.md).
 
-**Evidence.** Everything here was observed by running one private original image in a machine model and watching its pins and serial output. It is reference-side material. Nothing has been measured on a board, and the model itself was written from the public device header. Names of lines are inferred from behavior, not from a schematic. Physical meaning, voltages, loads and polarity at the connector are unknown.
+**Evidence.** Behavior was observed by running one private original image in a machine model and watching its pins, memory and serial output. The purpose of a line comes from the FYT software on the Android side: the names its service gives the commands and reports, and the kernel driver and device tree that read the reverse line. Nothing has been measured on a board, and the model itself was written from the public device header. Voltages, loads and the wiring behind a pin [need a unit](#only-a-unit-can-tell).
 
 ## Lines
 
 | Pin | Use | Idle or notes |
 |---|---|---|
 | PB12, PB2 | Ignition and reverse inputs | Active low. The ignition counts as on after 20 ms, and as off at the first one-second tick that is at least 0.5 s after the loss. Reverse: 5 ms |
-| PB11 | Probably the headlight wire | Active low. Lights PC13 and the buttons, off 0.9 s after release. Reports `01 00 13 00` on and `01 00 12 00` off |
-| PF6, PF7 | Probably turn signals | Active low. Reported each second as `01 00 17 n`: `00` none, `01` PF6, `03` PF7, `05` both |
+| PB11 | Parking-light (illumination) input | Active low. Lights PC13 and the buttons, off 0.9 s after release. Reports `01 00 13 00` on and `01 00 12 00` off |
+| PF6, PF7 | Left and right turn signal | Active low. Reported each second as `01 00 17 n`: `00` none, `01` left (PF6), `03` right (PF7), `05` both, which the service shows as hazard lights |
 | PA1, PA3 | Supply and light level | Low below 64 of 255 for 0.5 s. Normal again from 70 for 1.2 s |
 | PA0, PA2 | Panel key ladders | A few counts of noise are ignored |
 | PA4 | Rotary knob level | Four levels |
 | PA6, PA7, PB0, PB1 | Steering-key ladders | Scanned in three phases of 5 ms, giving six channels |
 | PB14, PB3, PB15 | Host supply, host power, host power key | Host resumes on a low pulse of the key |
-| PA8 | High while running, low in reverse | Probably the reverse signal to the host. Not confirmed |
+| PA8 | Reverse signal to the host, low in reverse | High while running. The host's kernel driver reads its reverse input as active low, which matches |
 | PB6 | Sound enable | Held low until the host is up |
-| PC13, PC14, PC15 | Panel or button lighting, accessory or camera power, fan | "Panel" below means PC13. Names in the Android service suggest button lighting instead. Neither PC13 nor PC14 has been checked on a board |
-| PF0, PF1 | Gain bits | |
-| PB4 | Brightness PWM, TIM3 channel 1 | Percent of 320 counts, never below 2 |
+| PC13, PC14, PC15 | Illumination, camera power, fan | "Panel" below means PC13. The service calls it the small-light ("lamplet") output. `0C 0D` is its setting "camera always powered" |
+| PF0, PF1 | LCD panel supply AVDD, 4 steps | Set only by `0B 05`. **Not an audio gain**, as earlier versions of this document said |
+| PB4 | LCD panel supply VCOM, PWM on TIM3 channel 1 | Set only by `0B 03`. **Not the brightness.** Percent of 320 counts, never below 2 |
 | PB5, PA15, TIM8 channel 2 | Three lights that cross-fade | Until the host takes over |
 | PA11, PA12 | Infrared output, buzzer | NEC without carrier. 2 kHz for 60 ms |
 | PA9, PA10 | Host serial, 115200 8N1 | PA10 also detects activity during suspend |
@@ -86,14 +86,14 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `01 00 01` | Soft off | |
 | `01 AA 56` | Host is up, and ends a mute by the user | `01 00 89 56` |
 | `01 AA 71` | Mute for 2.9 s | |
-| `01 00 05`, `06`, `52` | Mute key, sound on, beep | `01 00 00 02` muted, `03` not, `01 00 31 00` beep |
+| `01 00 05`, `06`, `52` | Black screen on or off, black screen off, beep. The service's name for `05`. The MCU mutes PB6 with it | `01 00 00 02` on, `03` off, `01 00 31 00` beep |
 | `01 00 53`, `54` | Key beep off, on | `01 00 30 n` |
 | `01 00 56`, `57`, `62`, `63` | Amplifier off, on, antenna off, on | `01 00 56 n`, `01 00 62 n` |
-| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes. While idle, `01 A1 50 05` after 1.3 s and then each second, until another source, a call, soft off or ignition off |
+| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes. While the source is DVD (`00`), `01 A1 50 05` after 1.3 s and then each second, until another source, standby, soft off or ignition off |
 | `01 09 n` | Send infrared code n | |
 | `01 00 76`, `77` | Send a fixed infrared code | `01 00 79 00`, `01` |
 | `E6 x x y y` | Send a screen position (x to 800, y to 480, one above 100) as infrared. Not during soft off | |
-| `01 01 11` | Same as audio source `01 00 10` | |
+| `01 01 11` | Same as audio source `01 00 10`, DVD | |
 | `01 01 20` | | `01 A1 02 5B` |
 | `01 02 A0`–`A4` | | `01 02 A0 n`, n = 0, 0, 2, 3, 4 |
 | `01 0A 40` | | `01 00 11 2B` |
@@ -102,20 +102,20 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `35 k` | Store the held key as k (0 to 17) | `36 k level` |
 | `32 k m` | Key mode: 0 press, 1 repeat, 2 to 6 long press | `33 k m` |
 | `C1`, `C2`, `C5`, `C6` | Panel key learning, key id, read and write table | `C3`, `C5` |
-| `0B 03 n`, `0B 05 n` | Brightness 0 to 100, gain 0 to 3 | `0B 04 n`, `0B 06 n` |
+| `0B 03 n`, `0B 05 n` | LCD panel VCOM 0 to 100, AVDD 0 to 3. The two sliders of the vendor's factory menu. A wrong value can spoil the picture | `0B 04 n`, `0B 06 n` |
 | `7E 00 hi lo` | Shutdown delay in seconds, big-endian. An ignition loss counts at the first one-second tick after this time. PB6 and PC13 stay on and ignition on is reported meanwhile. PA13 mutes for the last 4 s, so at once with a delay of 4 s or less, and returns 3.9 s after the line does. Low-supply protection stays active | `7E 02 hi lo` |
 | `0C 00 01` | Ignore the physical reverse input | Echo |
 | `0C 0B 01` | Start-stop: `01 00 00 31` is reported until PC13 is dark, 1.1 s after the ignition loss counts, then `01 00 00 32`. Nothing else changes | Echo |
 | `0C 0D 00` | PC14 goes low on the third one-second tick after camera exit (about 2–3 s). `0C 0D 01`, the default, keeps it on while running | Echo |
 | `0C 0F 01`, or `01 00 DC` (`DB` clears it) | PB11, `97`, reverse, the camera and soft off no longer switch PC13. It is on after power-up and wake, `C7` and `C6` switch it, and losing the ignition or supply still turns it off | Echo |
 | `06 23`–`26` | Start hour, start minute, end hour, end minute for `97`. Default 19:00 through 06:59 | Echo |
-| `0A`, `61`, `B6` | Stored options without a known effect, except bit 6 of `0A` | Echo |
+| `0A`, `61`, `B6` | Stored for the host and echoed. `0A` bit 3 is a sound option, bit 6 selects suspend, see below. `61 a b` is the CAN protocol and its trim level. `B6` is the ambient light. Only bit 6 changes what the MCU does | Echo |
 | `67 a b c`, `E9 …` | Adapter baud rate, data to the adapter | `67`, received data as `E9` |
 | `7C n`, `7F hi lo` | Fan, suspend delay, see Power | |
 | `EB 00 01` | Hand over to the resident bootloader | |
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
 | `F1` | OpenFYT policy and control, see [the protocol](../docs/protocol.md). **Not original** | Echo, new state, or `F1 FF sub offset` when refused |
-| `F2` | Live ADC, GPIO, backlight, SoC temp, UART2 and audio snapshot. **Not original** | `F2 01` + 68 bytes |
+| `F2` | Live ADC, GPIO, panel supply, SoC temp, UART2 and audio snapshot. **Not original** | `F2 01` + 68 bytes |
 | `F3` | Crash (`PC`, `LR`) and 24-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
 | `F4` | Maintenance `01`–`0C`, see [the protocol](../docs/protocol.md). **Not original** | `F4` + sub-command + result |
 
@@ -142,39 +142,49 @@ Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are report
 - For the first 10 s PA13 is a debug pin with only a weak pull-up, in the original too. If high is silent, sound stays off in that time. At 10 s it goes high. A state request made in the last 7 s, or the next `A0`, `30`, `76`, `01 AA 71`, dip or end of a wait lifts it. A board without its own pull could let start-up noise through. Not measured.
 - The three settings are ignored until the host has asked for the full state. All are off by default. An import takes them over from the original.
 
-Observed with the original 2026.07.21 build. The unit's earlier 2023.10.19 build has not been examined.
+Observed with the original 2026.07.21 build. The names are those of the vendor's service for the same commands.
 
-| Pin | Observed in the machine model | Inferred | Measured on a board |
+| Pin | Observed in the machine model | Name in the vendor's service | Measured on a board |
 |---|---|---|---|
-| PA13 | Level follows `A0`, `A2`, ignition and supply | That it mutes audio, and that high is silent | No |
-| PB7 | Level follows `62`, `63` and the saved setting | Antenna, from the host software's name for the command | No |
-| PB13 | Level follows `56`, `57` and the saved setting | Amplifier, from the host software's name for the command | No |
-| PB10 | Input level changes `01 00 06` | Handbrake, and that high is on, from the host software: it sets the same value to 1 when the car stands still | No |
+| PA13 | Level follows `A0`, `A2`, ignition and supply | Sound mute off and on. High is silent, since `A2` is on | No |
+| PB7 | Level follows `62`, `63` and the saved setting | Radio antenna | No |
+| PB13 | Level follows `56`, `57` and the saved setting | Amplifier | No |
+| PB10 | Input level changes `01 00 06` | Handbrake, 1 for on. The service sets the same value to 1 when the car stands still | No |
 
-- `01 00 05` toggles the mute on PB6 and `01 00 06` lifts it. A sign of life from the host (`01 AA 60`) does not lift it. Neither command moves PA13.
+- `01 00 05` (black screen) toggles the mute on PB6 and `01 00 06` lifts it. A sign of life from the host (`01 AA 60`) does not lift it. Neither command moves PA13.
 - A mute by the user is lifted for reverse, reported with `01 00 00 03`, and returns after it with `02`. In reverse `05` and `06` only drop a mute that would return. With OpenFYT's mute in reverse switched on, the mute stays.
 - A beep (`01 00 52`) within 0.1 s of the last one is ignored without an answer. Unlike the original, `53` also stops a beep that is sounding.
 - `76 n` silences PA13 for 10 ms plus 100 ms for each step above 1. `30` lifts it. Neither ends a silence set with `A2`.
 
 ### Sound source
 
-Source codes are hexadecimal. Gain overrides use the **reported** value in the second column. No media application or physical input is inferred from a number alone.
+Source codes are hexadecimal. The names are those in the vendor service's own table. "Not sent" marks codes the MCU accepts and that service has no source for.
 
-| Command after `01 00` | Report after `01 00 04` |
-|---|---|
-| `10` | `00` (idle) |
-| `11`, `12` | `02`, `01` respectively |
-| `14`, `15` | `04`, `05` respectively |
-| `17` or `1E` | `07` |
-| `18` | `08` |
-| `19` or `1F` | `09` |
-| `1A`, `1B` | `15`, `0E` respectively |
-| `23`–`26` | `20`–`23` in order |
-| `28`–`2C` | `41`–`45` in order |
+| Command after `01 00` | Report after `01 00 04` | Source |
+|---|---|---|
+| `10` | `00` | DVD. Also the state after a start |
+| `11` | `02` | TV |
+| `12` | `01` | Radio |
+| `14` | `04` | Not sent |
+| `15` | `05` | AUX |
+| `17` | `07` | Bluetooth phone |
+| `1E` | `07` | Not sent |
+| `18` | `08` | iPod |
+| `19` | `09` | Bluetooth music |
+| `1F` | `09` | Not sent |
+| `1A` | `15` | Audio player |
+| `1B` | `0E` | None |
+| `23`, `24`, `25` | `20`, `21`, `22` | The car's own radio, phone and USB |
+| `26` | `23` | Not sent |
+| `28` | `41` | Video player |
+| `29` | `42` | Other player apps |
+| `2A` | `43` | Mobile phone (3G) |
+| `2B` | `44` | Special |
+| `2C` | `45` | Source 17 of the service, without a name there |
 
-`1C` toggles the call. The other gaps in this range have no source mapping in the controller.
+`1C` is standby (`C_STANDBY`) and toggles. It is not a phone call: that is source `17`. `27` (DVR) and the other gaps in this range have no source mapping in the controller.
 
-`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts a call (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing the idle source (`10`) silences PA13 for 1.9 s, and until 0.9 s after a change that comes in that time. Leaving it for any source but `07` (`01 00 17` or `1E`) sends `01 A1 02 5A` 0.1 s later. During a call `18` and `1B` are ignored. In reverse every source, the call command and the soft off (`01 00 01`) are ignored.
+`01 00 10` to `2C` choose the source, answered with `01 00 04 n` only when it changes. `1C` starts standby (`01 00 00 10`) or ends it (`01 00 00 11`, then `01 00 10 n` for the source to resume). Choosing a source also ends it. Choosing DVD (`10`) silences PA13 for 1.9 s, and until 0.9 s after a change that comes in that time. Leaving it for any source but `07` (`01 00 17` or `1E`) sends `01 A1 02 5A` 0.1 s later. In standby `18` and `1B` are ignored. In reverse every source, standby and the soft off (`01 00 01`) are ignored.
 
 ## Panel and camera on request
 
@@ -188,10 +198,10 @@ Source codes are hexadecimal. Gain overrides use the **reported** value in the s
 - With `97`, PC13 follows the window and ignores PB11. The clock starts at 00:00 until the host sends `0D`. The mode survives soft off, host power cycles and sleep. Only `96` or a restart of this controller ends that.
 - Without `97` the panel goes dark 1 s after a soft off or power-cycle request, together with the shutdown.
 - With the ignition or supply lost, a panel the host lit goes dark 1.1 s after the loss counts and returns with the power.
-- The source and a call are kept over ignition off, suspend, soft off and a host power cycle. A call is reported as held (`01 00 00 11`) when the panel goes dark and resumed (`01 00 00 10`) when it returns. In the state report `01 00 00 10` then stands in for `01 00 04 n`.
-- With the idle source, `01 A1 02 5A` follows 0.1 s after the panel goes dark, the notice `01 A1 50 05` restarts 1.3 s after the state report, and soft off and a host power cycle take 2 s longer.
+- The source and standby are kept over ignition off, suspend, soft off and a host power cycle. Standby is reported as held (`01 00 00 11`) when the panel goes dark and resumed (`01 00 00 10`) when it returns. In the state report `01 00 00 10` then stands in for `01 00 04 n`.
+- With the DVD source, `01 A1 02 5A` follows 0.1 s after the panel goes dark, the notice `01 A1 50 05` restarts 1.3 s after the state report, and soft off and a host power cycle take 2 s longer.
 - The first state report after the host was without power includes the clock, `0D` and six bytes, just before `01 00 96 n`. The date does not advance at midnight.
-- 2.5 s after reverse ends the source is reported again (`01 00 04 n`), or `01 00 00 10` if a call is on. A reverse shorter than 2.5 s is followed by the same report, 2.5 s after its last change. `01 00 23 03` repeats every 0.1 s while reverse lasts.
+- 2.5 s after reverse ends the source is reported again (`01 00 04 n`), or `01 00 00 10` in standby. A reverse shorter than 2.5 s is followed by the same report, 2.5 s after its last change. `01 00 23 03` repeats every 0.1 s while reverse lasts.
 - A short press on a steering key is reported 40 ms after it is recognized.
 
 Observed in the machine model with the original 2026.07.21 build. Not measured on a board.
@@ -212,8 +222,8 @@ Everything else starts new: power state, learning, queues, uptime, damaged and d
 | Keeps power-cycling a host that never answers with the ignition off | Switches fully off | Battery drain |
 | Ignores a repeated state request | Answers it | A restarted host needs the state |
 | Sends its clock once after a full power cycle of the host | Sends none | No clock is kept |
-| Keeps the idle source over an ignition cycle and resumes its notice | Waits for the host to choose it again | The source is forgotten with the host |
-| While idle, sends `01 A1 02 5A` at soft off and ignition off, and mutes again on a second `01 00 00` | Neither | Not worth copying |
+| Keeps the DVD source over an ignition cycle and resumes its notice | Waits for the host to choose it again | The source is forgotten with the host |
+| With the DVD source, sends `01 A1 02 5A` at soft off and ignition off, and mutes again on a second `01 00 00` | Neither | Not worth copying |
 | A short `C6` write stores whatever follows the frame in memory | Missing bytes read as zero | The leftover is not defined |
 | Retries a silent host up to 3 s later each time | Same number of retries, sooner | Not worth copying |
 | Amplifier on 6 to 7 s after the state request | Always 6.5 s | The spread comes from the original's own timer |
@@ -226,9 +236,11 @@ Everything else starts new: power state, learning, queues, uptime, damaged and d
 
 A frame that does not fit the transmit buffer is dropped whole and counted. Waits are finite. Fault, hang and unexpected interrupt all end in a reset within about 5 s, which power-cycles the host.
 
-## Unknown
+## Only a unit can tell
 
-- Whether PA8 is the reverse signal, how PA13, PB6, PB7, PB10, PB13, PF0 and PF1 are wired on a board, whether switching them is audible, and which lights the three PWM outputs drive.
-- Real supply thresholds, load currents, sleep current and wake latency. The controller itself does not enter a deep sleep mode. It waits for interrupts.
-- Clock accuracy, flash timing, brown-out behavior and electrical noise on a board.
-- Whether other boards or original versions behave the same.
+These are properties of the board or of the silicon. No firmware, driver or app contains them, so they stay open until someone measures.
+
+- **Wiring:** that PA8 reaches the host's reverse input, how PA13, PB6, PB7, PB10 and PB13 are connected and whether switching them is audible, which lamps PC13 and the three PWM outputs feed. Follow each line with a continuity meter, then a scope while the command is sent.
+- **Supply:** the voltage behind an ADC reading (two bench voltages and `F6 0A` settle it), load currents, sleep current and wake latency. The controller itself does not enter a deep sleep mode. It waits for interrupts.
+- **Silicon:** clock accuracy, flash timing, brown-out behavior and electrical noise.
+- **Other boards and original versions:** only the builds [compared](../docs/comparison.md#older-stock-builds) are known.

@@ -286,10 +286,10 @@ static void rest(Core *c) {
     c->panel_host=c->cam_host=c->camera=c->crank_mute_logged=c->host_back=false;
     c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
     c->muted=true; c->user_muted=c->mute_kept=c->lagging=c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
-    /* The source and a call come back with the panel. */
+    /* The source and standby come back with the panel. */
     c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
-    c->warm=false; c->gain_from=c->gain_until=c->source_until=c->reverse_until=0; c->mute_more=0;
+    c->warm=false; c->source_until=c->reverse_until=0; c->mute_more=0;
     if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
 }
 static void enter(Core *c, Power power) { c->power=power; c->since=c->now; }
@@ -339,7 +339,7 @@ static void fall_asleep(Core *c, uint8_t reason, bool off) {
     rest(c); c->panel_on=c->panel_ending=false; c->bus_ack_due=false;
     enter(c,PWR_SLEEP);
     c->out.camera=c->out.panel=c->out.acc_out=c->out.fan=PIN_RELEASED;
-    c->out.gain0=c->out.gain1=PIN_RELEASED;
+    c->out.avdd0=c->out.avdd1=PIN_RELEASED;
     c->out.antenna=c->out.amp=PIN_RELEASED;
     c->out.host_power=PIN_LOW; c->out.sleep=true;
     plan_sleep(c);

@@ -21,8 +21,8 @@ Both firmwares were run in a model of the chip, given the same input, and watche
 
 - One stock build was used. Older builds [behave differently](#older-stock-builds), and your unit may run another.
 - The gap list comes from a command sweep on 2026-12-26: subcommands `0`–`255` of command `01` in groups `00`–`11`, `37`, `55`, `56`, `7A` and `AA`, every other opcode with one argument pattern, and extra argument ranges for `06`, `0B`, `74`, `E4` and `E6`. The commands it found with a visible effect were added on 2026-12-27.
-- The sweep started from one state: ignition on, host booted and initialized. A command that only acts in another state would be missed. That is how the sweep overlooked `7E`, `06 23`–`26` and four bits of `0C`: they act only on a later ignition, reverse or clock event. They were found on 2026-12-27 by sending those events afterwards, together with the inputs PB11, PF6 and PF7.
-- Command meanings are not stored in the firmware. Where a purpose is given below it is inferred.
+- The sweep started from one state: ignition on, host booted and initialized, DVD source. A command that only acts in another state would be missed. That is how the sweep overlooked `7E`, `06 23`–`26` and four bits of `0C`: they act only on a later ignition, reverse or clock event. They were found on 2026-12-27 by sending those events afterwards, together with the inputs PB11, PF6 and PF7.
+- The stock firmware does not name its commands. Names come from the vendor's Android service, which sends them and labels the reports, and for the reverse line from the host's kernel driver. They were checked on 2026-12-28 against the service, the device tree and stock running in the model. What a unit still has to settle is [listed in the specification](../specifications/head-unit.md#only-a-unit-can-tell).
 
 ### Older stock builds
 
@@ -42,15 +42,31 @@ So the baseline is not behaviorally identical to older builds. Check sleep, wake
 
 ## What stock does that OpenFYT does not
 
-### Found in the code, effect not reproduced
+### Keys for a DVD drive, a TV tuner and an MCU radio
 
-These are in the stock disassembly, but no test made them do anything visible. They may depend on a state, a vehicle setting or hardware that the model does not set up.
+Stock translates about 140 host requests in the groups `01 01`–`01 04` and `01 0A` into internal key codes. What comes out depends on the current source. An earlier version of this page called the effect "not reproduced", because the sweep ran with one source only. With every source selected in turn, stock answers:
 
-- **Host key requests in groups `01`–`04` and `0A`.** Stock maps about 140 `(group, code)` pairs to internal action codes. The code is used on a path that depends on a stored mode value (`7` or `22`). OpenFYT has none of this mapping. The requests in these groups that had a visible effect (`01 01 11`, `01 01 20`, `01 02 A0`–`A4`, `01 0A 40`) are handled.
-- **Behavior that depends on an unconfirmed stored mode value.** The stock disassembly branches on the values `7`, `11`, `22` and `23`–`28`. Setting `61 a b` to these values changed nothing in the tests, and there is no evidence that stock runs vehicle-protocol logic inside the MCU or that `61` sets this value. OpenFYT stores and echoes `61` like stock (and offers optional user-configured CAN profiles and signal rules via `F5`, off by default).
-- **Messages to the host that OpenFYT never sends:** `01 07 20 n`, `01 07 30 n`, `01 38 50 n` and `01 38 60 40`.
-- **Other option bits.** Exhaustive disassembly of `2026.07.21` confirms that only five option bits are ever read anywhere in the binary: `0A` bit 6 (`0x20000C50`: `0x08002570`, `0x08002680`, `0x0800288E`), `0C` bit 0 (`0x20000C54`: `0x08008E5C`), and `0C` bits 11, 13 and 15 (`0x20000C58`: `0x08003074`, `0x08002366`, `0x0800902E`, `0x080074A6`). The remaining 19 bits (`0C` bits 1–10, 12, 14 and `0A` bits 0–5, 7) are never read by any instruction outside flash load/save and command echo. OpenFYT implements all five active bits and stores and echoes the rest, matching stock.
-- **Opcodes `74` and `E4`.** OpenFYT accepts and ignores both. Disassembly of the stock binary shows neither touches `USART2`, so they are not CAN-box commands. `74` (`0x0800AFCC`) takes three argument bytes, branches on the first (8 cases) and splits a 16-bit value into hours, minutes and seconds by repeated division by 60, storing the result in RAM at `0x20000BE0`. `E4` (`0x080098F2`) handles sub-codes `CC`–`CF` and updates a RAM structure at `0x20000B9C`. Their purpose is inferred only (they look like time and display state for the host), and no test or capture has shown an effect at a pin or on the host link.
+| Source | Requests | Stock sends |
+|---|---|---|
+| DVD (`10`) | Groups `01`–`04` | `01 A1 02 nn`, keys for the DVD drive |
+| Radio (`12`) | Groups `01`–`04` | `01 03 82 nn`, keys for a radio run by the MCU |
+| Bluetooth phone (`17`) | `01 01 30`–`39`, `01 04 30`–`39` | `01 07 30 n`, digits |
+| Bluetooth music (`19`) | Groups `01`–`04` | `01 07 20 n`, track keys |
+| Audio player (`1A`) | Groups `01`–`04` | `01 38 20 n`, `01 38 30 n`, `01 38 40 n`, `01 01 20 n` |
+| Any | `01 01 20`, `01 0A 40` | `01 A1 02 5B`, `01 00 11 2B`. OpenFYT sends both |
+| Most | `01 01 25` | `01 A1 02 5A` |
+
+In the vendor's service group `01` is sent only by the DVD drive code, `02` and `04` by the TV tuner code, `03` by the code for a radio run by the MCU, and `0A` by the sound code. The DVD code runs only if a DVD serial device is present. The radio code depends on the platform name the MCU reports (`EF "_ivd"`), and for this one the service uses a radio that the MCU does not run.
+
+**OpenFYT has none of this translation, apart from `01 01 11`, `01 01 20`, `01 02 A0`–`A4` and `01 0A 40`.** A unit with a DVD drive or an MCU-run TV tuner would miss those keys. Steering and panel keys do not use it.
+
+### Settled questions
+
+- **The "stored mode value" is the current source.** Stock keeps an internal number for it, for example `7` in reverse, `22` in standby and `23`–`27` for sources `28`–`2C`, and branches on that. Read from stock's memory in the model after each command. `61` never changes it. OpenFYT keeps the source too, so nothing is missing apart from the keys above.
+- **`61 a b`** is the CAN protocol and trim level the user picked in Android. Stock only stores and echoes it. OpenFYT does the same.
+
+- **Option bits.** Stock acts on five: `0A` bit 6 (suspend or full power-off), and `0C` bits 0 (ignore reverse), 11 (start-stop), 13 (camera always powered) and 15 (PC13 not switched automatically). OpenFYT implements all five. The other 19 are kept for Android, which reads them back: in `0A` bit 3 a sound option, in `0C` radar (1, 4), illumination (2, 3), 360° view (5), camera type (6), screen off delay (8), panel keys (9) and reversing lines (12). No instruction in the stock image reads them apart from load, save and echo.
+- **Opcode `74`** carries what the audio or video player shows: playing time, total time, track numbers and picture state. Stock splits the times into hours, minutes and seconds in memory and does nothing with them on this board. The vendor's service has no sender for **`E4`**. OpenFYT accepts and ignores both.
 
 Opcodes `40`, `42` and `43` also appear in the stock command table, but their handlers (`0x08002180`, `0x08002182`, `0x08002184`) are empty `bx lr` stubs with no CAN or other side effects.
 
@@ -74,7 +90,7 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 | Shutdown delay `7E 00 hi lo`, in seconds | Holds PB6, PC13 and the ignition-off reports. PA13 mutes for the last 4 s of the hold | Same |
 | Start-stop `0C 0B 01` | Delays only the ignition-off report `01 00 00 32` until PC13 goes dark | Same |
 | Ignore the reverse input `0C 00 01` | Yes | Same |
-| PF6 and PF7 (probably turn signals), reported each second as `01 00 17 n` | Yes | Same |
+| Turn signals PF6 (left) and PF7 (right), reported each second as `01 00 17 n` | Yes | Same |
 | Host supply, power and power-key sequencing | Yes | Same |
 | Suspend handshake after ignition off (30 s) | Yes | Same |
 | Sleep, deep off, wake by ignition | Yes | Same |
@@ -103,24 +119,23 @@ Both firmwares sent `01 FC CF 01` immediately before `01 00 89 54` on agreement 
 |---|---|---|
 | Sound enable (`PB6`) and audio mute (`PA13`) | Yes | Same |
 | Mute key, temporary mute `01 AA 71`, timed mute `76`, `30` | Yes | Same |
-| Gain bits (`0B 05 n`) | Yes | Same |
 | Amplifier enable (`PB13`), saved | On 6–7 s after the state request | Same, always 6.5 s |
 | Antenna supply (`PB7`), saved | Yes | Same |
 | Handbrake report (`PB10`) | Open wire reads as on | Same, including the risk |
-| Sound source selection `01 00 10`–`2C`, call start and end | Yes | Same |
+| Sound source selection `01 00 10`–`2C`, standby start and end | Yes | Same |
 | Buzzer and key beep, on/off | Yes | Same |
 
 ### Panel, camera, display, lights
 
 | Feature | Stock | OpenFYT |
 |---|---|---|
-| PC13 on/off, including on host request (panel or button lighting, unverified) | Yes | Same |
-| PB11, probably the headlight wire: lights PC13 and the buttons, off 0.9 s after release | Yes | Same |
+| Illumination output PC13 on/off, including on host request | Yes | Same |
+| Parking-light input PB11: lights PC13 and the buttons, off 0.9 s after release | Yes | Same |
 | PC13 by time of day, `97` with `06 23`–`26` | Yes | Same (internal clock starts at 00:00) |
 | Turn off automatic PC13 switching, `0C 0F 01` | Yes | Same (ignores PB11, `97` and reverse; only `C7`/`C6` switch PC13) |
-| PC14 (probably camera power) off about 3 s after reverse, `0C 0D 00` | Yes | Same |
+| Camera power PC14 off about 3 s after reverse, `0C 0D 00` | Yes | Same |
 | Camera output, reverse reports, camera on request | Yes | Same |
-| Backlight (`0B 03 n`) | Linear, immediate | Same, optional gamma, fade, night floor |
+| LCD panel supplies VCOM (`0B 03 n`, PB4) and AVDD (`0B 05 n`, PF0 and PF1) | Follow the host at once | Same |
 | Button lights | Color cross-fade | Same, optional fixed color with night dimming |
 | Accessory output, fan `7C` | Yes | Same |
 
@@ -136,8 +151,8 @@ Both firmwares sent `01 FC CF 01` immediately before `01 00 89 54` on agreement 
 | Infrared codes `01 09 n` | Yes | Same, with a clean first code |
 | Screen position sent as infrared, `E6` | Yes | Same words |
 | Fixed infrared codes `01 00 76`, `77` | Yes | Same words |
-| Idle-source notice `01 A1 50 05` each second, `01 01 11`, `01 01 20`, `01 02 A0`–`A4`, `01 0A 40` | Yes | Same, see [smaller differences](#smaller-differences) |
-| Other host key requests, groups `01 01`–`01 04`, `01 0A` | Effect not reproduced | **Missing** |
+| DVD source notice `01 A1 50 05` each second, `01 01 11`, `01 01 20`, `01 02 A0`–`A4`, `01 0A 40` | Yes | Same, see [smaller differences](#smaller-differences) |
+| Other host key requests, groups `01 01`–`01 04`, `01 0A`: keys for a DVD drive, a TV tuner and an MCU radio | Yes | **[Missing](#keys-for-a-dvd-drive-a-tv-tuner-and-an-mcu-radio)** |
 
 ### Vehicle adapter (CAN-box)
 
@@ -148,14 +163,14 @@ Both firmwares sent `01 FC CF 01` immediately before `01 00 89 54` on agreement 
 | Frame grouping | None known | Keeps known frame formats whole, combines them when the host link is behind |
 | Damaged frame filter | None | Optional |
 | Error and drop counters | None found | Read with `F2` |
-| Vehicle-protocol behavior inside the MCU | No evidence found (stored-mode branches unconfirmed) | Optional (`F5` profiles/rules, off by default) |
+| Vehicle-protocol behavior inside the MCU | None. The protocol number is only stored | Optional (`F5` profiles/rules, off by default) |
 
 ### Settings, update and safety
 
 | Feature | Stock | OpenFYT |
 |---|---|---|
 | Settings area | `0x0800F000`–`0x0800FFFF` | `0x0800E000`–`0x0800E7FF`; stock area never written |
-| First start on a unit with stock settings | n/a | Imports learned keys, brightness, gain and line settings once |
+| First start on a unit with stock settings | n/a | Imports learned keys, panel supplies and line settings once |
 | Update through the resident bootloader (`EB 00 01`) | Yes | Same |
 | Version string `E0` | Yes | Yes, its own version |
 | Check of the installed image at start | None found | CRC-32 on every start |
@@ -200,7 +215,7 @@ These lower the risk but cannot recover every failure, such as a damaged bootloa
 | Ignition | Suspend delay (up to 120 s) |
 | Fan | Automatic on/off temperatures from Android's reported SoC temperature, fail-safe time, over-temperature log entry |
 | Sound | Unmute delay, amplifier on and off delays, amplifier always on, temporary mute length, mute in reverse, beep length |
-| Display and lights | Gamma curve, fade speed, headlight night floor, fixed button color and night dimming |
+| Lights | Fixed button color and night dimming |
 | Keys | Match tolerance, double click, holding back the single click until the double-click window ends |
 | CAN-box | Damaged-frame filter and its checksum variant |
 | Recovery | Both panel key rows held at start enters the bootloader |
@@ -213,7 +228,7 @@ These lower the risk but cannot recover every failure, such as a damaged bootloa
 | `F2` | Live analog inputs, pins, supply, temperature, CAN-box counters and mute reason |
 | `F3` | Last fault address and a 24-entry event log |
 | `F4` | Reset settings, feature query, clear counters, confirm a trial image, status, steering-key macros, raw settings export |
-| Steering-key macros | 8 slots: mute, fan, backlight, infrared, ignore or remap on a short, long or double press |
+| Steering-key macros | 8 slots: mute, fan, infrared, ignore or remap on a short, long or double press |
 | `control.py` | Watch, configure and install from a computer |
 | `bench.py` | Read-only checks of update files, USB sticks, captures, flash dumps and the Android service |
 | Companion app | On-unit dashboard, settings, event log and updater ([android/](../android/README.md)) |
@@ -229,9 +244,9 @@ Macros, image confirmation, `F4 05`–`08`, whole-policy writes and the settings
 | | Stock | OpenFYT |
 |---|---|---|
 | Field use | Ships in the head units | Not validated on a head unit for the current version |
-| Command coverage | Complete | Misses the code whose effect was not reproduced |
+| Command coverage | Complete | Misses the keys for a DVD drive, a TV tuner and an MCU radio |
 | Vendor support | Vendor updates | None |
 | Source | Closed | Open |
-| Application size | About 43 KiB | About 46 KiB of the 47 KiB limit |
+| Application size | About 43 KiB | About 43 KiB of the 47 KiB limit |
 
 The size is not a measure of quality or of how much each one does.

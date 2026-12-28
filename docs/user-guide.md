@@ -170,7 +170,7 @@ For CMSIS-DAP or DAPLink probes instead of ST-Link, pass `-c "set INTERFACE cmsi
 # Health, uptime, stack headroom, storage status, and trial state (0xF0)
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin report
 
-# Live 10-channel ADC, GPIO, backlight, SoC temp, and UART2 error snapshot (0xF2)
+# Live 10-channel ADC, GPIO, panel supply, SoC temp, and UART2 error snapshot (0xF2)
 python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin diag
 
 # Crash PC/LR and last 24 events, including amplifier and mute changes (0xF3)
@@ -184,9 +184,9 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 
 See the [implementation checklist](audio-checklist.md) and [board measurement plan](audio-board-validation.md). A high PB13 indicates a commanded output. To check for silence look at both PB6 and PA13, then check Android volume and the selected source. The MCU cannot sense sound from a speaker.
 
-**Reverse options.** Hardware mute silences every speaker source, including alerts. Reverse gain uses a hardware code with no verified ordering. Both follow the wire and valid reverse inputs from CAN or the host. For a separate, temporary Android option, enable live polling and select **Audio → Lower Android media in reverse**. It follows the physical reverse input in the diagnostic frame and requests transient audio focus on this Android device. The player can lower volume, pause or ignore the request. This feature does not write a volume setting. It releases focus on reverse exit, a reported call or mute, disconnect, or when the app stops. A 3.5 s gap between reports disables the switch. With two-second polling, a short reversal may not be observed.
+**Reverse options.** Hardware mute silences every speaker source, including alerts. It follows the wire and valid reverse inputs from CAN or the host. For a separate, temporary Android option, enable live polling and select **Audio → Lower Android media in reverse**. It follows the physical reverse input in the diagnostic frame and requests transient audio focus on this Android device. The player can lower volume, pause or ignore the request. This feature does not write a volume setting. It releases focus on reverse exit, a reported standby or mute, disconnect, or when the app stops. A 3.5 s gap between reports disables the switch. With two-second polling, a short reversal may not be observed.
 
-**Profiles.** Choosing a profile reads the current policy and changes the amplifier delays and selected amplifier flag. It replaces the separate audio options, including gain overrides. Back up first. Restoring an audio backup also restores the complete policy. Policy and audio options use separate verified writes. If the second fails, refresh both before retrying. A successful readback confirms MCU memory. Wait for save status to clear before restarting.
+**Profiles.** Choosing a profile reads the current policy and changes the amplifier delays and selected amplifier flag. It replaces the separate audio options. Back up first. Restoring an audio backup also restores the complete policy. Policy and audio options use separate verified writes. If the second fails, refresh both before retrying. A successful readback confirms MCU memory. Wait for save status to clear before restarting.
 
 ```sh
 # Why there is no sound, in words
@@ -198,14 +198,14 @@ python3 target/n32g031/control.py PORT audio-stats
 
 # Save the options first, then change some. NAME=off goes back to the original behavior
 python3 target/n32g031/control.py PORT audio-config --export audio-backup.json
-python3 target/n32g031/control.py PORT audio-config amp_rest_ds=20 gain_mute_10ms=5 source_gain:1=2
+python3 target/n32g031/control.py PORT audio-config amp_rest_ds=20 source_mute_10ms=5
 python3 target/n32g031/control.py PORT audio-config --reset
 
 # Bench only: switch each line in turn and wait for a measurement
 python3 target/n32g031/control.py PORT audio-test --step
 ```
 
-The options are listed in [the protocol](protocol.md#audio-options). They are off by default. Their effect has been checked in the model only, and nobody has measured which gain code is louder, so try them at low volume. The app's Audio screen offers the same options, three starting points for common installations, a timeline and a backup of the sound settings.
+The options are listed in [the protocol](protocol.md#audio-options). They are off by default. Their effect has been checked in the model only, so try them at low volume. The app's Audio screen offers the same options, three starting points for common installations, a timeline and a backup of the sound settings.
 
 ### Common feature recipes (`0xF1`)
 
@@ -215,9 +215,9 @@ Settings changed via `config` or `rgb` are saved automatically to OpenFYT's flas
 # Read all 24 policy bytes
 python3 target/n32g031/control.py PORT config
 
-# Crank-dip ride-through of 2.0 s (offset 2 = 20 tenths) + instant crank mute + gamma backlight (offset 16 = 3)
+# Crank-dip ride-through of 2.0 s (offset 2 = 20 tenths) + instant crank mute (offset 16 = 2)
 python3 target/n32g031/control.py PORT config 2 20
-python3 target/n32g031/control.py PORT config 16 3
+python3 target/n32g031/control.py PORT config 16 2
 
 # Sound: unmute 2.0 s later (offset 7), wait 0.5 s after the amplifier comes on (offset 17)
 python3 target/n32g031/control.py PORT config 7 20
@@ -230,10 +230,6 @@ python3 target/n32g031/control.py PORT config 3 60
 python3 target/n32g031/control.py PORT config 4 65
 python3 target/n32g031/control.py PORT config 5 55
 python3 target/n32g031/control.py PORT temp 68
-
-# Smooth backlight fade (20 ms per step, offset 9 = 2) and 15% headlight night floor (offset 8 = 15)
-python3 target/n32g031/control.py PORT config 9 2
-python3 target/n32g031/control.py PORT config 8 15
 
 # Custom amber button lighting dimmed to 40% when headlights are on
 python3 target/n32g031/control.py PORT rgb 254 110 10 --night 40

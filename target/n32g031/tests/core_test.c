@@ -50,6 +50,7 @@ static bool said(const uint8_t *payload, unsigned n) {
     for(unsigned i=0;i+size<=out_length;++i) if(!memcmp(out+i,f,size)) return true;
     return false;
 }
+#define AVDD(step) (c.set.avdd==(step) && c.out.avdd0==((step)&1 ? PIN_HIGH : PIN_LOW) && c.out.avdd1==((step)&2 ? PIN_HIGH : PIN_LOW))
 #define SAID(...) said((const uint8_t[]){__VA_ARGS__},sizeof (const uint8_t[]){__VA_ARGS__})
 static void start(void) { core_init(&c,0,"test"); quiet.acc=true; run(4000); SEND(1,0xAA,0x60); run(100); drain(); }
 
@@ -97,7 +98,7 @@ static void hostile_input(void) {
 }
 static void limits(void) {
     start();
-    SEND(0x0B,3,101); CHECK(c.set.backlight==50); SEND(0x0B,3,100); CHECK(c.set.backlight==100);
+    SEND(0x0B,3,101); CHECK(c.set.vcom==50); SEND(0x0B,3,100); CHECK(c.set.vcom==100);
     SEND(0x32,17,6); CHECK(c.set.mode[17]==6); SEND(0x32,17,7); CHECK(c.set.mode[17]==6);
     SEND(0x67,0,0,0); SEND(0x67,0xFF,0xFF,0xFF); CHECK(c.set.baud[1]==0x96 && c.set.baud[2]==0);
     SEND(0x35,3); CHECK(c.set.steering[3][0]==0xFF);        /* Not in learning mode. */
@@ -187,15 +188,15 @@ bool flash_program(uint32_t a, uint32_t v) {
 }
 static void storage(void) {
     Settings a, b, got;
-    settings_default(&a); a.backlight=11;
+    settings_default(&a); a.vcom=11;
     memset(flash,0xFF,sizeof flash); CHECK(store_load(&got)==STORE_EMPTY);
     for(uint8_t i=0;i<20;++i) {
-        a.backlight=i; a.gain=i%3; a.lines=i%2 ? LINE_AMP : 0;
+        a.vcom=i; a.avdd=i%3; a.lines=i%2 ? LINE_AMP : 0;
         CHECK(store_save(&a)==STORE_OK);
         CHECK(store_load(&got)==STORE_OK && !memcmp(&a,&got,sizeof a));
     }
     /* Power lost at every operation, clean or torn: always the old or the new settings. */
-    b=a; b.backlight=77; b.gain=3; b.lines=0;
+    b=a; b.vcom=77; b.avdd=3; b.lines=0;
     uint8_t before[sizeof flash]; memcpy(before,flash,sizeof flash);
     unsigned old=0, new=0;
     for(int half=0;half<2;++half) for(int cut=0;cut<80;++cut) {
@@ -209,14 +210,14 @@ static void storage(void) {
     memcpy(flash,before,sizeof flash); bool fell=false;
     for(unsigned p=0;p<STORE_PAGES;++p) {
         memcpy(flash,before,sizeof flash); flash[p*STORE_PAGE+40]^=1;
-        CHECK(store_load(&got)==STORE_OK); fell|=got.backlight==18; CHECK(got.backlight==18 || got.backlight==19);
-        CHECK(got.gain==got.backlight%3 && got.lines==(got.backlight%2 ? LINE_AMP : 0));
+        CHECK(store_load(&got)==STORE_OK); fell|=got.vcom==18; CHECK(got.vcom==18 || got.vcom==19);
+        CHECK(got.avdd==got.vcom%3 && got.lines==(got.vcom%2 ? LINE_AMP : 0));
     }
     CHECK(fell);
     /* The six record lengths, and what an unset tail costs. */
     for(unsigned form=0;form<6;++form) {
         memset(flash,0xFF,sizeof flash); Settings t; settings_default(&t);
-        t.gain=3; t.lines=LINE_AMP;
+        t.avdd=3; t.lines=LINE_AMP;
         if(form) t.macros[7]=(Macro){1,1,1,0};
         if(form==2) t.can_cfg.stuck_key_ds=9;
         if(form==3) t.audio.reverse_lag_ds=9;
@@ -248,10 +249,10 @@ static void storage(void) {
     /* M5: downgrade/upgrade matrix — short 228 B record preserved alongside 260 B macro records,
      * and an invalid policy in the newest record resets the policy only. */
     memset(flash,0xFF,sizeof flash);
-    settings_default(&a); a.steering[0][0]=42; a.backlight=73; a.gain=2; a.lines=LINE_AMP;
+    settings_default(&a); a.steering[0][0]=42; a.vcom=73; a.avdd=2; a.lines=LINE_AMP;
     CHECK(store_save(&a)==STORE_OK);
     a.macros[0]=(Macro){1,TRIGGER_SHORT,MACRO_MUTE,0};
-    for(unsigned i=0;i<STORE_PAGES+2;++i) { a.backlight=(uint8_t)(20+i); CHECK(store_save(&a)==STORE_OK); }
+    for(unsigned i=0;i<STORE_PAGES+2;++i) { a.vcom=(uint8_t)(20+i); CHECK(store_save(&a)==STORE_OK); }
     CHECK(store_load(&got)==STORE_OK && got.steering[0][0]==42 && got.macros[0].action==MACRO_MUTE);
     /* Verify at least one page still holds the 228-byte short record for older builds. */
     bool has_short=false;
@@ -274,7 +275,7 @@ static void storage(void) {
     for(unsigned i=4;i<12+sz;++i) { crc^=np[i]; for(int k=0;k<8;++k) crc=crc>>1^(crc&1 ? 0xEDB88320u : 0); }
     crc=~crc; memcpy(np+12+sz,&crc,4);
     CHECK(store_load(&got)==STORE_OK && got.steering[0][0]==42 && got.policy.bus_sum==0 && got.macros[0].action==MACRO_MUTE);
-    CHECK(got.gain==2 && got.lines==LINE_AMP);
+    CHECK(got.avdd==2 && got.lines==LINE_AMP);
 }
 static void extensions(void) {
     start();
@@ -292,8 +293,8 @@ static void extensions(void) {
     run(5001);
     SEND(0xF4,4,1,2,3,4); drain(); CHECK(SAID(0xF4,4,2) && !c.confirm_request);
     SEND(0xF4,4,1,2,3,4); CHECK(c.confirm_request && c.confirm_id==0x01020304u);
-    /* M4: F4 02 advertises bits 0..23 (0x00FFFFFF, including F6 IPM). */
-    SEND(0xF4,2); drain(); CHECK(out_length>=11 && out[4]==0xF4 && out[5]==2 && out[6]==0 && out[7]==0xFF && out[8]==0xFF && out[9]==0xFF);
+    /* M4: F4 02 advertises bits 0..23 but 6 (0x00FFFFBF, including F6 IPM). */
+    SEND(0xF4,2); drain(); CHECK(out_length>=11 && out[4]==0xF4 && out[5]==2 && out[6]==0 && out[7]==0xFF && out[8]==0xFF && out[9]==0xBF);
     /* M6+S4: F2 returns 70 bytes with the audio state (bytes 58..69). */
     SEND(0xF2); drain(); CHECK(out_length==75 && out[4]==0xF2 && out[5]==1);
     SEND(0xF1,1,4,65); SEND(0xF1,1,22,1); SEND(0xF1,2,40);
@@ -358,15 +359,14 @@ static void extensions(void) {
     CHECK(c.out.color[0]==200 && c.out.color[1]==100 && c.out.color[2]==50);
     quiet.light=80; run(200);
     CHECK(c.out.color[0]==100 && c.out.color[1]==50 && c.out.color[2]==25);
-    /* Gamma backlight + night floor (set backlight 10, night_floor 15 -> bl_shown fades toward 15, gamma=2). */
-    SEND(0x0B,3,10); run(2000);
-    CHECK(c.bl_shown==15 && c.out.backlight==2);
+    /* Night, a floor of 15, a fade and gamma: the panel's VCOM stays exactly where the host put it, at once. */
+    SEND(0x0B,3,10); run(1); CHECK(c.out.vcom==10); run(2000); CHECK(c.out.vcom==10);
     /* F2 live diag, F3 black-box, F4 features & policy reset (and none spoof trial heard). */
     c.heard=0; drain();
     SEND(0xF2); SEND(0xF3); SEND(0xF4,2);
     CHECK(c.heard==0);
     drain();
-    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,9,0x3F,2,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
+    CHECK(SAID(0xF2,1,200,80,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,9,0x3F,10,40,0,0,0,0,0,0,0,0,0,0,1,0x80,
         0,0,0,0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, 0,0, 0,0, 0, 0,0,
         0x10,0,0x0E,0,0,0,0,0,4,1,0,0));
     CHECK(out_length>40);
@@ -470,12 +470,12 @@ static void host_outputs(void) {
     run(12); CHECK(c.out.acc_out==PIN_HIGH);
     SEND(0x0D,26,12,26,19,35,58);
     CHECK(c.rtc_set && c.rtc[0]==26 && c.rtc[3]==19 && c.rtc[4]==35);
-    /* RTC ticks forward and activates night_floor inside 19:00..07:00 window even when light >= 128. */
+    /* RTC ticks forward. The time of day does not move VCOM either. */
     SEND(0xF1,1,8,20); SEND(0x0B,3,10);
     run(2100);
-    CHECK(c.rtc[4]==36 && c.out.backlight==20);
+    CHECK(c.rtc[4]==36 && c.out.vcom==10);
     SEND(0x0D,26,12,26,12,0,0); run(2);
-    CHECK(c.out.backlight==10);
+    CHECK(c.out.vcom==10);
     SEND(0x01,0xAA,0x60); run(2);
     CHECK(c.out.unmute==PIN_HIGH);
     SEND(0x01,0xAA,0x71); run(2);
@@ -515,7 +515,7 @@ static void host_outputs(void) {
     SEND(0x01,0,0x52); run(10); CHECK(c.out.beep);
     run(15); CHECK(!c.out.beep);
     SEND(0xF4,1); run(2);
-    /* Sound sources are reported when they change. A call is reported when it starts and ends. */
+    /* Sound sources are reported when they change. Standby is reported when it starts and ends. */
     SEND(0x01,0,0x1B); run(2); drain(); SEND(0x01,0,0x1B); run(2); CHECK(!SAID(0x01,0,4,0x0E));
     drain(); SEND(0x01,0,0x12); run(2); CHECK(SAID(0x01,0,4,1) && !SAID(0x01,0,0,0x11));
     drain(); SEND(0x01,0,0x12); run(2); CHECK(!SAID(0x01,0,4,1));
@@ -921,7 +921,7 @@ static void audio_regressions(void) {
     }
     for(uint8_t from=0;from<4;++from) for(uint8_t to=0;to<4;++to) {
         SEND(0x0B,5,from); run(1); SEND(0x0B,5,to); run(1);
-        CHECK((c.out.gain0==PIN_HIGH)==!!(to&1) && (c.out.gain1==PIN_HIGH)==!!(to&2));
+        CHECK((c.out.avdd0==PIN_HIGH)==!!(to&1) && (c.out.avdd1==PIN_HIGH)==!!(to&2));
     }
     quiet=saved;
 }
@@ -971,7 +971,7 @@ static void audio_state(void) {
     Inputs saved=quiet;
     const uint8_t *d;
     /* Waiting for the start delay, on, stopping, off, and inhibited. */
-    playing(0); d=diag(); CHECK(d[59]==AMP_IS_ON && d[58]&32 && !(d[58]&2) && d[60]==0x0E && !be(d+62) && d[66]==QUIET_NONE && d[68]==c.set.gain);
+    playing(0); d=diag(); CHECK(d[59]==AMP_IS_ON && d[58]&32 && !(d[58]&2) && d[60]==0x0E && !be(d+62) && d[66]==QUIET_NONE && d[68]==c.set.avdd);
     start(); c.set.lines=LINE_AMP; SEND(1,0,0); run(500); d=diag();
     CHECK(d[59]==AMP_PENDING && be(d+62)>=5900 && be(d+62)<=6010);
     run(6100); CHECK(c.out.amp==PIN_HIGH);
@@ -1011,9 +1011,7 @@ static void audio_boundaries(void) {
         quiet.acc=false; run(502); CHECK(c.out.unmute==PIN_LOW && diag()[59]==AMP_STOPPING);
         run(490); CHECK(c.out.amp==PIN_HIGH); run(15); CHECK(c.out.amp==PIN_LOW);
     }
-    playing(0); options=(AudioOptions){.reverse_gain=4}; set_options();
-    SEND(0xF1,6,VEH_REVERSE,0,0); run(2); CHECK(!c.reverse && c.gain_now==3);
-    SEND(0xF1,6,0,0,0); run(2); CHECK(c.gain_now==c.set.gain);
+    playing(0);
     /* A shorter source or host wait cannot cancel a longer timed pulse. */
     SEND(0x76,80,0); run(5); SEND(1,0xAA,0x71); run(10); SEND(1,0,0x10); run(5100);
     CHECK(c.out.mute==PIN_HIGH && diag()[66]==QUIET_PULSE);
@@ -1045,12 +1043,12 @@ static void audio_boundaries(void) {
         SEND(1,0,0xA0); run(1); CHECK(c.out.mute==PIN_LOW);
     }
     /* A delayed radio notice belongs to leaving idle even on a quick return.
-     * Starting a call also leaves idle. No duplicate notices on repeated selection. */
+     * Standby also leaves the DVD source. No duplicate notices on repeated selection. */
     for(uint8_t command=0x12;command<=0x1C;command+=10) {
         playing(0); SEND(1,0,0x10); run(5); SEND(1,0,command); ticks(40); drain();
         CHECK(!SAID(1,0xA1,2,0x5A));
         SEND(1,0,command); SEND(1,0,0x10); ticks(60); drain();
-        CHECK(!SAID(1,0xA1,2,0x5A) && c.source==0 && !c.call);
+        CHECK(!SAID(1,0xA1,2,0x5A) && c.source==0 && !c.standby);
         ticks(20); drain(); CHECK(SAID(1,0xA1,2,0x5A));
         ticks(200); drain(); CHECK(!SAID(1,0xA1,2,0x5A));
     }
@@ -1081,18 +1079,16 @@ static void sound_options(void) {
     /* Bad values change nothing. */
     playing(0); uint8_t bad[26]={0xF4,12}; bad[3]=5; send(bad,26); drain(); CHECK(SAID(0xF4,12,1) && !c.set.audio.source_gain[0][1]);
     SEND(0xF4,12,0); drain(); CHECK(SAID(0xF4,12,1));
-    /* Gain by source, call and reverse. */
+    /* The former gain options are kept and answered, but PF0 and PF1 feed the panel's AVDD: only 0B 05 moves them. */
     options=(AudioOptions){.source_gain={{1,4},{7,2}}, .call_gain=3, .reverse_gain=1};
     set_options(); SEND(0xF4,11); drain(); { const uint8_t *p=reply(0xF4,11); CHECK(!memcmp(p+2,&options,sizeof options)); }
-    SEND(0x0B,5,2); run(1); CHECK(c.gain_now==2);
-    SEND(1,0,0x12); run(1); CHECK(c.gain_now==3 && c.out.gain0==PIN_HIGH && c.out.gain1==PIN_HIGH && c.out.unmute==PIN_HIGH);
-    SEND(1,0,0x1C); run(1); CHECK(c.gain_now==2); quiet.reverse=true; run(20); CHECK(c.gain_now==0);
-    quiet.reverse=false; run(20); SEND(1,0,0x17); run(1); CHECK(c.gain_now==1 && c.set.gain==2);
-    /* Behind a mute: silent before, during and after the change. */
-    options=(AudioOptions){.gain_mute_10ms=5}; set_options(); run(200); CHECK(c.gain_now==2 && c.out.unmute==PIN_HIGH);
-    SEND(0x0B,5,1); run(1); CHECK(c.out.unmute==PIN_LOW && c.gain_now==2 && c.mute_reason==128 && c.mute_more==MORE_GAIN);
-    run(45); CHECK(c.gain_now==2); run(10); CHECK(c.gain_now==1 && c.out.unmute==PIN_LOW); run(55); CHECK(c.out.unmute==PIN_HIGH);
-    SEND(0xF1,5,1); run(5); SEND(0x0B,5,3); run(1); CHECK(c.gain_now==3); SEND(0xF1,5,0); run(1000); CHECK(c.out.unmute==PIN_HIGH);
+    SEND(0x0B,5,2); run(1); CHECK(AVDD(2));
+    SEND(1,0,0x12); run(1); CHECK(c.source==1 && AVDD(2) && c.out.unmute==PIN_HIGH);
+    SEND(1,0,0x1C); run(1); CHECK(c.standby && AVDD(2)); quiet.reverse=true; run(20); CHECK(c.reverse && AVDD(2));
+    quiet.reverse=false; run(20); SEND(1,0,0x17); run(1); CHECK(c.source==7 && AVDD(2));
+    SEND(0xF1,6,VEH_REVERSE,0,0); run(2); CHECK(AVDD(2)); SEND(0xF1,6,0,0,0); run(2);
+    options=(AudioOptions){.gain_mute_10ms=5}; set_options(); run(200); CHECK(AVDD(2) && c.out.unmute==PIN_HIGH);
+    SEND(0x0B,5,1); run(1); CHECK(AVDD(1) && c.out.unmute==PIN_HIGH && !c.mute_more);
     options=(AudioOptions){.source_mute_10ms=20}; set_options(); SEND(1,0,0x12); run(1);
     CHECK(c.out.unmute==PIN_LOW && c.mute_more==MORE_SOURCE); run(190); CHECK(c.out.unmute==PIN_LOW); run(15); CHECK(c.out.unmute==PIN_HIGH);
     SEND(1,0,0x12); run(2); CHECK(c.out.unmute==PIN_HIGH);
@@ -1180,7 +1176,7 @@ static void audio_soak(void) {
     CHECK(c.audio.amp_starts>=300);
     quiet=saved;
 }
-/* Every source command: what is reported, and that a call and a mute survive the right ones. */
+/* Every source command: what is reported, and that standby and a mute survive the right ones. */
 static void source_map(void) {
     static const uint8_t map[][2]={{0x10,0},{0x11,2},{0x12,1},{0x14,4},{0x15,5},{0x17,7},{0x18,8},{0x19,9},{0x1F,9},{0x1A,0x15},{0x1B,0x0E},
         {0x1E,7},{0x23,0x20},{0x24,0x21},{0x25,0x22},{0x26,0x23},{0x28,0x41},{0x29,0x42},{0x2A,0x43},{0x2B,0x44},{0x2C,0x45}};
@@ -1192,15 +1188,15 @@ static void source_map(void) {
         if(c.source!=map[i][1]) { printf("source command %02X\n",map[i][0]); ++failures; }
         CHECK(c.user_muted);
         SEND(1,0,map[i][0]); drain(); CHECK(!SAID(1,0,4,map[i][1]));      /* Repeated: silent. */
-        /* During a call 18 and 1B are ignored, the others end it. */
-        SEND(1,0,0x1C); drain(); CHECK(c.call); SEND(1,0,map[i][0]); drain();
-        CHECK(c.call==(map[i][0]==0x18 || map[i][0]==0x1B));
+        /* In standby 18 and 1B are ignored, the others end it. */
+        SEND(1,0,0x1C); drain(); CHECK(c.standby); SEND(1,0,map[i][0]); drain();
+        CHECK(c.standby==(map[i][0]==0x18 || map[i][0]==0x1B));
     }
-    /* Reverse: sources, calls and a soft off are ignored, and the real source or call is reported after it. */
+    /* Reverse: sources, standby and a soft off are ignored, and the real source or standby is reported after it. */
     playing(0); SEND(1,0,0x12); quiet.reverse=true; run(50); SEND(1,0,0x11); SEND(1,0,0x1C); SEND(1,0,1); run(3000);
-    CHECK(c.source==1 && !c.call && !c.soft_at && !c.soft); drain();
+    CHECK(c.source==1 && !c.standby && !c.soft_at && !c.soft); drain();
     quiet.reverse=false; run(2400); drain(); CHECK(!SAID(1,0,4,1)); ticks(150); drain(); CHECK(SAID(1,0,4,1) && !SAID(1,0,4,14));
-    playing(0); SEND(1,0,0x1C); quiet.reverse=true; run(3000); quiet.reverse=false; run(2450); ticks(100); drain(); CHECK(SAID(1,0,0,0x10) && c.call);
+    playing(0); SEND(1,0,0x1C); quiet.reverse=true; run(3000); quiet.reverse=false; run(2450); ticks(100); drain(); CHECK(SAID(1,0,0,0x10) && c.standby);
     /* The user's mute is lifted for reverse and returns, unless the host drops it or the mute in reverse is on. */
     playing(0); SEND(1,0,5); run(10); drain(); quiet.reverse=true; ticks(20); drain(); CHECK(SAID(1,0,0,3)); run(950); CHECK(c.out.unmute==PIN_HIGH);
     drain(); quiet.reverse=false; ticks(20); drain(); CHECK(SAID(1,0,0,2) && c.out.unmute==PIN_LOW);
@@ -1525,9 +1521,9 @@ static void adapter_extended(void) {
     c.out.infrared=0; ticks(1);
     CHECK(c.out.infrared==0xFB03FF00u);
     c.out.infrared=0; ticks(1); CHECK(c.out.infrared==0);
-    /* #6 & #20: Macros (backlight notifies Android with 0B 04, mute notifies with 01 00 00 02/03, remap, fan). */
+    /* #6 & #20: Macros (the former backlight macro does nothing, mute notifies with 01 00 00 02/03, remap, fan). */
     fresh(); SEND(1,0,0);
-    SEND(0xF4,7,0,0,TRIGGER_SHORT,MACRO_BACKLIGHT,75);
+    SEND(0xF4,7,0,0,TRIGGER_SHORT,MACRO_VCOM,75);
     SEND(0xF4,7,1,1,TRIGGER_SHORT,MACRO_MUTE,0);
     SEND(0xF4,7,2,2,TRIGGER_SHORT,MACRO_REMAP,5);
     SEND(0xF4,7,3,3,TRIGGER_SHORT,MACRO_FAN,0);
@@ -1535,9 +1531,9 @@ static void adapter_extended(void) {
     SEND(1,0x10,1); run(50);
     for(uint8_t k=0;k<4;++k) { quiet.steering[0]=(uint8_t)(20+k*30); run(50); SEND(0x35,k); run(50); }
     quiet.steering[0]=0xFF; SEND(1,0x10,0); run(250);
-    /* Trigger key 0 (MACRO_BACKLIGHT -> 75 + 0B 04 4B). */
+    /* Trigger key 0: accepted as before, but it moved the panel's VCOM voltage and no longer does. */
     drain(); quiet.steering[0]=20; ticks(80); quiet.steering[0]=0xFF; ticks(80); drain();
-    CHECK(c.set.backlight==75 && SAID(0x0B,4,75));
+    CHECK(c.set.macros[0].action==MACRO_VCOM && c.set.vcom==50 && !SAID(0x0B,4,75));
     /* Trigger key 1 (MACRO_MUTE -> user_muted + 01 00 00 02). */
     drain(); quiet.steering[0]=50; ticks(80); quiet.steering[0]=0xFF; ticks(80); drain();
     CHECK(c.user_muted && SAID(1,0,0,2));

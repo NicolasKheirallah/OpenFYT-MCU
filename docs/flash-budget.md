@@ -51,6 +51,7 @@ A size review of every source file followed, on the source that also builds for 
 Seven inlining changes then saved another 292 bytes with Clang 23.1.0 and 60 with GCC 16.2.0: `input_changes`, `heard_in`, `power_mgr_cmd`, `send_audio_trace` and `speed_up` are allowed to merge into their callers, while `distance` and `alive` stay separate. In the emulator a millisecond awake takes 4,027 instead of 4,066 instructions with Clang, and asleep 1,218 instead of 1,259; GCC is 4,003 / 1,134 against 4,003 / 1,136.
 
 `-fno-tree-forwprop` is no longer in the GCC options. With it, removing `APART` from `cmd_hi` made GCC 16 produce a 37,752-byte image with the whole `F1`–`F6` dispatcher gone. Leaving the option out restores the dispatcher for 336 bytes with GCC 16: 44,188 bytes by default and 44,544 with the example settings, still well inside the 48,128 budget. `build.py` now runs `tests/commands_test.py` after every build. It sends one request for each of `F1` to `F6` in the machine model and requires the reply advertised by `F4 02`, so a missing dispatcher fails the build instead of shipping. The check fails on the 37,752-byte image.
+Removing the options that moved the LCD panel's supplies saved another 452 bytes with Clang 23.1.0 and GCC 16.2.0. With both changes the four builds above are 43,932, 44,324, 43,724 and 44,080 bytes.
 
 ## Where the savings came from
 

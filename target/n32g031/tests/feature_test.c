@@ -34,8 +34,8 @@ static void send(const uint8_t *p, unsigned n) {
 
 static void outputs(void) {
     const Outputs *o=&c.out;
-    const uint32_t all[]={o->supply,o->host_power,o->power_key,o->camera,o->unmute,o->panel,o->acc_out,o->fan,o->gain0,
-        o->gain1,o->antenna,o->amp,o->mute,o->beep,o->sleep,o->bootloader,o->backlight,o->color[0],o->color[1],
+    const uint32_t all[]={o->supply,o->host_power,o->power_key,o->camera,o->unmute,o->panel,o->acc_out,o->fan,o->avdd0,
+        o->avdd1,o->antenna,o->amp,o->mute,o->beep,o->sleep,o->bootloader,o->vcom,o->color[0],o->color[1],
         o->color[2],o->baud,o->bus_uart_mode,o->bus_pa14_low_sleep,o->bus_wake_exti,o->sleep_adc_s,o->infrared,c.power};
     static uint32_t last[sizeof all/sizeof *all];
     for(unsigned i=0;i<sizeof all/sizeof *all;++i) if(all[i]!=last[i] || !c.now) { mix(c.now); mix(i); mix(all[i]); last[i]=all[i]; }
