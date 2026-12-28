@@ -9,6 +9,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import zlib
 from pathlib import Path
@@ -70,7 +71,7 @@ def toolchain(compiler):
     # The others only save flash, about 2 KB. They were picked for GCC 13, which CI uses and which needs
     # the most room: measure again there after an upgrade.
     return command, '-Os', ['-fno-lto', '-fno-tree-loop-distribute-patterns', '-fno-inline-functions-called-once',
-                            '-fipa-pta', '-fno-jump-tables', '-fno-tree-forwprop', '-fno-if-conversion',
+                            '-fipa-pta', '-fno-jump-tables', '-fno-if-conversion',
                             '-fno-partial-inlining', '-fno-ipa-cp', '-fno-move-loop-invariants',
                             '-fno-tree-dominator-opts', '-fno-reorder-blocks', '-fno-tree-loop-optimize',
                             '-fno-tree-ccp', '-fno-code-hoisting', '-fno-tree-tail-merge', '-fno-schedule-insns2',
@@ -263,4 +264,9 @@ if __name__ == '__main__':
     if args.platform == 'L6315':
         print('L6315 is experimental: not every function of the original is there, and steering keys cannot be '
               'learned with its Android app. See docs/user-guide.md')
+    # A compiler can drop the high-opcode dispatcher and still link. Check every F1-F6 reply in the model.
+    check = subprocess.run([sys.executable, str(HERE / 'tests' / 'commands_test.py'), str(args.out / 'openfyt.bin')],
+                           capture_output=True, text=True)
+    if check.returncode:
+        raise SystemExit('command check failed: ' + (check.stdout + check.stderr).strip())
     print('%d bytes of application, %d below the limit of %d' % (size, args.max_size - size, args.max_size))

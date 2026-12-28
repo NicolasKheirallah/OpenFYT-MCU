@@ -4,6 +4,11 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 ## [Unreleased]
 
+### Size build and command check (host tests and emulator only, never run on a unit)
+- **Seven inlining changes** save 292 bytes with Clang 23.1.0 and 60 with GCC 16.2.0, with slightly less work per tick in the emulator. Stored settings and replies are unchanged.
+- **Removed `-fno-tree-forwprop` from GCC.** With it, letting `cmd_hi` inline made GCC 16 emit an image with no `F1`–`F6` handling. Removing the option restores it for 336 bytes: 44,188 bytes with GCC 16 and 44,544 with the example settings, against a limit of 48,128.
+- **`build.py` now checks `F1`–`F6` replies in the emulator after every build,** for both compilers and all `--without` builds. It sends one command from each opcode and requires a reply for the features advertised by `F4 02`, and fails on the broken image above.
+
 ### Added
 - **Experimental build for `L6315` (UIS7862, TS10) units with the `N32G031`:** `build.py --platform L6315`, emulator only. It adds that original's cut-off at a high supply, skips the settings import, and writes `mcuall6315.bin`. Steering keys do not work with that unit's Android app yet. See the [user guide](../../docs/user-guide.md#l6315-head-units-uis7862-ts10).
 - `bench.py` reads `mcuall6315.bin`, checks sticks for `lsec6315update`, and refuses to stamp a build with an original of the other platform.
