@@ -22,7 +22,10 @@ void trial_init(Trial *t, uint32_t id) {
     uint32_t best=0;
     for(unsigned i=0;i<TRIAL_PAGES;++i) {
         uint32_t page=page_at(i);
-        if(own(page) && word(page,1)==id && (!t->page || (int32_t)(word(page,3)-best)>0)) { t->page=page; best=word(page,3); }
+        if(own(page) && word(page,1)==id) {
+            uint32_t seq=word(page,3);
+            if(!t->page || (int32_t)(seq-best)>0) { t->page=page; best=seq; }
+        }
     }
     if(!t->page) return;
     t->claimed=true; t->next=HEADER;
@@ -53,8 +56,9 @@ static void claim(Trial *t) {
     }
     uint32_t page=blank ? blank : unfinished ? unfinished : oldest;
     if(!page || (page!=blank && !flash_erase(page))) return;
-    if(!flash_program(page+4,t->id) || !flash_program(page+8,~t->id) || !flash_program(page+12,high+1) ||
-       !flash_program(page,TRIAL_MAGIC)) return;
+    static const uint8_t off[4]={4,8,12,0};
+    uint32_t hdr[4]={t->id,~t->id,high+1,TRIAL_MAGIC};
+    for(unsigned i=0;i<4;++i) if(!flash_program(page+off[i],hdr[i])) return;
     t->page=page; t->next=HEADER;
 }
 /* The last word is kept for a confirmation, so a full log can still end the trial. */
@@ -81,9 +85,11 @@ static unsigned listen(Trial *t, uint8_t heard) {
     }
     t->kinds|=heard;
     if(t->kinds && t->talked<TRIAL_TALK_MS) ++t->talked;
-    unsigned kinds=0;
-    for(uint8_t k=t->kinds;k;k&=(uint8_t)(k-1)) ++kinds;
-    if(heard && kinds>=TRIAL_KINDS && t->talked>=TRIAL_TALK_MS) t->proven=true;
+    if(heard && t->talked>=TRIAL_TALK_MS) {
+        unsigned kinds=0;
+        for(uint8_t k=t->kinds;k;k&=(uint8_t)(k-1)) ++kinds;
+        if(kinds>=TRIAL_KINDS) t->proven=true;
+    }
     return verdict;
 }
 unsigned trial_tick(Trial *t, bool counting, bool hosted, bool drained, uint8_t heard) {
@@ -93,8 +99,7 @@ unsigned trial_tick(Trial *t, bool counting, bool hosted, bool drained, uint8_t 
     if(hosted) verdict=listen(t,heard); else forget(t);
     /* Waiting for the transmit buffer to empty shows that the UART itself sends. */
     if(t->proven && drained) {
-        if(!t->claimed) claim(t);
-        if(!t->page || append(t,TRIAL_CONFIRMED)) t->state=TRIAL_PASSED;
+        if(append(t,TRIAL_CONFIRMED) || !t->page) t->state=TRIAL_PASSED;
         return 0;
     }
     if(!t->elapsed) {
@@ -106,11 +111,12 @@ unsigned trial_tick(Trial *t, bool counting, bool hosted, bool drained, uint8_t 
 }
 bool trial_confirm(Trial *t) {
     if(t->state==TRIAL_PASSED) return true;
-    if(!append(t,TRIAL_CONFIRMED) || !t->page || word(t->page,t->next-1u)!=TRIAL_CONFIRMED) return false;
+    if(!append(t,TRIAL_CONFIRMED) || word(t->page,t->next-1u)!=TRIAL_CONFIRMED) return false;
     t->state=TRIAL_PASSED;
     return true;
 }
 void trial_report(const Trial *t, uint8_t out[4]) {
+    uint8_t fb=t->fallbacks;
     out[0]=(uint8_t)(t->state|(t->claimed && !t->page ? NO_STORAGE : 0));
-    out[1]=t->spent; out[2]=t->fallbacks ? TRIAL_RETRY_MARKS : TRIAL_MARKS; out[3]=t->fallbacks;
+    out[1]=t->spent; out[2]=fb ? TRIAL_RETRY_MARKS : TRIAL_MARKS; out[3]=fb;
 }

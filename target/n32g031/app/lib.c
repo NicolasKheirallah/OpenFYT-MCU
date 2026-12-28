@@ -43,6 +43,7 @@ uint64_t __aeabi_uread8(const volatile uint8_t *p) {
     return (uint64_t)__aeabi_uread4(p) | (uint64_t)__aeabi_uread4(p+4)<<32;
 }
 uint64_t __aeabi_uwrite8(uint64_t v, volatile uint8_t *p) {
-    for(unsigned i=0;i<8;++i) p[i]=(uint8_t)(v>>(i*8));
+    uint64_t rest=v;
+    for(unsigned i=0;i<8;++i) { p[i]=(uint8_t)rest; rest>>=8; }
     return v;
 }

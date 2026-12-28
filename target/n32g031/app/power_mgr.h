@@ -115,7 +115,7 @@ void power_refresh(Core *c);
 /* Panel and sound outlive the ignition in this run, unless something else ends them. */
 bool power_rap_applies(const Core *c);
 /* The same, and the ignition is off. */
-static inline bool power_rap_keep_on(const Core *c) { return !c->acc && power_rap_applies(c); }
+bool power_rap_keep_on(const Core *c);
 /* The supply is low right now, for longer than a glitch. */
 bool power_dipped(const Core *c);
 /* True while a PA10 wake is waiting for ACC and power-on settle (stock 0x20000AA5 != 0). */

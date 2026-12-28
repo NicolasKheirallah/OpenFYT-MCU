@@ -249,83 +249,88 @@ typedef struct {
     uint32_t state_sec[IPM_STATES];
 } PowerState;
 
+/* Ordered for code size on the Cortex-M0, where a load reaches 31 bytes, halfwords or words from its
+ * base: the most used fields first, then `out` and `in`, then every other byte within offset 255, then
+ * halfwords and words. Measure both compilers after moving anything. */
 typedef struct {
-    /* Hottest scalar fields first so Cortex-M0 Thumb-1 immediate offsets reach them directly. */
     uint32_t now;
     Power power;
-    bool acc, low, ready, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due, dipped;
-    bool amp_due, amp_want, amp_explicit_off, amp_session, panel_on, panel_host, panel_keep, panel_ending;
-    bool resuming, dirty, reboot, call, handbrake;
-    uint8_t source, mute_reason;
-    /* Hot 16-bit indices and counters (Thumb-1 ldrh/strh immediate range: 0..62). */
+    bool acc, low, ready, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
+    bool panel_on, panel_host, panel_keep, panel_ending, resuming, call;
+    volatile bool baud_hold;
+    bool bus_resync, camera, bus_ack_due;
+    bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
+    uint8_t source, bl_shown, veh_host_flags, quiet_why, gain_now;
     uint16_t rx_length, tx_head, tx_tail, bus_length, bus_frame;
     uint16_t bus_searched;                      /* Bytes of the waiting frame already searched for others. */
     volatile uint16_t bus_head, bus_tail;
-    uint16_t wait, panel_wait;
-    /* Hot 32-bit timestamps (Thumb-1 ldr/str immediate range: 0..124). */
-    uint32_t since, off_since, low_since, ok_since, alive_since, mute_at, sound_at, amp_at, amp_on_at, amp_off_until;
-    uint32_t temp_mute_until, panel_at, bus_at, bus_last, bus_quiet_at, bus_last_valid, second_at, reverse_at, reverse_since;
-    uint32_t dirty_at, beep_until, soft_at, reboot_at, learn_at, heartbeat_at, color_at, panel_end;
-    uint32_t off_limit, dropped, bad_frames, crank_at, radio_at, lost_at, idle_at, rx_at;
-    uint32_t bus_rx_bytes, bus_tx_bytes;
-    volatile uint32_t bus_sent;
-    uint32_t bus_rx_frames, bus_valid_frames, bus_tx_frames;
-    uint32_t bus_ack_at, bus_ack_dedup_until, bus_reinit_at, bus_probe_at, bus_probe_baud, bus_probe_saved_baud, bus_probe_valid0, bus_lb_at;
-    uint32_t veh_host_at, can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
-    uint32_t temp_at, bl_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
-    uint32_t gain_from, gain_until, source_until, reverse_until, amp_off_at, beep_next, beep_from; /* 0: not running. */
+    uint16_t wait, panel_wait, acc_back_ms;
+    uint32_t since, off_since, off_limit, idle_at, soft_at;
+    uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
+    uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
+    uint32_t amp_off_until, amp_on_at, amp_off_at, learn_at, sound_at, second_at;
+    uint32_t radio_at, lost_at, gain_from, bus_probe_baud;
+    Outputs out;
+    Inputs in;
+    bool dirty, reboot, handbrake, dipped, amp_due, amp_want, amp_explicit_off, amp_session;
+    uint8_t mute_reason, mute_more, beep_more;
+    bool beep_off;
+    bool warm;                                  /* The host kept its power since the amplifier was last on. */
+    bool resting;                               /* Asleep and nothing changed in this tick. */
+    bool steady, bus_clear, booted, saved, save_outstanding;
+    bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
+    uint8_t heard, trial[4], save_failures;
+    volatile uint8_t baud_q_head, baud_q_tail;
+    uint8_t cycles, seconds, reverse_left, acc_pulse, rtc[6], camera_ticks;
+    uint8_t panel_pending, panel_down, knob, baseline[CHANNELS], base_count;
+    uint8_t heartbeat;                          /* Seconds in which the host must repeat it. 0xFF: off. */
+    uint8_t color_step, color_phase, soc_temp, last_key;
+    uint8_t bus_det_profile, bus_tap_mask, bus_last_len, bus_ack_dedup_cnt;
+    uint8_t bus_probe_state, bus_probe_idx;     /* 0=idle, 1=probing, 2=locked, 3=failed */
+    uint8_t bus_lb_pos, veh_speed_kmh, veh_illum_pct, can_swc_key, can_pdc_level;
+    uint8_t ir_head, ir_tail, event_head, event_count;
+    bool reverse_shown, reverse_due, started, rtc_set, crank_mute_logged;
+    bool cam_host, panel_low, greeted, host_back, crank_held, learning, panel_learning;
+    bool temp_seen, fan_auto, bus_fe_logged, bus_drop_logged, bus_bad_logged;
+    bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_probe_queried, bus_has_filters, bus_has_rules, bus_lb_active;
+    bool veh_host_valid;                        /* When false, flags and speed are 0. */
+    bool can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev, can_swc_latched;
+    bool click_pending, overtemp, started_long, amp_off_host, lagging;
+    bool camera_power_off, acc_hold_mute, losing, acc_held;
+    bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
+    bool paused;                                /* The call or idle source is suspended until the panel returns. */
+    bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
+    uint8_t bus_last_frame[8];
+    uint8_t dedup_len[CAN_FILTERS];
+    /* F4 03 clears from bus_rx_dropped to bus_probe_fe0 in one go. */
     uint16_t bus_rx_dropped, bus_rx_dropped_bytes, bus_tx_dropped, bus_tx_swd_dropped, bus_bad;
     uint16_t bus_auto_acks, bus_dedup_dropped, bus_filtered_dropped, bus_tx_hwm;
     uint16_t bus_base[4];                       /* Overflow, overrun, framing and noise counts already reported. */
     uint16_t bus_drop_base[2], bus_bad_base;    /* RX/TX drop and damaged-frame baselines for black-box logging. */
     uint16_t bus_probe_fe0, rtc_ms, saves;      /* Successful flash saves since boot (wear telemetry). */
-    uint8_t cycles, seconds, reverse_left, acc_pulse, rtc[6], quiet_why, gain_now, mute_more, beep_more;
-    uint8_t panel_pending, panel_down, steering_seen, knob, baseline[CHANNELS], base_count;
-    uint8_t heartbeat;                          /* Seconds in which the host must repeat it. 0xFF: off. */
-    uint8_t color_step, color_phase;
-    volatile uint8_t baud_q_head, baud_q_tail;
-    uint8_t heard, trial[4];
-    uint8_t soc_temp, bl_shown, last_key, save_failures;
-    uint8_t bus_det_profile, bus_tap_mask, bus_last_len, bus_last_frame[8], bus_ack_dedup_cnt;
-    uint8_t bus_probe_state, bus_probe_idx;     /* 0=idle, 1=probing, 2=locked, 3=failed */
-    uint8_t bus_lb_pos, veh_host_flags, veh_speed_kmh, veh_illum_pct, can_swc_key, can_pdc_level;
-    uint8_t ir_head, ir_tail, event_head, event_count;
-    bool reverse_shown, reverse_due, started, beep_off, rtc_set, crank_mute_logged;
-    bool cam_host, camera, panel_low, greeted, host_back, crank_held, learning, panel_learning;
-    volatile bool baud_hold;
-    bool bus_resync, bus_clear, steady;
-    bool temp_seen, fan_auto, bus_fe_logged, bus_drop_logged, bus_bad_logged;
-    bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_ack_due, bus_probe_queried, bus_has_filters, bus_has_rules, bus_lb_active;
-    bool veh_host_valid;                        /* When false, flags and speed are 0. */
-    bool can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev, can_swc_latched;
-    bool resting;                               /* Asleep and nothing changed in this tick. */
-    bool booted, saved, save_outstanding, click_pending, overtemp, started_long, amp_off_host, lagging;
-    bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
-    bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
-    bool warm;                                  /* The host kept its power since the amplifier was last on. */
-    uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
-    uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
-    uint16_t acc_back_ms;
-    uint8_t camera_ticks;
-    bool camera_power_off, acc_hold_mute, losing, acc_held;
-    bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
-    bool paused;                                /* The call or idle source is suspended until the panel returns. */
-    bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
     Debounce illumination_filter;
     Debounce acc_filter, reverse_filter, brake_filter, steer_filter, panel_filter[PANEL_ROWS], light_filter;
     Press press;
     volatile uint16_t baud_mark[BAUD_QUEUE];    /* Queued byte positions where speed changes take effect. */
-    uint32_t baud_next[BAUD_QUEUE];             /* Target baud for each queued mark. */
     uint16_t dedup_crc[CAN_FILTERS];
-    uint8_t dedup_len[CAN_FILTERS];
+    uint32_t bus_rx_bytes, bus_tx_bytes;
+    volatile uint32_t bus_sent;
+    uint32_t bus_rx_frames, bus_valid_frames, bus_tx_frames;
+    uint32_t low_since, ok_since, alive_since, mute_at, amp_at, temp_mute_until, panel_at;
+    uint32_t bus_at, bus_last, bus_quiet_at, bus_last_valid, reverse_at, reverse_since;
+    uint32_t dirty_at, beep_until, reboot_at, heartbeat_at, color_at, panel_end;
+    uint32_t dropped, bad_frames, crank_at, rx_at;
+    uint32_t bus_ack_at, bus_ack_dedup_until, bus_reinit_at, bus_probe_at, bus_probe_saved_baud, bus_probe_valid0, bus_lb_at;
+    uint32_t veh_host_at, can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
+    uint32_t temp_at, bl_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
+    uint32_t gain_until, source_until, reverse_until, beep_next, beep_from;     /* 0: not running. */
+    uint32_t baud_next[BAUD_QUEUE];             /* Target baud for each queued mark. */
     uint32_t dedup_at[CAN_FILTERS];
     uint32_t ir_q[4];                           /* Pending NEC infrared words so back-to-back commands do not overwrite. */
-    Inputs in;
-    Outputs out;
-    Health health;
     PowerState pm;
     Settings set;
     AudioLog audio;
+    Health health;
     EventLog events[EVENTS_MAX];
     uint8_t rx[FRAME_MAX + 5];
     uint8_t tx[TX_SIZE];
