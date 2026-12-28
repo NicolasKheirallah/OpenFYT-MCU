@@ -423,6 +423,7 @@ public final class DashboardScreen {
         thermalSub.setText(lastFanModeLabel);
     }
 
+    /** F2 snapshots arrive from one dispatcher; AudioControl expires both audio UIs together. */
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
         lastDiag = d;
         thermalValue.setText(String.format(Locale.US, "%d °C", d.socTemp));

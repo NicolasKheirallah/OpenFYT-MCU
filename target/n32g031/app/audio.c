@@ -24,10 +24,70 @@ uint32_t audio_amp_delay(const Core *c) {
 }
 static uint32_t amp_rest_left(const Core *c) {
     if(!c->amp_off_at) return 0;
-    uint32_t rest=c->set.audio.amp_rest_ds*100u, gone=core_age(c,c->amp_off_at);
+    uint32_t gone=core_age(c,c->amp_off_at);
+    if(gone>0x40000000u) return 0;
+    uint32_t rest=c->set.audio.amp_rest_ds*100u;
+#if OPENFYT_AMP_CYCLE_MAX > 0
+    if(c->audio.cycle_hold) {
+        rest+=OPENFYT_AMP_CYCLE_BACKOFF_MS;
+        if(rest>0x40000000u) rest=0x40000000u;
+    }
+#endif
     return gone<rest ? rest-gone : 0;
 }
+#if OPENFYT_AMP_CYCLE_MAX > 0
+enum { AMP_CYCLE_SLOTS=4 };
+static unsigned amp_cycle_limit(void) {
+    return OPENFYT_AMP_CYCLE_MAX<AMP_CYCLE_SLOTS ? OPENFYT_AMP_CYCLE_MAX : AMP_CYCLE_SLOTS;
+}
+/* Wrap-safe count of rising edges still inside the window. */
+static unsigned amp_cycle_recent(const Core *c) {
+    const AudioLog *a=&c->audio;
+    unsigned n=0;
+    for(unsigned i=0;i<a->cycle_count;++i) {
+        uint32_t gone=core_age(c,a->cycle_at[i]);
+        if(gone<=0x40000000u && gone<OPENFYT_AMP_CYCLE_WINDOW_MS) ++n;
+    }
+    return n;
+}
+static void amp_cycle_prune(Core *c) {
+    AudioLog *a=&c->audio;
+    uint8_t keep=0;
+    for(unsigned i=0;i<a->cycle_count;++i) {
+        uint32_t gone=core_age(c,a->cycle_at[i]);
+        if(gone<=0x40000000u && gone<OPENFYT_AMP_CYCLE_WINDOW_MS) a->cycle_at[keep++]=a->cycle_at[i];
+    }
+    a->cycle_count=keep;
+    if(a->cycle_hold && !amp_rest_left(c)) a->cycle_hold=false;
+}
+void audio_amp_cycle_edge(Core *c) {
+    AudioLog *a=&c->audio;
+    amp_cycle_prune(c);
+    if(a->cycle_count<AMP_CYCLE_SLOTS) ++a->cycle_count;
+    for(unsigned i=a->cycle_count-1;i>0;--i) a->cycle_at[i]=a->cycle_at[i-1];
+    a->cycle_at[0]=c->now;
+}
+void audio_amp_cycle_gate(Core *c, bool wish) {
+    AudioLog *a=&c->audio;
+    amp_cycle_prune(c);
+    if(a->cycle_count<amp_cycle_limit() || c->out.amp==PIN_HIGH) {
+        a->cycle_hold=false;
+        return;
+    }
+    if(!wish || a->cycle_hold || !audio_up(c) || !c->alive || !c->ready) return;
+    if(!c->amp_off_at) c->amp_off_at=c->now ? c->now : UINT32_MAX;
+    a->cycle_hold=true;
+    core_sat_inc16(&a->amp_blocked);
+}
+#endif
 bool audio_amp_resting(const Core *c) { return amp_rest_left(c)!=0; }
+bool audio_amp_start_allowed(const Core *c) {
+    if(!(c->power==PWR_RUN && c->alive && c->ready && !c->amp_off_at && audio_up(c))) return false;
+#if OPENFYT_AMP_CYCLE_MAX > 0
+    if(amp_cycle_recent(c)>=amp_cycle_limit()) return false;
+#endif
+    return true;
+}
 uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
     const Policy *p=&c->set.policy;
     uint32_t warm=p->amp_on_ds*100u;
@@ -35,18 +95,15 @@ uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
     if(c->out.amp==PIN_HIGH) {
         if(c->amp_off_until) { *remaining=left(c,c->amp_off_until); return AMP_STOPPING; }
         uint32_t gone=core_age(c,c->amp_on_at);
+        if(gone>warm) gone=warm+1;
         if(gone<warm) { *remaining=warm-gone; return AMP_WARMING; }
         return AMP_IS_ON;
     }
     bool always=(p->flags&POLICY_AMP_ALWAYS_ON) && !c->amp_explicit_off;
     if(!(c->set.lines&LINE_AMP) && !always) return AMP_IS_OFF;
-    /* Same gates as outputs() before PB13 may go high. A bounded amp_off_at rest still
-     * means the amp is pending, with the rest time reported as remaining. */
-    if(!core_amp_start_allowed(c)) {
-        uint32_t rest=amp_rest_left(c);
-        if(rest>*remaining) *remaining=rest;
-        return c->amp_off_at && c->power==PWR_RUN && c->alive && c->ready && audio_up(c)
-            ? AMP_PENDING : AMP_INHIBITED;
+    if(!audio_amp_start_allowed(c)) {
+        if(c->amp_off_at) *remaining=amp_rest_left(c);
+        return AMP_INHIBITED;
     }
     uint32_t delay=audio_amp_delay(c), gone=core_age(c,c->amp_at);
     if(c->amp_due && gone<delay) *remaining=delay-gone;
@@ -57,7 +114,8 @@ uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
 uint8_t audio_quiet_cause(const Core *c) {
     if(c->out.mute==PIN_RELEASED) return QUIET_DEBUG;
     if(c->out.mute!=PIN_HIGH) return QUIET_NONE;
-    return c->host_silent ? QUIET_HOST : c->quiet_why;
+    uint8_t why=c->host_silent ? QUIET_HOST : c->quiet_why;
+    return why==QUIET_REVERSE && !audio_reverse(c) ? QUIET_NONE : why;
 }
 
 /* -- Record ----------------------------------------------------------- */
@@ -79,6 +137,7 @@ void audio_record(Core *c) {
     if(!FEATURE_AUDIO_LOG) return;
     AudioLog *a=&c->audio;
     if(audio_resting(c)) return;
+    if(c->quiet_why==QUIET_REVERSE && !audio_reverse(c)) c->quiet_why=QUIET_NONE;
     /* In the order of the TRACE_ numbers. The three zeros and AVDD are worked out below. */
     static const uint16_t signals[]={
         FIELD(AS_8,power), FIELD(AS_8,acc), FIELD(AS_8,low), FIELD(AS_8,crank_held), 0, FIELD(AS_8,ready),
@@ -92,6 +151,7 @@ void audio_record(Core *c) {
     now[TRACE_REVERSE]=audio_reverse(c); now[TRACE_PA13_CAUSE]=audio_quiet_cause(c); now[TRACE_AMP_STATE]=audio_amp_state(c,&remaining);
     if(c->out.avdd0==PIN_RELEASED) now[TRACE_GAIN]=0xFF;
     bool primed=a->primed, amp_was=before==PIN_HIGH, amp_is=now[TRACE_PB13]==PIN_HIGH, rise=amp_is && !amp_was;
+    /* Before the first complete tick there is no previous pin level to count an edge from. */
     if(primed) {
         if(rise) core_sat_inc16(&a->amp_starts);
         if(!amp_is && amp_was) core_sat_inc16(&a->amp_stops);
@@ -109,6 +169,7 @@ void audio_record(Core *c) {
     bool muted=audio_up(c) && (now[TRACE_PB6]!=PIN_HIGH || now[TRACE_PA13]==PIN_HIGH);
     if(muted) {
         if(!a->muted_up) a->muted_at=c->now;
+        else if(core_age(c,a->muted_at)>0x40000000u) a->muted_at=c->now-0x40000000u;
         uint32_t dur=core_age(c,a->muted_at);
         if(dur>a->longest_mute) a->longest_mute=dur;
     }

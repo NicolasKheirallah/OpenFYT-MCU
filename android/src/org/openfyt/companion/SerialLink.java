@@ -74,6 +74,7 @@ public final class SerialLink {
                 t.setDaemon(true);
                 return t;
             });
+    private final AudioData.WriteEpoch epoch = new AudioData.WriteEpoch();
     {
         writer.allowCoreThreadTimeOut(true);
     }
@@ -137,15 +138,6 @@ public final class SerialLink {
         try {
             control.execute(task);
         } catch (RejectedExecutionException ignored) {
-        }
-    }
-
-    private void runOnWorker(Runnable task) {
-        try {
-            writer.execute(task);
-        } catch (RejectedExecutionException full) {
-            writer.getQueue().clear();
-            try { writer.execute(task); } catch (RejectedExecutionException ignored) {}
         }
     }
 
@@ -387,13 +379,28 @@ public final class SerialLink {
         return send(framed, valid, null);
     }
 
+    /** Current link/write epoch; callers may bind queued writes explicitly (AIP-022). */
+    public int epoch() { return epoch.current(); }
+
+    /** Invalidates every queued write without dropping the physical USB connection. */
+    public void invalidateWrites() {
+        epoch.invalidate();
+        writer.getQueue().clear();
+    }
+
+    public boolean send(byte[] framed, int expectedEpoch, java.util.function.BooleanSupplier valid, Runnable failed) {
+        if (!epoch.valid(expectedEpoch)) return false;
+        return send(framed, valid, failed);
+    }
+
     boolean send(byte[] framed, java.util.function.BooleanSupplier valid, Runnable failed) {
+        int observed = epoch.current();
         UsbDeviceConnection c = conn;
         UsbEndpoint out = epOut;
-        if (!running || c == null || out == null) return false;
+        if (!running || c == null || out == null || !epoch.valid(observed)) return false;
         try {
             writer.execute(() -> {
-                if (running && c == conn && (valid == null || valid.getAsBoolean())) {
+                if (epoch.valid(observed) && running && c == conn && (valid == null || valid.getAsBoolean())) {
                     // A detached device or a short transfer leaves the command unconfirmed.
                     // Never automatically replay writes against a replacement connection.
                     int written;
@@ -403,6 +410,8 @@ public final class SerialLink {
                         written = -1;
                     }
                     if (written != framed.length && failed != null) ui.post(failed);
+                } else if (epoch.valid(observed) && failed != null) {
+                    ui.post(failed);
                 }
             });
             return true;
@@ -415,6 +424,7 @@ public final class SerialLink {
         UsbDeviceConnection c = conn;
         UsbEndpoint in = epIn;
         UsbDevice dev = activeDevice;
+        int observed = epoch.current();
         reader = new Thread(() -> {
             byte[] buf = new byte[512];
             ByteArrayOutputStream acc = new ByteArrayOutputStream();
@@ -443,7 +453,7 @@ public final class SerialLink {
                     for (byte[] p : res.payloads) {
                         ui.post(() -> {
                             Listener l = listener;
-                            if (l != null && running && c == conn) l.onFrame(p);
+                            if (l != null && running && c == conn && epoch.valid(observed)) l.onFrame(p);
                         });
                     }
                 }
@@ -454,6 +464,7 @@ public final class SerialLink {
     }
 
     private synchronized void closeConnection() {
+        epoch.invalidate();
         running = false;
         writer.getQueue().clear();
         lastConnected = false;

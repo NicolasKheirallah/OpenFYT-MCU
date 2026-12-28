@@ -2,6 +2,25 @@
 
 The [storage map](storage.md) gives the application 49,152 bytes. The release budget is 48,128 bytes, leaving 1,024 for urgent fixes. Measure `openfyt.bin` from the start of the vectors through the last loadable byte. The update file adds a checksum byte. ELF file size includes build metadata and summing sections misses holes.
 
+## Authoritative baseline at branch HEAD 40034a8 (AIP-037)
+
+Verified in an isolated build of commit `40034a8` (`cmake -S . -B /tmp/audio-impl-ci -G Ninja -DOPENFYT_EMULATE=ON`, Clang 23.1.0 and LLD 19.0.1):
+
+| Measurement | Bytes |
+|---|---:|
+| `openfyt.bin` (sealed application) | 43,932 |
+| `size` text (allocatable ROM sections) | 43,912 |
+| `size` bss (`.bss` 5,128 + `.noinit` 28) | 5,156 |
+| Flash margin vs 48,128 B release budget | 4,196 |
+| Stack space | 3,016 |
+| Minimum stack floor enforced by the linker | 1,536 |
+
+The previous commit `72bb4d6` measured 44,200 B `openfyt.bin`, 44,180 B `size` text, 5,156 B `size` bss and 3,928 B flash margin; `40034a8` ("Tune inlining, drop `-fno-tree-forwprop` and check F1-F6 replies") saved 268 bytes. Later feature work must be measured against the current HEAD above, not against the historical `72bb4d6` numbers.
+
+The 1,536 B stack floor is asserted in `target/n32g031/app/memory.ld:6-7,40` against `_stack = ORIGIN(RAM) + LENGTH(RAM)` (8 KiB SRAM minus the 32 B retained `KEEP` area). The build-time guard uses 5,156 + 1,536 = 6,692 B against a conservative 8,176 B RAM limit, leaving 1,484 B of margin.
+
+Do not read the checked-in build directories as current measurements. `build-m0/` holds a stale 47,616 B image from before the size review; `build/` holds a stale 23,284 B image that also fails `board_audio_test.py`. Both predate `40034a8` and are not release candidates. Always build into a fresh directory before quoting a size.
+
 ## Full-feature measurements
 
 Same application sources on both sides, Clang 23.1.0 or Arm GCC 16.2.0 with LLD 19.0.1. The comparison uses the working tree from December 27, 2026. Compiler versions, alignment and source changes affect the result. Negative margins indicate a build that would fail the default size check.
@@ -94,3 +113,23 @@ done
 ```
 
 Inspect each `openfyt.map` for table placement. For a historical comparison only, use `--max-size 49152` in a scratch directory to measure an over-budget baseline. Keep the normal budget for release builds.
+
+## Budget enforcement
+
+`.github/workflows/check_flash_budget.py` reads the built `openfyt.bin` and `openfyt.elf` with Python 3 stdlib only and fails if the sealed image exceeds 48,128 B or if allocatable NOBITS (`size` bss) plus the 1,536 B minimum stack exceeds 8,176 B. It prints the actual margins and points to this document on failure.
+
+Exact enforcement command, from the repository root:
+
+```sh
+python3 .github/workflows/check_flash_budget.py <build>/n32g031/openfyt.bin <build>/n32g031/openfyt.elf
+```
+
+With `-DOPENFYT_EMULATE=ON`, `cmake --build` runs the check on the generated N32G031 image and `ctest -R n32g031-budget` reruns it:
+
+```sh
+cmake -S . -B /tmp/audio-impl-ci -G Ninja -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build /tmp/audio-impl-ci
+ctest --test-dir /tmp/audio-impl-ci -R n32g031-budget --output-on-failure
+```
+
+CI also runs the helper on the Clang and GCC standalone images in the `Flash and RAM budget` step of `.github/workflows/test.yml`. No new packages are needed.

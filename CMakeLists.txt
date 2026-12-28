@@ -123,11 +123,22 @@ if(OPENFYT_EMULATE)
   endforeach()
   set(N32_OUT ${CMAKE_CURRENT_BINARY_DIR}/n32g031)
   file(GLOB N32_SOURCES CONFIGURE_DEPENDS ${N32_DIR}/app/*)
-  add_custom_command(OUTPUT ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin
+  add_custom_command(OUTPUT ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin ${N32_OUT}/openfyt.elf
     COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/build.py ${N32_OUT}
     DEPENDS ${N32_SOURCES} ${N32_DIR}/build.py ${N32_DIR}/presets.py prototype/runtime/crc.c prototype/runtime/crc.h
     VERBATIM)
   add_custom_target(n32g031-image ALL DEPENDS ${N32_OUT}/openfyt.bin ${N32_OUT}/Stm32ud.bin)
+  # Fail the build when an image no longer fits the N32G031 flash or RAM budget.
+  set(BUDGET_CHECK ${CMAKE_CURRENT_SOURCE_DIR}/.github/workflows/check_flash_budget.py)
+  add_custom_command(OUTPUT ${N32_OUT}/budget.ok
+    COMMAND ${Python3_EXECUTABLE} ${BUDGET_CHECK} ${N32_OUT}/openfyt.bin ${N32_OUT}/openfyt.elf
+    COMMAND ${CMAKE_COMMAND} -E touch ${N32_OUT}/budget.ok
+    DEPENDS ${N32_OUT}/openfyt.bin ${N32_OUT}/openfyt.elf ${BUDGET_CHECK}
+    COMMENT "Checking N32G031 flash and RAM budget"
+    VERBATIM)
+  add_custom_target(n32g031-budget ALL DEPENDS ${N32_OUT}/budget.ok)
+  add_test(NAME n32g031-budget COMMAND ${Python3_EXECUTABLE} ${BUDGET_CHECK}
+    ${N32_OUT}/openfyt.bin ${N32_OUT}/openfyt.elf)
   add_test(NAME n32g031-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/image_test.py ${N32_OUT}/openfyt.bin)
   add_test(NAME n32g031-features-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/feature_test.py image ${N32_OUT}/features)
   add_test(NAME n32g031-preset-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/preset_test.py image ${N32_OUT}/preset)

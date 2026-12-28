@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "audio.h"
+#include "core_internal.h"
 #include "power_mgr.h"
 #include "store.h"
 
@@ -1107,7 +1108,8 @@ static void sound_options(void) {
     quiet.reverse=false; run(480); CHECK(c.out.unmute==PIN_LOW && c.mute_reason==8 && c.mute_more==MORE_REVERSE_LAG); run(40); CHECK(c.out.unmute==PIN_HIGH);
     /* The amplifier rests after it stopped, also when asked at once. */
     playing(0); options=(AudioOptions){.amp_rest_ds=20}; set_options();
-    SEND(1,0,0x56); run(5); SEND(1,0,0x57); run(1900); CHECK(c.out.amp==PIN_LOW); CHECK(diag()[59]==AMP_PENDING);
+    SEND(1,0,0x56); run(5); SEND(1,0,0x57); run(1900); CHECK(c.out.amp==PIN_LOW);
+    { const uint8_t *d=diag(); CHECK(d[59]==AMP_INHIBITED && be(d+62)>0); }
     run(150); CHECK(c.out.amp==PIN_HIGH);
     /* Start delay after a host start, and a shorter one while the host kept its power. */
     start(); options=(AudioOptions){.amp_start_ds=90,.amp_warm_ds=20}; set_options(); SEND(1,0,0); SEND(1,0,0x57);
@@ -2713,6 +2715,74 @@ static void stock_options(void) {
     quiet.acc=true;
 }
 
+/* Count framed 01 00 00 00 power notices in the drained TX buffer. */
+static unsigned zero_notices(void) {
+    unsigned count=0;
+    for(unsigned at=0;at+5<=out_length;) {
+        unsigned length=(unsigned)out[at+2]<<8|out[at+3];
+        if(out[at]!=0x88 || out[at+1]!=0x55 || at+5+length>out_length) break;
+        if(length==4 && !memcmp(out+at+4,(const uint8_t[]){1,0,0,0},4)) ++count;
+        at+=5+length;
+    }
+    return count;
+}
+/* Every amp_state code must agree with the same start-allow predicate that drives PB13. */
+static void check_amp_diag(void) {
+    const uint8_t *d=diag();
+    uint8_t state=d[59];
+    bool allowed=audio_amp_start_allowed(&c);
+    if(state==AMP_PENDING) CHECK(allowed && c.out.amp!=PIN_HIGH);
+    if(state==AMP_INHIBITED) CHECK(!allowed && be(d+62)>0);
+    if(state==AMP_IS_ON || state==AMP_WARMING || state==AMP_STOPPING) CHECK(c.out.amp==PIN_HIGH);
+    if(state==AMP_IS_OFF) CHECK(c.out.amp!=PIN_HIGH);
+}
+/* AIP-010/011/012/014/018/020 regression assertions on unified control-plane behavior. */
+static void audio_hardening(void) {
+    Inputs saved=quiet;
+    /* Boot amp-off must not emit EVT_AMP(AMP_POWER) before the amp has been started once. */
+    core_init(&c,0,"test"); quiet.acc=true; run(50); drain();
+    SEND(0xF3); drain();
+    { const uint8_t *p=reply(0xF3,1);
+      for(unsigned i=0;i<p[12];++i) CHECK(p[13+4*i+2]!=EVT_AMP);
+      check_amp_diag(); }
+    /* Real amp start and host stop are still logged in the black box. */
+    start(); SEND(1,0,0); SEND(1,0,0x57); run(6600); CHECK(c.out.amp==PIN_HIGH);
+    check_amp_diag();
+    SEND(1,0,0x56); run(200); CHECK(c.out.amp==PIN_LOW);
+    drain(); SEND(0xF3); drain();
+    { const uint8_t *p=reply(0xF3,1); bool on=false, host=false;
+      for(unsigned i=0;i<p[12];++i) if(p[13+4*i+2]==EVT_AMP) {
+          on|=p[13+4*i+3]==AMP_ON; host|=p[13+4*i+3]==AMP_HOST;
+      }
+      CHECK(on && host); }
+    /* AIP-010/011: the shared hold path reports AMP_INHIBITED while the rest timer runs. */
+    playing(0); options=(AudioOptions){.amp_rest_ds=20}; set_options();
+    SEND(1,0,0x56); run(5); SEND(1,0,0x57); run(1900);
+    check_amp_diag(); CHECK(diag()[59]==AMP_INHIBITED);
+    quiet.acc=false; run(1000); check_amp_diag();
+    quiet.acc=true;
+    /* AIP-014: audio.muted_at is clamped by hold_ages() across the 2^32 ms wrap. */
+    start(); c.now=0x100000u-3; c.audio.muted_up=true; c.audio.muted_at=c.now-0x70000000u;
+    run(5); CHECK(age(&c,c.audio.muted_at)==0x40000000u);
+    { const uint8_t *d=stats();
+      CHECK(((uint32_t)be(d+17)<<16|be(d+19))==0x40000000u); }
+    c.audio.muted_up=false;
+    /* AIP-018: >= edge triggers with a fired guard survive a skipped exact-millisecond tick. */
+    drive(PWR_PROF_STOCK); SEND(1,0,0); SEND(1,0,0x63); run(2); CHECK(c.out.antenna==PIN_HIGH);
+    quiet.acc=false; for(unsigned i=0;i<1500 && c.acc;++i) run(1); CHECK(!c.acc && c.off_since);
+    c.now=c.off_since+T_OFF_NOTICE+1;
+    run(1); CHECK(c.out.antenna==PIN_LOW);
+    CHECK(zero_notices()==1); run(20); CHECK(zero_notices()==0);
+    quiet.acc=true;
+    /* 0x7F grace stays at 1440 min in STOCK and is capped at 30 min once battery protection is enabled. */
+    drive(PWR_PROF_STOCK); SEND(0x7F,5,160); run(2);       /* 1440 minutes */
+    CHECK(c.off_limit==1440u*60000u-2000u);
+    set(POLICY_AT(flags),PWR_FLAG_SLEEP_ADC|PWR_FLAG_LOW_BATT_DEEP);
+    SEND(0x7F,5,160); run(2);
+    CHECK(c.off_limit==30u*60000u-2000u);
+    quiet=saved;
+}
+
 /* All of it, or one half, so that both can run at the same time. */
 /* Section 2: centralized host lifecycle, wake authorization, filtered/fresh flash gate,
  * resting filter skip, clock-gap telemetry and the opt-in host prompt. */
@@ -2835,7 +2905,7 @@ int main(int argc, char **argv) {
     if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); power_hardening(); section2_regressions(); }
     if(rest) {
         suspend_frames(); stock_options(); audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
-        audio_regressions(); hardening(); clear_counters(); report_rotation(); fallback_ack();
+        audio_regressions(); audio_hardening(); hardening(); clear_counters(); report_rotation(); fallback_ack();
         link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
         adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands(); regressions();
     }

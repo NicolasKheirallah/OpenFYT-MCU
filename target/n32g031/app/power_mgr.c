@@ -2,6 +2,9 @@
 #include "core_internal.h"
 #include <stddef.h>
 
+/* Implemented in core.c; shared ordered amp-off funnel for rest() and ask_suspend(). */
+void core_amp_off_hold(Core *c);
+
 enum {
     T_BUS_RUN = 30000,                          /* On after a wake by the vehicle bus, as long as the original stays on. */
     T_ACC_KEPT = 1000,                          /* On after the ignition when the vehicle has kept that line up already. */
@@ -14,6 +17,8 @@ enum {
     SLEEP_WEAK = 5,                             /* This close above the limit, about 0.4 V, sleep is cut short. */
     SLEEP_DEFAULT_M = 30, WAKE_LOCK_DOUBLINGS = 6
 };
+/* Strict suspend reply phases (AIP-019). One-shot edge guards live in PowerState. */
+static uint8_t suspend_reply_phase;
 
 /* -- Settings --------------------------------------------------------- */
 /* Two neighbouring bytes, read through the whole object: a pointer to the first field must not reach the second. */
@@ -245,6 +250,15 @@ void power_supply(Core *c) {
     uint8_t v=c->in.supply, low_off=pm->lim.low_off;
     bool bad=v<=low_off || too_high(v);
     if(c->out.sleep) { supply_asleep(c); return; }
+    /* Opt-in awake ADC/DMA stall (board-gated): mute before dropping the amp, and block flash. */
+    if(c->in.supply_failed) {
+        converter_fault(pm);
+        silence(c,QUIET_POWER);
+        c->out.unmute=PIN_LOW;
+        c->dipped=true;
+        if(c->out.amp==PIN_HIGH) core_amp_off_hold(c);
+        return;
+    }
     c->out.sleep_adc_s=pm->lim.sample_s;
     if(v) { pm->adc_zero_streak=0; pm->adc_fault=false; }
     else if(pm->adc_zero_streak<ADC_STUCK && ++pm->adc_zero_streak==ADC_STUCK) converter_fault(pm);
@@ -317,9 +331,14 @@ static void rest(Core *c) {
     c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
     c->warm=false; c->source_until=c->reverse_until=0; c->mute_more=0;
-    if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
+    core_amp_off_hold(c);
 }
-static void enter(Core *c, Power power) { c->power=power; c->since=c->now; power_host_phase(c); }
+static void enter(Core *c, Power power) {
+    c->power=power; c->since=c->now;
+    compiler_barrier();
+    power_host_phase(c);
+    suspend_reply_phase=0;
+}
 /* One owner of the ignition-off deadline and the reason it will end. A door event limit
  * survives unrelated settings edits until the next run begins. */
 void power_set_off_limit(Core *c, uint32_t limit, uint8_t reason) {
@@ -482,7 +501,7 @@ static void ask_suspend(Core *c) {
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER);
     c->out.panel=PIN_LOW; c->panel_on=false; power_clear_ready(c); c->heartbeat=NONE;
     c->out.acc_out=PIN_LOW; ev0(c,0); ev(c,0x89,0x53);
-    amp_off(c); amp_drive(c,false,AMP_POWER); antenna(c,false);     /* No longer updated from here. */
+    core_amp_off_hold(c); antenna(c,false);                        /* No longer updated from here. */
     enter(c,PWR_ASK); pm->ask_at=c->learn_at=c->now; c->learning=false;
     if((c->low && !high_not_low(c)) || pm->low_batt_latched) pm->shut_reason=SHUT_LOW_BATT;
 }
@@ -587,17 +606,20 @@ void power_step(Core *c) {
     }
 }
 void power_reply(Core *c, uint8_t code) {
-    if(code==0x5F && c->power==PWR_ASK) {
+    if(code==0x5F && c->power==PWR_ASK && !suspend_reply_phase) {
         uint32_t took=age(c,c->since);
         c->pm.suspend_ack_ms=took>UINT16_MAX ? UINT16_MAX : (uint16_t)took;
         event(c,0xFC,0xCF,1); ev(c,0x89,0x54);
-        enter(c,PWR_CONFIRM); c->learn_at=c->now;
-    } else if(code==0x61 && c->power==PWR_CONFIRM) enter(c,PWR_SETTLE);
-    else if(code==0x62 && c->power==PWR_SETTLE) enter(c,PWR_SUSPEND);
-    else { core_sat_inc16(&c->pm.clock_gaps); log_event(c,EVT_CLOCK_GAP,code); }
+        enter(c,PWR_CONFIRM); suspend_reply_phase=1; c->learn_at=c->now;
+    } else if(code==0x61 && c->power==PWR_CONFIRM && suspend_reply_phase==1) {
+        enter(c,PWR_SETTLE); suspend_reply_phase=2;
+    } else if(code==0x62 && c->power==PWR_SETTLE && suspend_reply_phase==2) {
+        enter(c,PWR_SUSPEND); suspend_reply_phase=3;
+    } else { core_sat_inc16(&c->pm.clock_gaps); log_event(c,EVT_CLOCK_GAP,code); }
 }
 void power_init(Core *c) {
     PowerState *pm=&c->pm;
+    suspend_reply_phase=0;
     pm->adc_min=pm->crank_min_adc=NONE;
     pm->shut_reason=SHUT_ACC_TIMEOUT;
     power_refresh(c);
