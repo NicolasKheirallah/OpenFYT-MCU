@@ -6,7 +6,7 @@ void *memcpy(void *restrict, const void *restrict, size_t);
 
 /* Offsets into the original's table. See import.h for the pages that hold it. */
 enum { VALUES=124, TABLE=2*VALUES, SLOTS=STOCK_PAGE/4-2, ERASED=-1,
-       AT_LINES=0, AT_MASK=3, AT_BITS=4, AT_STEER_OPT=6, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_BACKLIGHT=158, AT_GAIN=159,
+       AT_LINES=0, AT_MASK=3, AT_BITS=4, AT_STEER_OPT=6, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_VCOM=158, AT_AVDD=159,
        AT_PANEL=160, AT_THRESHOLD=218, AT_WINDOW=220, AT_MODE=224, AT_MARKER=244,
        MARKER=0x56, UPDATING=0xA9, NEAR=4 };
 /* Bitset for 124 stored flags (16 B instead of 124 B) to cut peak stack use during import. */
@@ -85,8 +85,8 @@ static void convert(const Table *t, Settings *s) {
         {AT_PROTOCOL,  offsetof(Settings,protocol),  2, 0xFF},
         {AT_CAN_OPT,   offsetof(Settings,can_opt),   1, 0xFF},
         {AT_TUPLE,     offsetof(Settings,tuple),     4, 0xFF},
-        {AT_BACKLIGHT, offsetof(Settings,backlight), 1, 100},
-        {AT_GAIN,      offsetof(Settings,gain),      1, 3},
+        {AT_VCOM,      offsetof(Settings,vcom),      1, 100},
+        {AT_AVDD,      offsetof(Settings,avdd),      1, 3},
         {AT_THRESHOLD, offsetof(Settings,threshold), 2, 0xFF},
     };
     for(unsigned f=0;f<sizeof fields/sizeof *fields;++f) {

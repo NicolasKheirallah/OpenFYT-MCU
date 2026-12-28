@@ -44,10 +44,10 @@ public final class PolicyScreen {
     private final M3Components.SliderRow sLowOff, sLowOn, sCrankDs, sAccGrace;
     private final M3Components.SliderRow sFanOn, sFanOff;
     private final M3Components.SliderRow sMuteLead, sUnmuteLag, sAmpOnDs, sAmpOffDs, sTempMuteDs, sBeepMs;
-    private final M3Components.SliderRow sNightFloor, sFadeMs, sRgbR, sRgbG, sRgbB, sRgbNight;
+    private final M3Components.SliderRow sRgbR, sRgbG, sRgbB, sRgbNight;
     private final M3Components.SliderRow sKeyTol, sDblClick;
 
-    private final M3Components.SwitchRow swGamma, swCrankMute, swHwRecovery, swBusCheck, swAmpAlwaysOn, swRevMute;
+    private final M3Components.SwitchRow swCrankMute, swHwRecovery, swBusCheck, swAmpAlwaysOn, swRevMute;
 
     private final TextView hysteresisLabel;
     private final View daySwatch, nightSwatch;
@@ -241,12 +241,6 @@ public final class PolicyScreen {
         sRgbB.setAccentColor(M3Tokens.CHANNEL_BLUE);
         sRgbNight = addSlider(pDisplay, "Button RGB night dim level", "Percentage of button brightness when headlights are on",
                 0, 100, 1, 0, v -> v == 0 ? "No dim" : v + "%");
-        sNightFloor = addSlider(pDisplay, "Headlight night backlight floor", "Minimum display brightness when headlights are on",
-                0, 100, 1, 0, v -> v + "%");
-        sFadeMs = addSlider(pDisplay, "Backlight fade step", "Smoothness of display brightness transitions (0 = instant)",
-                0, 50, 1, 0, v -> v == 0 ? "Instant" : ((v * 10) + " ms"));
-        swGamma = addSwitch(pDisplay, "Gamma-corrected backlight curve",
-                "Apply perceptual gamma curve for finer low-brightness control at night", false);
         catPanels[3] = pDisplay;
 
         // --- Category 4: Steering & Bus ---
@@ -426,15 +420,12 @@ public final class PolicyScreen {
         sFanOff.setValue(pol.raw[5], false);
         sMuteLead.setValue(pol.raw[6], false);
         sUnmuteLag.setValue(pol.raw[7], false);
-        sNightFloor.setValue(pol.raw[8], false);
-        sFadeMs.setValue(pol.raw[9], false);
         sKeyTol.setValue(pol.raw[10], false);
         sDblClick.setValue(pol.raw[11], false);
         sRgbR.setValue(pol.raw[12], false);
         sRgbG.setValue(pol.raw[13], false);
         sRgbB.setValue(pol.raw[14], false);
         sRgbNight.setValue(pol.raw[15], false);
-        swGamma.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_GAMMA) != 0);
         swCrankMute.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_CRANK_MUTE) != 0);
         swHwRecovery.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_HW_RECOVERY) != 0);
         swBusCheck.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_BUS_CHECK) != 0);
@@ -500,7 +491,8 @@ public final class PolicyScreen {
     }
 
     private void emitApply() {
-        int flags = (swGamma.isChecked() ? OpenFytProtocol.POLICY_GAMMA : 0)
+        // Gamma, night floor and fade moved the panel's VCOM voltage, not its brightness. Kept as they are.
+        int flags = (synced.raw[16] & OpenFytProtocol.POLICY_GAMMA)
                 | (swCrankMute.isChecked() ? OpenFytProtocol.POLICY_CRANK_MUTE : 0)
                 | (swHwRecovery.isChecked() ? OpenFytProtocol.POLICY_HW_RECOVERY : 0)
                 | (swBusCheck.isChecked() ? OpenFytProtocol.POLICY_BUS_CHECK : 0)
@@ -516,8 +508,8 @@ public final class PolicyScreen {
         candidate[5] = sFanOff.getValue();
         candidate[6] = sMuteLead.getValue();
         candidate[7] = sUnmuteLag.getValue();
-        candidate[8] = sNightFloor.getValue();
-        candidate[9] = sFadeMs.getValue();
+        candidate[8] = synced.raw[8];
+        candidate[9] = synced.raw[9];
         candidate[10] = sKeyTol.getValue();
         candidate[11] = sDblClick.getValue();
         candidate[12] = sRgbR.getValue();

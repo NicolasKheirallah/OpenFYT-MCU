@@ -22,8 +22,9 @@ import presets  # noqa: E402
 from update import Updater, UpdateError, blocks_of, frame, frames  # noqa: E402
 
 SETTINGS = {                                     # Name: command, allowed values, reply.
-    'brightness': (b'\x0b\x03', range(101), b'\x0b\x04'),
-    'gain': (b'\x0b\x05', range(4), b'\x0b\x06'),
+    # Supplies of the LCD panel, not brightness and not sound. A wrong value can spoil the picture.
+    'panel-vcom': (b'\x0b\x03', range(101), b'\x0b\x04'),
+    'panel-avdd': (b'\x0b\x05', range(4), b'\x0b\x06'),
 }
 KEEP_ALIVE = b'\x01\xaa\x60'
 EVENTS = {
@@ -47,9 +48,9 @@ PINS = ('low', 'high', 'released')
 POWER = ('off', 'supply', 'host', 'run', 'ask', 'confirm', 'settle', 'suspend', 'sleep', 'deep', 'wake')
 SAVES = ('clean', 'pending', 'save_failed')
 TRACE = {0: ('power', POWER), 1: ('acc', None), 2: ('low_supply', None), 3: ('crank', None), 4: ('reverse', None),
-         5: ('host_ready', None), 6: ('source', hex), 7: ('call', None), 8: ('user_mute', None),
+         5: ('host_ready', None), 6: ('source', hex), 7: ('standby', None), 8: ('user_mute', None),
          9: ('mute_causes', MUTE_BITS), 10: ('more_causes', MUTE_MORE), 11: ('PB6', PINS), 12: ('PA13', PINS),
-         13: ('PA13_cause', PA13_CAUSES), 14: ('amp_state', AMP_PHASES), 15: ('PB13', PINS), 16: ('gain', None),
+         13: ('PA13_cause', PA13_CAUSES), 14: ('amp_state', AMP_PHASES), 15: ('PB13', PINS), 16: ('panel_avdd', None),
          17: ('buzzer', None), 32: ('amp_request', None), 33: ('amp_request_refused', None)}
 # AudioOptions in app/core.h: shared with presets.py; the seven source slots come first.
 SOURCE_SLOTS = presets.GAIN_SLOTS
@@ -152,16 +153,16 @@ def label(value, names):
 def audio_diag(payload):
     flags = payload[58] if len(payload) >= 68 else 0
     pa13 = 'released' if flags & 4 else 'MUTE' if payload[13] & 8 else 'low'
-    text = ' audio(gain=%d mute_mask=0x%02X causes=%s pa13=%s' % (
+    text = ' audio(panel_avdd=%d mute_mask=0x%02X causes=%s pa13=%s' % (
         payload[56], payload[57], bits(payload[57], MUTE_BITS), pa13)
     if len(payload) >= 68:
-        text += (' flags=%s amp_state=%s source=0x%02X call=%d amp_remaining=%dms '
+        text += (' flags=%s amp_state=%s source=0x%02X standby=%d amp_remaining=%dms '
                  'pa13_remaining=%dms pa13_cause=%s settings=%s') % (
             bits(flags, AUDIO_FLAGS), label(payload[59], AMP_PHASES), payload[60], payload[61],
             int.from_bytes(payload[62:64], 'big'), int.from_bytes(payload[64:66], 'big'),
             label(payload[66], PA13_CAUSES), label(payload[67], SAVES))
     if len(payload) >= 70:
-        text += ' gain_now=%d more=%s' % (payload[68], bits(payload[69], MUTE_MORE))
+        text += ' more=%s' % bits(payload[69], MUTE_MORE)
     return text + ')'
 
 
@@ -184,10 +185,10 @@ def trace_text(signal, value):
 def audio_stats(payload):
     number = lambda at, size: int.from_bytes(payload[at:at + size], 'big')  # noqa: E731
     return {'amp_starts': number(3, 2), 'amp_stops': number(5, 2), 'amp_requests_refused': number(7, 2),
-            'crank_mutes': number(9, 2), 'gain_changes': number(11, 2), 'amp_on_seconds': number(13, 4),
+            'crank_mutes': number(9, 2), 'panel_avdd_changes': number(11, 2), 'amp_on_seconds': number(13, 4),
             'muted_now_ms': number(17, 4), 'longest_mute_ms': number(21, 4), 'lowest_supply_adc': payload[25],
-            'lowest_supply_at_amp_start_adc': payload[26], 'gain_set': payload[27], 'gain_now': payload[28],
-            'amp_on_for_ms': number(29, 4), 'source': payload[33], 'call': payload[34]}
+            'lowest_supply_at_amp_start_adc': payload[26], 'panel_avdd': payload[27],
+            'amp_on_for_ms': number(29, 4), 'source': payload[33], 'standby': payload[34]}
 
 
 def audio_fields(values):
@@ -245,7 +246,7 @@ def why_silent(payload):
     if cause & 8:
         text.append('The mute after reverse still runs.' if more & 4 else 'Reverse is engaged and set to mute.')
     if more & 1:
-        text.append('The gain is changing.')
+        text.append('The gain is changing.')              # Firmware up to v0.5.0.
     if more & 2:
         text.append('The source just changed.')
     if cause & 128 and not more & 3:
@@ -270,9 +271,9 @@ def describe(payload):
         if 'trial' in h:
             text += ', ' + h['trial']
     elif payload[:2] == b'\x0b\x04' and len(payload) == 3:
-        text = 'brightness %d' % payload[2]
+        text = 'panel VCOM %d%%' % payload[2]
     elif payload[:2] == b'\x0b\x06' and len(payload) == 3:
-        text = 'gain %d' % payload[2]
+        text = 'panel AVDD step %d' % payload[2]
     elif payload[:1] == b'\x34' and len(payload) == 3:
         kind = {1: 'short', 2: 'long', 3: 'double-click'}.get(payload[2], str(payload[2]))
         text = 'key %d %s' % (payload[1], kind)
@@ -689,11 +690,10 @@ def audio_config(client, args):
     return {'options': after, 'changed': True}
 
 
+# PF0 and PF1 are not among these: they select the LCD panel's AVDD supply.
 SELF_TEST = (('user mute on', b'\xf1\x05\x01', 'PB6 goes low'), ('user mute off', b'\xf1\x05\x00', 'PB6 goes high after the unmute delay'),
              ('host silence', b'\x01\0\xa2', 'PA13 goes high'), ('host silence ends', b'\x01\0\xa0', 'PA13 goes low'),
              ('amplifier off', b'\x01\0\x56', 'PB13 goes low'), ('amplifier on', b'\x01\0\x57', 'PB13 goes high'),
-             ('gain 0', b'\x0b\x05\0', 'PF0 low, PF1 low'), ('gain 1', b'\x0b\x05\x01', 'PF0 high, PF1 low'),
-             ('gain 2', b'\x0b\x05\x02', 'PF0 low, PF1 high'), ('gain 3', b'\x0b\x05\x03', 'PF0 high, PF1 high'),
              ('beep', b'\x01\0\x52', 'one short tone'))
 
 
@@ -712,10 +712,9 @@ def self_test(client, pause):
             if not state:
                 raise ValueError('No answer after "%s"' % name)
             yield {'step': name, 'expected': expected, 'PB6': bool(state[14] & 32), 'PA13': bool(state[13] & 8),
-                   'PB13': bool(state[14] & 64), 'gain': state[68] if len(state) >= 70 else state[56]}
+                   'PB13': bool(state[14] & 64)}
             pause(name)
     finally:
-        client.poll(frame(b'\x0b\x05' + start[56:57]))
         client.poll(frame(bytes([1, 0, 0x57 if start[58] & 32 else 0x56])))
         client.poll(frame(bytes([1, 0, 0xA2 if start[58] & 8 else 0xA0])))
         client.poll(frame(bytes([0xF1, 5, start[58] & 1])))
@@ -829,7 +828,7 @@ def main(argv=None):
     count = actions.add_parser('audio-stats', help='amplifier and mute counters (F4 0A)')
     count.add_argument('--clear', action='store_true')
     sound = actions.add_parser('audio-config', help='show or change the audio options (F4 0B, F4 0C)')
-    sound.add_argument('change', nargs='*', help='NAME=VALUE, for example amp_rest_ds=20 or source_gain:1=2. off unsets')
+    sound.add_argument('change', nargs='*', help='NAME=VALUE, for example amp_rest_ds=20. off unsets')
     sound.add_argument('--export', type=Path, help='save the present options to a new file')
     sound.add_argument('--load', type=Path, help='start from a saved file')
     sound.add_argument('--reset', action='store_true', help='start from the defaults, which follow the original')
@@ -937,7 +936,7 @@ def main(argv=None):
         if args.action == 'audio-test':
             wait = (lambda name: input('Measured. Enter for the next step: ')) if args.step else (lambda name: None)
             for step in self_test(client, wait):
-                print(json.dumps(step) if args.json else '%(step)-18s expected: %(expected)-38s PB6=%(PB6)d PA13=%(PA13)d PB13=%(PB13)d gain=%(gain)d' % step, flush=True)
+                print(json.dumps(step) if args.json else '%(step)-18s expected: %(expected)-38s PB6=%(PB6)d PA13=%(PA13)d PB13=%(PB13)d' % step, flush=True)
             return 0
         if args.action == 'watch':
             end = link.now() + args.seconds if args.seconds is not None else None

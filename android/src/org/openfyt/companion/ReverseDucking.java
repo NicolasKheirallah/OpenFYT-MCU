@@ -41,7 +41,7 @@ final class ReverseDucking {
         if (!AudioData.canDuck(d)) {
             release();
             attempted = false;
-            status.setText("Waiting for reverse with audio enabled and no call");
+            status.setText("Waiting for reverse with audio enabled and no standby");
             return;
         }
         if (attempted) return;

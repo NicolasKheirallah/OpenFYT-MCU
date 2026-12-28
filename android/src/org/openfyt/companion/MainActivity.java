@@ -440,16 +440,6 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             }
 
             @Override
-            public void onGainChanged(int gain) {
-                audio.gain(gain);
-            }
-
-            @Override
-            public void onBrightnessChanged(int percent) {
-                sendPlain(OpenFytProtocol.cmdBrightness(percent));
-            }
-
-            @Override
             public void onCopyDiagnostics(String report) {
                 copyToClipboard("OpenFYT Diagnostics", report);
             }
@@ -997,7 +987,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         if (audioBaseline != null) {
             desired = AudioData.mergeOptions(audioBaseline, desired, current);
             if (desired == null) {
-                finishWrite("Source gains changed on the MCU. Refresh and review before applying.");
+                finishWrite("Audio options changed on the MCU. Refresh and review before applying.");
                 return true;
             }
         }

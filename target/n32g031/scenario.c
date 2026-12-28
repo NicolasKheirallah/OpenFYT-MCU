@@ -9,7 +9,7 @@ enum { LINE=200, SENT=16384, WORDS=48, LIMIT=86400000 };
 static const char *const phases[]={"off","supply","host","run","ask","confirm","settle","suspend","sleep","deep","wake"};
 static const char *const ipm_names[]={"off","starting","running","cranking","retained_accessory","suspend_pending",
     "fast_sleep","deep_sleep","low_battery_shutdown","wake","fault_recovery"};
-static const char *const names[]={"supply","host","key","a8","sound","panel","acc","fan","sleep","mute","amp","antenna","beep","gain0","gain1"};
+static const char *const names[]={"supply","host","key","a8","sound","panel","acc","fan","sleep","mute","amp","antenna","beep","avdd0","avdd1"};
 
 typedef struct {
     Core core;
@@ -61,8 +61,8 @@ static void answer(Run *r) {
  * while PB6 is already low. The generated expectations can be replayed as-is. */
 static void audio_edges(Run *r, bool initial) {
     const Outputs *o=&r->core.out;
-    uint8_t state[]={(uint8_t)o->unmute,(uint8_t)o->mute,(uint8_t)o->amp,(uint8_t)o->gain0,(uint8_t)o->gain1,(uint8_t)o->beep,r->core.mute_reason};
-    static const char *const pins[]={"sound","mute","amp","gain0","gain1","beep"};
+    uint8_t state[]={(uint8_t)o->unmute,(uint8_t)o->mute,(uint8_t)o->amp,(uint8_t)o->avdd0,(uint8_t)o->avdd1,(uint8_t)o->beep,r->core.mute_reason};
+    static const char *const pins[]={"sound","mute","amp","avdd0","avdd1","beep"};
     static const char *const levels[]={"off","on","released"};
     char text[48];
     for(unsigned i=0;i<sizeof state;++i) {
@@ -101,7 +101,7 @@ static void tick(Run *r) {
 }
 static unsigned line_of(const Run *r, const char *name) {
     const Outputs *o=&r->core.out;
-    const unsigned level[]={o->supply,o->host_power,o->power_key,o->camera,o->unmute,o->panel,o->acc_out,o->fan,o->sleep,o->mute,o->amp,o->antenna,o->beep,o->gain0,o->gain1};
+    const unsigned level[]={o->supply,o->host_power,o->power_key,o->camera,o->unmute,o->panel,o->acc_out,o->fan,o->sleep,o->mute,o->amp,o->antenna,o->beep,o->avdd0,o->avdd1};
     for(unsigned i=0;i<sizeof names/sizeof *names;++i) if(!strcmp(name,names[i])) return level[i];
     return UINT_MAX;
 }
@@ -182,9 +182,9 @@ static const char *execute(Run *r, char **word, unsigned count, bool *held) {
         else r->in.knob=(uint8_t)n;
         return 0;
     }
-    if(count==4 && !strcmp(what,"expect") && !strcmp(word[2],"backlight")) {
+    if(count==4 && !strcmp(what,"expect") && !strcmp(word[2],"vcom")) {
         if(!value(word[3],10,100,&n)) return "0 to 100";
-        *held=r->core.out.backlight==n; return 0;
+        *held=r->core.out.vcom==n; return 0;
     }
     if(!strcmp(what,"supply") && count==3) { if(!value(word[2],10,255,&n)) return "0 to 255"; r->in.supply=(uint8_t)n; r->in.supply_sampled=true; return 0; }
     if(!strcmp(what,"bus_wake") && count==3) return flag(word[2],&r->in.bus_wake) ? 0 : "on or off";

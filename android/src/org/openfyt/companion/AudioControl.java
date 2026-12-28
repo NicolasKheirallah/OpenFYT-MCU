@@ -78,10 +78,6 @@ final class AudioControl {
                 new byte[]{1, 0, 0x30, (byte) (on ? 1 : 0)});
     }
 
-    void gain(int gain) {
-        request("Gain G" + gain, OpenFytProtocol.cmdGain(gain), new byte[]{11, 6, (byte) gain});
-    }
-
     private void request(String label, byte[] command, byte[] ack) {
         if (busy() || latest == null) return;
         pending = label;

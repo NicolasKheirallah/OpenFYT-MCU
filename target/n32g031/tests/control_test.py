@@ -89,8 +89,8 @@ code, text = run(sim, 'temp', '68')
 assert code == 0 and 'soc temp 68 C' in text, text
 code, text = run(sim, 'rgb', '200', '100', '50', '--night', '40')
 assert code == 0 and 'rgb (200,100,50) night 40%' in text, text
-code, text = run(sim, 'set', 'brightness', '40')
-assert code == 0 and 'brightness 40' in text, text
+code, text = run(sim, 'set', 'panel-vcom', '40')
+assert code == 0 and 'panel VCOM 40%' in text, text
 code, text = run(sim, 'watch', '--seconds', '0')
 assert code == 0, text
 code, text = run(sim, 'watch', '--seconds', '3')
@@ -142,10 +142,10 @@ assert run(sim, 'audio-config', 'amp_rest_ds=101')[0] == 1 and run(sim, 'audio-c
 code, text = run(sim, '--json', 'audio-test')
 steps = [json.loads(line) for line in text.splitlines()]
 assert code == 0 and len(steps) == len(control.SELF_TEST), text
-assert [step['gain'] for step in steps[6:10]] == [0, 1, 2, 3], text
+assert not any(command[:1] == b'\x0b' for _, command, _ in control.SELF_TEST)      # Never the panel's supplies.
 for values in (bytes(24), bytes([1, 4, 7, 1]) + bytes(10) + bytes([3, 1, 5, 20, 20, 90, 20, 5, 7, 0])):
     assert control.audio_bytes(control.audio_fields(values)) == values
-for bad in (('set', 'brightness', '101'), ('set', 'gain', '-1'), ('send', 'eb0001'), ('send', ''),
+for bad in (('set', 'panel-vcom', '101'), ('set', 'panel-avdd', '-1'), ('send', 'eb0001'), ('send', ''),
             ('config', '24', '1'), ('temp', '200'), ('rgb', '300', '0', '0'), ('watch', '--seconds', '-1'),
             # TOOL-002: out-of-range numeric arguments rejected before sending anything.
             ('power-set', '256', '2'), ('power-set', '36', '1'), ('power-set', '1', '256'),

@@ -76,14 +76,14 @@ __attribute__((noinline)) static void gpioa_bits(unsigned reg, unsigned shift, u
     volatile uint32_t *r=&GPIO(A,reg);
     *r=(*r&~(3u<<shift))|(val<<shift);
 }
-/* Preload both gain bits in one set/reset write, then change their modes together.
- * The core releases both on sleep. Never drive a partial gain code. */
-static void gain_pins(Pin lo, Pin hi) {
+/* Preload both AVDD bits in one set/reset write, then change their modes together.
+ * The core releases both on sleep. Never drive a partial step. */
+static void avdd_pins(Pin lo, Pin hi) {
     volatile uint32_t *gf=mmio(0x40010800u+0x400u*F);
     uint32_t cur=gf[0], mode=cur&~15u;
     if(lo!=PIN_RELEASED && hi!=PIN_RELEASED) {
-        uint32_t gain=(lo==PIN_HIGH ? 1u : 0u)|(hi==PIN_HIGH ? 2u : 0u);
-        gf[6]=gain|((gain^3u)<<16);
+        uint32_t step=(lo==PIN_HIGH ? 1u : 0u)|(hi==PIN_HIGH ? 2u : 0u);
+        gf[6]=step|((step^3u)<<16);
         mode|=MODE_OUT|(MODE_OUT<<2);
     }
     if(cur!=mode) gf[0]=mode;
@@ -584,7 +584,7 @@ __attribute__((noinline)) static void apply(Outputs *out) {
     static bool asleep, quiet;
     for(unsigned i=0;i<sizeof map/sizeof *map;++i)
         pin(map[i].pin,*(const Pin *)((const uint8_t *)out+map[i].off));
-    gain_pins(out->gain0,out->gain1);
+    avdd_pins(out->avdd0,out->avdd1);
     if(out->mute!=PIN_RELEASED) {
         pin(P(A,13),out->mute);
         bus_tx_pin_enable();
@@ -616,7 +616,7 @@ __attribute__((noinline)) static void apply(Outputs *out) {
         t3[0]=0; t3[1]=0; t8[0]=0; t8[1]=0;
     } else {
         /* Exact for 0..100: avoids software division on Cortex-M0 every 1 ms tick. */
-        t3[0]=duty_of(((uint32_t)out->backlight*166112u)>>16);  /* Each time: speed_up() resets it. */
+        t3[0]=duty_of(((uint32_t)out->vcom*166112u)>>16);  /* Each time: speed_up() resets it. */
         t3[1]=duty_of(out->color[0]); t8[0]=duty_of(out->color[1]); t8[1]=duty_of(out->color[2]);
     }
     if(core_baud_due(&core) && !(UART2(0xC)&0x80u) && (UART2(0)&0x40u)) {

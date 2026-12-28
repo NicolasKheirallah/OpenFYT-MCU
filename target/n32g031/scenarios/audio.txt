@@ -28,8 +28,8 @@
 12301 reverse off
 12312 expect sound on
 12400 send 0b 05 03
-12401 expect gain0 on
-12401 expect gain1 on
+12401 expect avdd0 on
+12401 expect avdd1 on
 12500 send 01 00 52
 12510 expect beep on
 12511 send 01 00 53
