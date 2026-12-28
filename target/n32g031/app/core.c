@@ -82,8 +82,8 @@ void log_event(Core *c, uint8_t code, uint8_t arg) {
     /* A run of the same sound event keeps its first and latest entry, so that a much used
      * mute key cannot push faults and restarts out of the log. */
     if((code==EVT_AMP || code==EVT_MUTE) && c->event_count>1) {
-        uint8_t prev=h ? h-1u : EVENTS_MAX-1u;
-        uint8_t prev2=prev ? prev-1u : EVENTS_MAX-1u;
+        unsigned prev=h ? h-1u : EVENTS_MAX-1u;
+        unsigned prev2=prev ? prev-1u : EVENTS_MAX-1u;
         EventLog *last=&c->events[prev];
         if(last->code==code && c->events[prev2].code==code) {
             last->up_s=up; last->arg=arg;
@@ -846,9 +846,9 @@ APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         update_thermal_fan(c);
         send3(c,0xF1,2,c->soc_temp,(uint8_t)(c->out.fan==PIN_HIGH));
     } else if(p[0]==3 && n>=5 && p[4]<=100) {
-        put_all(c,pol->rgb,p+1,4);
+        put_all(c,pol->rgb,p+1,sizeof pol->rgb); put(c,&pol->rgb_night_pct,p[4]);
         _Static_assert(offsetof(Policy,rgb_night_pct)==offsetof(Policy,rgb)+3,"sent as one block");
-        send_block(c,0xF1,3,pol->rgb,4);
+        send_block(c,0xF1,3,(const uint8_t *)pol+offsetof(Policy,rgb),4);
     } else send3(c,0xF1,0xFF,p[0],NONE);
 }
 static uint32_t hardware_baud(const Core *c) { return c->health.bus_hw_baud ? c->health.bus_hw_baud : c->out.baud; }

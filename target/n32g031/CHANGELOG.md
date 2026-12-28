@@ -23,7 +23,7 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 - **Size:** 46,824 bytes with Clang and 47,476 with the GCC 13 that CI uses, against a limit of 48,128. More size options for both compilers and status replies built from field tables make room for the additions. Leaving a part out frees 4,196 (`power`), 4,620 (`can`), 376 (`macros`) or 1,024 (`audio-log`) bytes with Clang, 10,248 in all.
 
 ### Smaller image, same behaviour (host tests and emulator only)
-- **Size:** 44,636 bytes with Clang (46,828 before) and 43,904 with GCC 16 (47,012 before). [Where the savings came from](../../docs/flash-budget.md#where-the-savings-came-from). Leaving a part out frees 3,880 (`power`), 4,564 (`can`), 344 (`macros`) or 1,024 (`audio-log`) bytes with Clang, 9,888 in all.
+- **Size:** 44,652 bytes with Clang (46,828 before) and 43,912 with GCC 16 (47,012 before). [Where the savings came from](../../docs/flash-budget.md#where-the-savings-came-from). Leaving a part out frees 3,880 (`power`), 4,564 (`can`), 344 (`macros`) or 1,024 (`audio-log`) bytes with Clang, 9,888 in all.
 - The old and the new control code gave the same pins, host bytes, CAN-box bytes and settings for 4,800 random runs, except for the report rotation below. Stored settings and every reply keep their layout.
 
 ### Fixed in the size review (host tests and emulator only)

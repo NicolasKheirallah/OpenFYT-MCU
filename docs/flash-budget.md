@@ -41,12 +41,12 @@ A size review of every source file followed, on the source that also builds for 
 
 | Build | Before | After | Saved | Margin after |
 |---|---:|---:|---:|---:|
-| Clang | 46,828 | 44,636 | 2,192 | 3,492 |
-| Clang with example settings | 47,216 | 45,028 | 2,188 | 3,100 |
-| Clang for L6315 | 45,752 | 43,724 | 2,028 | 4,404 |
-| GCC 16 | 47,012 | 43,904 | 3,108 | 4,224 |
-| GCC 16 with example settings | 47,364 | 44,260 | 3,104 | 3,868 |
-| GCC 16 for L6315 | 45,956 | 43,016 | 2,940 | 5,112 |
+| Clang | 46,828 | 44,652 | 2,176 | 3,476 |
+| Clang with example settings | 47,216 | 45,044 | 2,172 | 3,084 |
+| Clang for L6315 | 45,752 | 43,740 | 2,012 | 4,388 |
+| GCC 16 | 47,012 | 43,912 | 3,100 | 4,216 |
+| GCC 16 with example settings | 47,364 | 44,268 | 3,096 | 3,860 |
+| GCC 16 for L6315 | 45,956 | 43,024 | 2,932 | 5,104 |
 
 ## Where the savings came from
 
