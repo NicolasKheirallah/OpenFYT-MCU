@@ -229,7 +229,7 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `3` | `EVT_ACC_OFF` | `0` |
 | `4` | `EVT_LOW_VOLT` | Raw `supply` ADC reading |
 | `5` | `EVT_SLEEP` | The host is suspended or off. Why: `1` ignition off, `2` driver door, `6` low battery, `7` host did not answer, `8` host asked (`7F 00`) |
-| `6` | `EVT_WAKE` | `2` ignition, `3` CAN box |
+| `6` | `EVT_WAKE` | `2` ignition, `3` CAN box, `5` PA10 host activity |
 | `7` | `EVT_HOST_RESTART` | Power-cycle attempt count |
 | `8` | `EVT_FAN_ON` | SoC temperature (°C) |
 | `9` | `EVT_FAN_OFF` | SoC temperature (°C) |
@@ -244,7 +244,7 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `18` | `EVT_BUS_DROP` | CAN queue drops since last rearm: bit `7` clear for RX drops, set for TX drops; bits `6..0` count (`1..127`, saturated) |
 | `19` | `EVT_BUS_BAD` | Damaged CAN frames dropped by checksum filter since last rearm (`1..255`, saturated) |
 | `20` | `EVT_DEEP` | Supply off after sleep. Why: `4` time is up, `5` parking limit, `6` low battery, `10` supply cannot be measured |
-| `21` | `EVT_WAKE_REFUSED` | `9`: the wake-loop guard locked out the CAN box |
+| `21` | `EVT_WAKE_REFUSED` | `9` for a serial wake blocked by the wake-loop guard or the PA10 limit |
 
 A run of the same sound event (`13` or `14`) keeps only its first and its latest entry, so frequent muting does not push other entries out.
 

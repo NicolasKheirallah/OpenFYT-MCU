@@ -32,14 +32,14 @@ stateDiagram-v2
     RUNNING --> CRANKING : Supply <= low_off (CRANK_PROTECT)
     CRANKING --> RUNNING : Supply >= low_on within crank_max_ds
     CRANKING --> LOW_BATTERY_SHUTDOWN : Sustained dip
-    RUNNING --> RETAINED_ACCESSORY : ACC off (debounced 500 ms)
+    RUNNING --> RETAINED_ACCESSORY : ACC off (first 1 s tick after 500 ms)
     RETAINED_ACCESSORY --> RUNNING : ACC returns
     RETAINED_ACCESSORY --> SUSPEND_PENDING : RAP timeout / driver door / low_batt
     RETAINED_ACCESSORY --> LOW_BATTERY_SHUTDOWN : Sustained undervoltage / too many starts
     SUSPEND_PENDING --> WAKE : ACC returns (PWR_ASK/CONFIRM/SETTLE; PWR_SUSPEND finishes first)
     SUSPEND_PENDING --> FAST_SLEEP : Android suspend complete
     SUSPEND_PENDING --> DEEP_SLEEP : Immediate mode / Android timeout / low_batt
-    FAST_SLEEP --> WAKE : ACC on or validated CAN wake
+    FAST_SLEEP --> WAKE : ACC, PA10 host activity or validated CAN wake
     FAST_SLEEP --> DEEP_SLEEP : Fast-sleep expired / max_park / sleep ADC low_batt
     DEEP_SLEEP --> WAKE : ACC on or validated CAN wake
     WAKE --> RUNNING : Power-key pulse complete
@@ -62,14 +62,16 @@ stateDiagram-v2
 7. **Android Suspend Negotiation & Bounded Fallback**: `PWR_ASK` → `PWR_CONFIRM` → `PWR_SETTLE` → `PWR_SUSPEND`, bounded by `suspend_timeout_s` for the whole exchange. Without it the original's limits hold: 120 s to agree, then 125 s to finish.
 8. **Adaptive / Timed Fast Sleep & Max Cumulative Parking**: Transitions `FAST_SLEEP` → `DEEP_SLEEP`.
 9. **Validated CAN-Box Wake & Wake-Loop Guard**: Permits CAN wake only if `CAN_FLAG_WAKE_EXTI` is enabled, battery is not latched low, and unexpected wakes stay within `wake_limit_cnt` per `wake_window_m`. A refused burst is dropped: only new traffic asks again. The lock lasts `wake_cooldown_s`, twice as long each further time while parked (up to 64 times), and ends only after the bus has been quiet for `wake_cooldown_s`.
-10. **Run after a CAN wake**: At most 30 s, with panel and sound off, so that the host is up when the ignition follows. Turning the ignition on makes it a normal run.
+10. **Run after a serial wake**: At most 30 s, with panel and sound off, so that the host is up when the ignition follows. Turning the ignition on makes it a normal run.
+
+During fast sleep with suspend enabled, the MCU samples PA3 every 100 ms until it stays below 114 for about 4.8 s. It then counts falling edges on PA10. Seven request a host wake (reason 5), independently of CAN configuration. Both serial inputs respect the low-battery latch and configured wake-loop guard. After ten PA10 wakes without ignition, another qualifying request cuts the supply. Deep sleep ignores PA10.
 
 ---
 
 ## 3. Retained Accessory Power (RAP) & 2011 Saab 9-5 NG Notes
 
 - When `PowerPolicy` configures `rap_s > 0` (up to `1800 s` = 30 min) and `PWR_FLAG_RAP_CAN_ACC` is clear:
-  - After ignition (`PB12`) goes inactive (500 ms debounce), the controller enters `IPM_RETAINED_ACCESSORY` while keeping Android (`PB3`/`PB14`), display panel (`PC13`), and audio (`PB6`/`PA13`/`PB13`) operational.
+  - After ignition (`PB12`) goes inactive (counted at the first one-second tick after at least 500 ms), the controller enters `IPM_RETAINED_ACCESSORY` while keeping Android (`PB3`/`PB14`), display panel (`PC13`), and audio (`PB6`/`PA13`/`PB13`) operational.
   - Opening the driver door (reported via `F1 06` bit 3 `VEH_DOOR_DRIVER` or a configured `F5 06` CAN rule targeting `CAN_SIG_DOOR_DRIVER`) triggers suspend after `rap_door_grace_ds` (default 0.2 s in profiles).
   - Repeated door open/close events cannot extend the shortened deadline.
   - Stale `F1 06` / CAN vehicle states automatically expire after 5 s of silence.

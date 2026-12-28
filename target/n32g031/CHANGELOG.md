@@ -4,6 +4,20 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 ## [Unreleased]
 
+### Closer to the stock 2026.07.21 firmware (host tests and emulator only, never run on a unit)
+
+**Check before flashing:** options that were only stored before now act. A saved `7E` delay, `0C` option or `97` changes how the unit behaves after the update. With `97`, PC13 is dark outside the time window, by default from 07:00 to 19:00.
+
+- **Lighting:** PB11 (probably the headlight wire) switches PC13. `01 00 97` follows the window in `06 23`–`26`. `0C 0F 01` leaves PC13 to `C7` and `C6`.
+- **Ignition:** a loss counts at the first one-second tick, but not within 0.5 s, so up to 0.5 s later than before. The delay `7E` and start-stop (`0C 0B 01`) take effect.
+- **Inputs:** PF6 and PF7 (probably turn signals) are reported as `01 00 17 n`. `0C 00 01` ignores reverse. `0C 0D 00` cuts PC14 about 3 s after reverse.
+- **Sleep:** seven falling edges on PA10 wake the unit, behind the battery and wake-loop guards. `01 FC CF n` is sent as stock does.
+- **Kept over a shutdown:** the source, a call and the idle source. `01 A1 02 5A` follows when the panel goes dark with the idle source, and the clock `0D` is sent once after a host power cycle.
+- **Idle and call replies** go out twice, as in stock.
+- **Opcodes `74` and `E4`** are still accepted without an effect. Their arguments are no longer stored, since nothing read them.
+- **`compare.py`** has 53 more scenarios for all of this.
+- **Size:** 46,824 bytes with Clang and 47,476 with the GCC 13 that CI uses, against a limit of 48,128. More size options for both compilers and status replies built from field tables make room for the additions. Leaving a part out frees 4,196 (`power`), 4,620 (`can`), 376 (`macros`) or 1,024 (`audio-log`) bytes with Clang, 10,248 in all.
+
 ### Fixed
 - **Battery protection with a power profile (host tests and emulator only). `STOCK` behaves as before, except as noted:**
   - Asleep the battery limit is now about 11.2 V (reading 127, an estimate) unless `low_sleep_adc` is set. Before, it was the running cut-off of about 5.6 V, so a flat battery was not noticed. **This takes effect in stored profiles too.**

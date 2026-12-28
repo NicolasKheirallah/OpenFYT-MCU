@@ -244,6 +244,86 @@ def sleeps():
     return 'supply off after %d s, then %d instructions a millisecond' % (round((slept - end + 170000) / 1000), count[0] / 50)
 
 
+def host_serial_wake():
+    """PA3 gates EXTI10 independently of ignition and the CAN wake setting."""
+    from machine import EXTI
+    m = ready(machine())
+    m.set_input('B', 12, 1)
+    m.run(4000)
+    m.send(0x7F, 0, 3)
+    m.analog[3] = 114 << 4
+    m.run(3200)
+    for code, pause in ((0x5F, 100), (0x61, 3100), (0x62, 10500)):
+        m.send(1, 0xAA, code)
+        m.run(pause)
+    assert m.take().count(bytes.fromhex('01 fc cf 01')) == 1
+    assert m.pin('B', 14) and not m.pin('B', 3)
+    def edges(n):
+        for _ in range(n):
+            m.set_input('A', 10, 0)
+            m.run(3)
+            m.set_input('A', 10, 1)
+            m.run(15)
+    assert not m.regs.get(EXTI, 0) & 1024
+    edges(7)
+    m.analog[3] = 113 << 4
+    m.run(4500)
+    assert not m.regs.get(EXTI, 0) & 1024
+    m.run(500)
+    assert m.regs[EXTI] & 1024
+    edges(6)
+    m.run(600)
+    assert not m.pin('B', 3)
+    m.log.clear()
+    edges(1)
+    m.run(1100)
+    assert not m.regs[EXTI] & 1024
+    assert m.pin('B', 3) and m.pin('C', 14) and m.pin('B', 12)
+    assert [v for _, name, v in pins(m) if name == 'B15'][:2] == [0, 1]
+    m.take()
+    m.send(1, 0xAA, 0x60)
+    m.run(100)
+    assert bytes.fromhex('01 00 89 60') in m.take(), 'host UART did not recover'
+    for code in (0xC7, 0x97, 0, 0x1C, 0x57, 0x63, 0x43):
+        m.send(1, 0, code)
+        m.run(100)
+    replies = m.take()
+    for reply in ('01 00 13 00', '01 00 96 01', '01 01 21 01', '01 00 00 10', '01 00 56 01', '01 00 62 01', '01 00 24 01'):
+        assert bytes.fromhex(reply) not in replies, replies
+    m.send(0x0B, 3, 75)
+    m.run(100)
+    assert bytes.fromhex('0b 04 4b') in m.take()
+    # ACC returns: first ~1.25 s still suppresses 01 00 00/1C and ready-gated commands.
+    m.set_input('B', 12, 0)
+    m.run(800)
+    m.take()
+    for code in (0, 0x1C, 0x97, 0xC7):
+        m.send(1, 0, code)
+        m.run(50)
+    replies = m.take()
+    for reply in ('01 01 21 01', '01 00 00 10', '01 00 96 01', '01 00 13 00'):
+        assert bytes.fromhex(reply) not in replies, replies
+    # After power-on settle (~1.25 s total from ACC), 1C/00 resume while 97/C7/57/63/43 wait for 01 00 00.
+    m.run(400)
+    m.take()
+    for code in (0x1C, 0x97, 0xC7, 0x57, 0x63, 0x43):
+        m.send(1, 0, code)
+        m.run(50)
+    replies = m.take()
+    assert bytes.fromhex('01 00 00 10') in replies, replies
+    for reply in ('01 00 96 01', '01 00 13 00', '01 00 56 01', '01 00 62 01', '01 00 24 01'):
+        assert bytes.fromhex(reply) not in replies, replies
+    # Once 01 00 00 completes, the remaining commands resume.
+    m.send(1, 0, 0)
+    m.run(200)
+    m.take()
+    for code, expected in ((0x97, '01 00 96 01'), (0xC7, '01 00 13 00'), (0x57, '01 00 56 01'),
+                           (0x63, '01 00 62 01'), (0x43, '01 00 24 01')):
+        m.send(1, 0, code)
+        m.run(50)
+        assert bytes.fromhex(expected) in m.take(), hex(code)
+
+
 def battery_guard_asleep():
     """A weak battery, or none that can be measured, takes the host's supply away. One bad sample does not."""
     def asleep():
@@ -276,7 +356,7 @@ def battery_guard_asleep():
     m = asleep()
     since = m.now
     m.analog[1] = 100 << 4                              # One low sample, seen as soon as the recheck is due.
-    while not m.adc_samples or m.adc_samples[-1] < since:
+    while not m.supply_samples or m.supply_samples[-1] < since:
         m.run(20)
     m.analog[1] = 140 << 4
     m.run(12000)
@@ -288,6 +368,20 @@ def battery_guard_asleep():
     dead = until_off(m)
     assert 2000 <= low <= 7600 and 2000 <= dead <= 7600, (low, dead)
     return 'off after %.1f s low, %.1f s without a measurement' % (low / 1000, dead / 1000)
+
+
+def message_in_two_reads():
+    """The emulator must not lose a message that is only half sent when the test looks."""
+    whole = bytes.fromhex('88 55 00 04 01 00 89 55 d9')
+    for cut in range(1, len(whole)):
+        m = machine()
+        m.sent += whole + whole[:cut]
+        assert m.take() == [b'\x01\x00\x89\x55'] and not m.junk, cut
+        m.sent += whole[cut:] + whole
+        assert m.take() == [b'\x01\x00\x89\x55'] * 2 and not m.junk and not m.sent, cut
+    m.sent += whole[:6] + whole                         # Cut off for good, for example by a reset.
+    assert m.take() == [b'\x01\x00\x89\x55'] and m.junk == whole[:6] and not m.sent
+    return ''
 
 
 def light_after_short_sleep():
@@ -311,7 +405,7 @@ def light_after_short_sleep():
     return 'back to %d of 320' % before
 
 
-tests = [size_budget, sleeps, battery_guard_asleep, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
+tests = [size_budget, sleeps, host_serial_wake, battery_guard_asleep, message_in_two_reads, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')

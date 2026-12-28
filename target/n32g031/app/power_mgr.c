@@ -257,10 +257,13 @@ bool power_rap_applies(const Core *c) {
 /* Everything that belongs to a running host ends here, before a power cut and before sleep. */
 static void rest(Core *c) {
     c->alive=c->ready=c->soft=c->reboot=c->learning=c->panel_learning=false;
+    c->pm.host_wake_hold=false;
+    c->camera_ticks=0; c->camera_power_off=false;
     c->panel_host=c->cam_host=c->camera=c->crank_mute_logged=c->host_back=false;
     c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
     c->muted=true; c->user_muted=c->mute_kept=c->lagging=c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
-    c->source=SOURCE_NONE; c->call=false; c->radio_at=c->idle_at=0; c->crank_at=0; c->crank_held=false;
+    /* The source and a call come back with the panel. */
+    c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
     c->warm=false; c->gain_from=c->gain_until=c->source_until=c->reverse_until=0; c->mute_more=0;
     if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
@@ -269,6 +272,7 @@ static void enter(Core *c, Power power) { c->power=power; c->since=c->now; }
 static void cut(Core *c, uint16_t wait) {
     rest(c);
     c->amp_explicit_off=false;                   /* A suspended host keeps it, a restarted one asks again. */
+    c->clock_due=true;
     c->out.power_key=PIN_HIGH; c->out.camera=c->out.supply=c->out.host_power=PIN_LOW;
     enter(c,PWR_OFF); c->wait=wait;
 }
@@ -305,7 +309,7 @@ static void went_down(Core *c, uint8_t event_code, uint8_t reason) {
     log_event(c,event_code,reason);
 }
 /* The host loses its supply as well. */
-static void power_off(Core *c) { c->out.supply=c->out.power_key=PIN_LOW; c->power=PWR_DEEP; }
+static void power_off(Core *c) { c->clock_due=true; c->out.supply=c->out.power_key=PIN_LOW; c->power=PWR_DEEP; }
 /* The host is off or suspended. `off` also takes its supply away at once. */
 static void fall_asleep(Core *c, uint8_t reason, bool off) {
     rest(c); c->panel_on=c->panel_ending=false; c->bus_ack_due=false;
@@ -328,8 +332,8 @@ static void resume(Core *c, uint16_t lead) {
     c->started=true;
     c->out.power_key=PIN_HIGH; enter(c,PWR_WAKE); c->wait=lead;
 }
-/* Whether the vehicle bus may wake the unit. Asked once for each burst of traffic. */
-static bool bus_may_wake(Core *c) {
+/* Shared battery and loop protection for both serial inputs. Asked once for each burst of traffic. */
+static bool parked_wake_allowed(Core *c) {
     PowerState *pm=&c->pm;
     const PowerPolicy *pp=power_cfg(c);
     if(pm->low_batt_latched) return false;
@@ -352,25 +356,34 @@ static bool bus_may_wake(Core *c) {
     went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
     return false;
 }
-/* Asleep: starts the host if the ignition or the vehicle bus asks for it. */
+/* Ignition has priority over either serial wake. */
 static bool woken(Core *c, uint16_t lead) {
     PowerState *pm=&c->pm;
-    bool bus=!c->acc;
+    bool parked=!c->acc;
+    bool host=parked && c->in.host_wake && c->power==PWR_SLEEP && suspends(c);
     /* An ignition that is on and only not settled yet starts it by itself. */
-    if(bus && c->in.acc) return false;
-    if(bus && !(c->in.bus_wake && can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI && bus_may_wake(c))) return false;
+    if(parked && c->in.acc) return false;
+    if(parked) {
+        if(!host && !(c->in.bus_wake && (can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI))) return false;
+        if(!parked_wake_allowed(c)) return false;
+        if(host && ++pm->host_wakes>10) {
+            power_off(c); went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
+            return false;
+        }
+    }
     c->cycles=0; c->out.sleep=false; c->out.camera=PIN_HIGH; c->out.fan=PIN_HIGH; c->out.panel=c->out.acc_out=PIN_LOW;
     c->temp_seen=false; c->fan_auto=true;
     /* Nobody turned the ignition: long enough for the host to be up when they do, and no longer.
      * A door opened before sleep must not shorten it. */
     c->off_limit=pm->lim.rap_ms;
     pm->shut_reason=SHUT_ACC_TIMEOUT;
-    pm->bus_run=bus;
-    if(bus) {
+    pm->bus_run=parked;
+    pm->host_wake_hold=host;
+    if(parked) {
         if(c->off_limit>T_BUS_RUN || power_cfg(c)->flags&PWR_FLAG_RAP_CAN_ACC) c->off_limit=T_BUS_RUN;
         if(pm->park_wakes<UINT8_MAX) ++pm->park_wakes;
     }
-    pm->last_wake_reason=bus ? WAKE_CAN_VALID : WAKE_IGNITION;
+    pm->last_wake_reason=host ? WAKE_HOST_SERIAL : parked ? WAKE_CAN_VALID : WAKE_IGNITION;
     bus_rearm(c);
     c->out.antenna=c->out.amp=PIN_LOW;
     resume(c,lead);
@@ -406,14 +419,22 @@ static void running(Core *c) {
     }
     if(c->heartbeat!=NONE && age(c,c->heartbeat_at)>=c->heartbeat*1000u+T_BEAT) { c->heartbeat=NONE; ask_reboot(c); }
     if(c->reboot && age(c,c->reboot_at)>=amp_hold(c,T_SHUTDOWN)) {
-        panel_refresh(c); ev0(c,0);
-        if(!c->panel_keep) { c->panel_on=false; c->out.panel=PIN_LOW; }
-        cut(c,T_SUPPLY_CUT); return;
+        if(!c->notice_at) {
+            panel_refresh(c);
+            if(!c->panel_keep && !c->panel_due) { c->panel_on=false; c->out.panel=PIN_LOW; }
+            c->notice_at=(c->now+play_pause(c))|1u;
+        }
+        if((int32_t)(c->now-c->notice_at)>=0) { ev0(c,0); cut(c,T_SUPPLY_CUT); }
+        return;
     }
     if(c->acc) {
         c->off_since=c->now;
+        if(c->pm.host_wake_hold) {
+            if(c->low) c->pm.run_start_at=c->now;
+            else if(age(c,c->pm.run_start_at)>=T_PANEL_AGAIN) c->pm.host_wake_hold=false;
+        }
         /* After an ignition return, sound waits for the host's next sign of life and for the panel. */
-        if(c->resuming && c->host_back && settled(c)) { c->muted=c->resuming=false; lag(c); }
+        if(c->resuming && c->host_back && settled(c) && !c->panel_ending) { c->muted=c->resuming=false; lag(c); }
         if(c->resuming && age(c,c->alive_since)>=T_ALIVE) unmute(c);
         if(!c->alive && !c->low && age(c,c->alive_since)>=T_ALIVE && c->cycles<CYCLE_LIMIT && !c->steady) {
             ++c->cycles; log_event(c,EVT_HOST_RESTART,c->cycles); cut(c,T_SUPPLY_CUT);
@@ -493,7 +514,7 @@ void power_on_acc(Core *c) {
     pm->run_start_at=c->now;
     pm->adc_min=NONE;
     pm->bus_run=false;
-    pm->park_total_s=0; pm->park_wakes=0;
+    pm->park_total_s=0; pm->park_wakes=pm->host_wakes=0;
     pm->wake_lock_until=0; pm->wake_locks=0; pm->wake_win_cnt=0;
     if(!c->low && !crank_weak(c)) pm->low_batt_latched=false;
 }
@@ -643,13 +664,12 @@ static uint8_t *put_supply(const Core *c, uint8_t *to) {
     return core_be16(core_be16(to,pm->adc_fault_cnt),pm->low_batt_events);
 }
 static uint8_t *put_statistics(const Core *c, uint8_t *to) {
-    const PowerState *pm=&c->pm;
-    const uint16_t counts[]={pm->ig_transitions,pm->door_events,pm->crank_count,pm->crank_last_ms,pm->crank_max_ms,
-        pm->suspend_ack_ms,pm->suspend_failed_cnt,pm->unexpected_wakes,pm->wake_loop_trips};
+    enum { FIRST=offsetof(PowerState,ig_transitions), COUNTS=9 };     /* ig_transitions to wake_loop_trips. */
+    _Static_assert(offsetof(PowerState,wake_loop_trips)==FIRST+(COUNTS-1)*sizeof(uint16_t),"only counts in between");
     to=head(to,6);
-    for(unsigned i=0;i<sizeof counts/sizeof *counts;++i) to=core_be16(to,counts[i]);
-    to=core_be32(to,pm->park_total_s);
-    for(unsigned i=0;i<IPM_STATES;++i) to=core_be32(to,pm->state_sec[i]);
+    for(unsigned i=0;i<COUNTS;++i) to=core_be16(to,le16((const uint8_t *)&c->pm+FIRST+i*sizeof(uint16_t)));
+    to=core_be32(to,c->pm.park_total_s);
+    for(unsigned i=0;i<IPM_STATES;++i) to=core_be32(to,c->pm.state_sec[i]);
     return to;
 }
 static uint8_t history_kind(uint8_t code) {
