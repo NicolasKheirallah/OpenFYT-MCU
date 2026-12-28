@@ -1,4 +1,5 @@
 """Negative controls for audio comparisons. No original image or emulator needed."""
+import sys
 import unittest
 
 from compare import audio_differences, unique_results
@@ -39,4 +40,9 @@ class AudioComparison(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    import audio_conformance_test
+    suite = unittest.TestSuite()
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(audio_conformance_test))
+    result = unittest.TextTestRunner().run(suite)
+    sys.exit(not result.wasSuccessful())

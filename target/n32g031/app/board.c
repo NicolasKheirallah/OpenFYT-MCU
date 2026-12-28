@@ -12,6 +12,7 @@
 #include <stddef.h>
 
 void *memset(void *, int, size_t);
+extern void log_event(Core *c, uint8_t code, uint8_t arg);
 
 /* Prevent GCC from re-materializing separate literal-pool addresses per MMIO register offset. */
 static inline volatile uint32_t *mmio(uint32_t addr) {
@@ -30,6 +31,12 @@ enum { RX_SIZE=512, BUS_RING=512, CRASH_LIMIT=8, HEALTHY_MS=30000, CHANNEL_COUNT
 enum { PROBE_MS=10000 };
 /* By now a low supply has been noticed, so imported settings can be saved safely. */
 enum { IMPORT_SAVE_MS=1000, MAX_BEEP_WAIT_MS=500 };
+/* Opt-in awake PA1 ADC/DMA freshness limit in ms; 0 = disabled until bench validation (AIP-016). */
+#ifndef OPENFYT_ADC_FRESH_MS
+#define OPENFYT_ADC_FRESH_MS 0
+#endif
+enum { RX_DRAIN_LIMIT=128, HOST_ARM_FAIL_MAX=3, HOST_ARM_RETRY_MS=1000 };
+enum { SAVE_COOLDOWN_MS=20, MAX_SAVE_DEFER_MS=500 };
 static const uint32_t boot_flag=0x08001E00u, bootloader=0x08000000u, application=0x08002000u;
 
 /* Kept in RAM across resets, above the stack and outside the bootloader's use of RAM. */
@@ -50,10 +57,10 @@ static struct {
     volatile bool wave_active, wave_beep;
     bool slow, pa14_tx, save_pending;
     uint8_t reset_flags, bus_uart_mode, scan_time, scan_phase, storage;
-    volatile uint16_t bus_errors, bus_ore, bus_fe, bus_ne;
-    uint16_t bus_out, bus_ovf, bus_dma_hwm, rx_at;
+    volatile uint16_t bus_errors, bus_ore, bus_fe, bus_ne, wake_arm_faults;
+    uint16_t bus_out, bus_ovf, bus_dma_hwm, rx_at, adc_scans;
     volatile uint32_t ticks, bus_dma_wraps, bus_wake_first, wave_word;
-    uint32_t bus_consumed, flash_writes, baud, done, save_since;
+    uint32_t bus_consumed, flash_writes, baud, done, save_since, adc_scan_at, saved_at;
     int host;
 } brd;
 static volatile uint32_t adc[CHANNEL_COUNT];
@@ -394,7 +401,9 @@ static bool adc_start(void) {
     c2|=1u;     a[2]=c2;
     if(!ready_bits(&a[21],0x20,0x20)) return false;
     a[2]=c2|0x00500000u;
-    return ready_bits(&adc[CHANNEL_COUNT-1],1u<<31,0);
+    if(!ready_bits(&adc[CHANNEL_COUNT-1],1u<<31,0)) return false;
+    brd.adc_scan_at=brd.ticks;
+    return true;
 }
 static void adc_setup(void) {
     if(!adc_start() && !adc_start()) reboot();
@@ -437,8 +446,16 @@ __attribute__((noinline)) static void exti_fall(unsigned line) {
 }
 
 static uint32_t sleep_adc_at, host_sample_at;
-enum { HOST_ARM_SAMPLES=48, HOST_ADC_FAILED=255 };
+enum { HOST_ARM_SAMPLES=48 };
 static uint8_t host_low_samples;
+static uint8_t host_arm_fail_streak;
+static uint8_t take_edges(volatile uint8_t *p, uint8_t need) {
+    IRQ_DISABLE();
+    uint8_t e=*p;
+    if(e>=need) *p=0;
+    IRQ_ENABLE();
+    return e;
+}
 
 /* Asleep: internal 8 MHz clock, converter and serial ports off.
  * The tick keeps running, and the core halts between ticks. */
@@ -447,9 +464,9 @@ __attribute__((noinline)) static void slow_down(void) {
     analog(P(A,6)); analog(P(B,1)); analog(P(A,7)); analog(P(B,0));
     brd.scan_time=0; brd.scan_phase=0;
     brd.bus_out=0; brd.bus_dma_wraps=0; brd.bus_consumed=0; brd.bus_idle=false; brd.host_idle=false;
-    brd.bus_wake_edges=0;
+    IRQ_DISABLE(); brd.bus_wake_edges=0; brd.host_edges=0; IRQ_ENABLE();
     sleep_adc_at=host_sample_at=core.now;
-    host_low_samples=brd.host_edges=0;
+    host_low_samples=0;
     core_bus_reset(&core);
     peripherals_off();
     if(core.out.bus_wake_exti) exti_fall(15);     /* Route PA15 to EXTI15 falling edge for opt-in Wake-on-CAN. */
@@ -464,7 +481,8 @@ static void speed_up(void) {
     uint32_t bits=(1u<<15)|(1u<<10);
     ex[0]&=~bits; ex[5]=bits;
     gpioa_bits(0,20,MODE_AF);
-    brd.bus_wake_edges=0;
+    IRQ_DISABLE(); brd.bus_wake_edges=0; IRQ_ENABLE();
+    brd.adc_scan_at=brd.ticks;
     clock_setup();
     pwm_setup(0x40000400u,false); pwm_setup(0x40013400u,true);
     adc_setup(); uart_setup(core.out.baud);
@@ -520,17 +538,26 @@ static bool host_activity(void) {
     if(host_low_samples<HOST_ARM_SAMPLES && core.now-host_sample_at>=100) {
         uint8_t level;
         host_sample_at=core.now;
-        /* A dead converter must not consume the next tick budget in retries. */
-        if(!sleep_adc_sample(3,&level)) host_low_samples=HOST_ADC_FAILED;
-        else if(level>=114) host_low_samples=0;
-        else if(++host_low_samples==HOST_ARM_SAMPLES) {
-            pin(P(A,10),PIN_RELEASED);
-            exti_fall(10);
+        /* Cap consecutive arming faults and retry at a bounded cadence. */
+        if(!sleep_adc_sample(3,&level)) {
+            host_low_samples=0;
+            if(brd.wake_arm_faults<UINT16_MAX) ++brd.wake_arm_faults;
+            if(++host_arm_fail_streak>=HOST_ARM_FAIL_MAX) {
+                host_arm_fail_streak=0;
+                host_sample_at=core.now+HOST_ARM_RETRY_MS;
+                log_event(&core,EVT_WAKE_REFUSED,SHUT_FAULT);
+            }
+        }
+        else {
+            host_arm_fail_streak=0;
+            if(level>=114) host_low_samples=0;
+            else if(++host_low_samples==HOST_ARM_SAMPLES) {
+                pin(P(A,10),PIN_RELEASED);
+                exti_fall(10);
+            }
         }
     }
-    if(brd.host_edges<7) return false;
-    brd.host_edges=0;
-    return true;
+    return take_edges(&brd.host_edges,7)>=7;
 }
 _Static_assert(offsetof(Inputs,light)==offsetof(Inputs,supply)+1 && offsetof(Inputs,panel)==offsetof(Inputs,supply)+2 &&
                offsetof(Inputs,knob)==offsetof(Inputs,supply)+4,"sample() fills these in this order");
@@ -541,9 +568,9 @@ __attribute__((noinline)) static void sample(Inputs *in) {
     in->indicators=(uint8_t)(~GPIO(F,0x10)>>6&3u);
     in->acc=nb>>12&1; in->reverse=nb>>2&1; in->handbrake=b>>10&1;
     /* A burst asks once. If the core refuses it, only new traffic may ask again. */
+    uint8_t wake_edges=brd.slow ? take_edges(&brd.bus_wake_edges,3) : 0;
     in->host_wake=brd.slow && host_activity();
-    in->bus_wake=brd.slow && brd.bus_wake_edges>=3;
-    if(in->bus_wake) brd.bus_wake_edges=0;
+    in->bus_wake=wake_edges>=3;
     in->supply_sampled=in->supply_failed=false;
     if(brd.slow) {
         if(core.power==PWR_SLEEP && core.out.sleep_adc_s &&
@@ -555,6 +582,11 @@ __attribute__((noinline)) static void sample(Inputs *in) {
         return;
     }
     for(unsigned i=0;i<5;++i) ((uint8_t *)in)[offsetof(Inputs,supply)+i]=byte_of(adc_ch[i]);
+#if OPENFYT_ADC_FRESH_MS
+    /* DMA CH1 TCIF1 marks a completed 10-channel scan. Opt-in stall detection stays off until bench. */
+    if(DMA(0)&2u) { DMA(4)=2u; brd.adc_scan_at=brd.ticks; ++brd.adc_scans; }
+    in->supply_failed=(uint32_t)(brd.ticks-brd.adc_scan_at)>OPENFYT_ADC_FRESH_MS;
+#endif
     steering_scan(in);
 }
 /* Compare value for a level out of 256. The original never goes below 2 of 320 counts. */
@@ -575,12 +607,15 @@ static void bus_tx_pin_enable(void) {
     brd.pa14_tx=true;
 }
 __attribute__((noinline)) static void apply(Outputs *out) {
+    enum { MAP_UNMUTE=4, MAP_AMP=8 };
     static const struct { uint8_t pin, off; } map[]={
         {P(B,14),offsetof(Outputs,supply)}, {P(B,3),offsetof(Outputs,host_power)}, {P(B,15),offsetof(Outputs,power_key)},
-        {P(A,8),offsetof(Outputs,camera)}, {P(B,6),offsetof(Outputs,unmute)}, {P(C,13),offsetof(Outputs,panel)},
+        {P(A,8),offsetof(Outputs,camera)}, [MAP_UNMUTE]={P(B,6),offsetof(Outputs,unmute)}, {P(C,13),offsetof(Outputs,panel)},
         {P(C,14),offsetof(Outputs,acc_out)}, {P(C,15),offsetof(Outputs,fan)},
-        {P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)}
+        [MAP_AMP]={P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)}
     };
+    /* PB6 must always be written before PB13 so a mute leads the amplifier edge. */
+    _Static_assert(MAP_UNMUTE<MAP_AMP,"PB6-before-PB13 ordering");
     static bool asleep, quiet;
     for(unsigned i=0;i<sizeof map/sizeof *map;++i)
         pin(map[i].pin,*(const Pin *)((const uint8_t *)out+map[i].off));
@@ -773,7 +808,7 @@ __attribute__((noinline)) static void poll_rx(void) {
             core_host_reset(&core);
         } else end=end2;
     }
-    while(rx_at!=end) {
+    for(unsigned budget=RX_DRAIN_LIMIT; rx_at!=end && budget; --budget) {
         core_byte(&core,rx[rx_at]); rx_at=(rx_at+1)&(RX_SIZE-1);
         if(!rx_at) dma[1]=0x20000u;
     }
@@ -850,10 +885,16 @@ __attribute__((noinline)) static void service_tick(Inputs *in) {
      * frame is being timed, and it does not share a tick with the trial's own writes. */
     /* Repeated beeps cannot hold a save indefinitely. At the limit or on
      * shutdown truncate the tone before flash can stretch a high pulse. */
+    /* A page erase stalls the 1 kHz loop: wait out an active mute/amp edge and consecutive saves,
+     * but never defer past the bounded deadline or while the power state is going down. */
+    bool audio_edge=core.amp_off_until || core.sound_due || core.lagging || core.amp_due;
     if(brd.save_pending && !brd.wave_active && writes==brd.flash_writes && core_can_save(&core) &&
-       (!brd.wave_beep || done-brd.save_since>=MAX_BEEP_WAIT_MS || core.power!=PWR_RUN)) {
+       (!brd.wave_beep || done-brd.save_since>=MAX_BEEP_WAIT_MS || core.power!=PWR_RUN) &&
+       (core.power!=PWR_RUN || done-brd.save_since>=MAX_SAVE_DEFER_MS || !audio_edge) &&
+       (core.power!=PWR_RUN || done-brd.saved_at>=SAVE_COOLDOWN_MS)) {
         cut_beep();
         brd.save_pending=false;
+        brd.saved_at=done;
         StoreStatus saved=store_save(&core.set);
         core_saved(&core,saved==STORE_OK);
         /* The report keeps saying where this start's settings came from. */
