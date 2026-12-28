@@ -8,7 +8,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.widget.TextView;
 
-/** Optional foreground-only focus request. Never set or restore a stream volume. */
+/**
+ * Optional foreground-only focus request (AIP-024, AIP-025).
+ * GPIO-only boundary: the MCU controls PB6/PA13 mutes and 2-bit gain; Android owns stream
+ * volume, focus and the mixer. Never call setStreamVolume/adjustStreamVolume/setStreamMute.
+ * Effective reverse combines physical dig_in from F2 with F5 00 status_bits bit5.
+ */
 final class ReverseDucking {
     private final AudioManager manager;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -17,6 +22,8 @@ final class ReverseDucking {
     private final Runnable expire = this::stop;
     private AudioFocusRequest held;
     private boolean attempted;
+    private OpenFytProtocol.DiagSnapshot diag;
+    private OpenFytProtocol.CanStatus can;
 
     ReverseDucking(Context context, TextView status) {
         this.status = status;
@@ -34,11 +41,24 @@ final class ReverseDucking {
 
     android.view.View view() { return toggle.root; }
 
+    boolean active() { return held != null; }
+
     void update(OpenFytProtocol.DiagSnapshot d) {
+        diag = d;
+        evaluate();
+    }
+
+    /** F5 00 status_bits bit5 supplies CAN/host reverse; either direction can arm the focus. */
+    void updateCanStatus(OpenFytProtocol.CanStatus s) {
+        can = s;
+        evaluate();
+    }
+
+    private void evaluate() {
         if (!toggle.isChecked()) return;
         ui.removeCallbacks(expire);
         ui.postDelayed(expire, 3500);
-        if (!AudioData.canDuck(d)) {
+        if (!AudioData.canDuck(diag, can)) {
             release();
             attempted = false;
             status.setText("Waiting for reverse with audio enabled and no standby");
@@ -75,6 +95,8 @@ final class ReverseDucking {
         ui.removeCallbacks(expire);
         release();
         attempted = false;
+        diag = null;
+        can = null;
         toggle.setCheckedQuiet(false);
         status.setText("Off");
     }

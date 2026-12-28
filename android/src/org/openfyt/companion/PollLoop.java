@@ -51,4 +51,36 @@ final class PollLoop {
             }, 0);
         });
     }
+
+    /**
+     * Single schedule for F2 snapshot polling and UI freshness (AIP-022). Normal cadence is
+     * used while telemetry is idle; fast cadence only while a transient state such as reverse
+     * ducking is armed. Both cadences share one freshness deadline so the dashboard and audio
+     * screen expire together when the link goes quiet.
+     */
+    static final class SnapshotSchedule {
+        private final long normalMs, fastMs, freshMs;
+        private long lastMs = Long.MIN_VALUE;
+
+        SnapshotSchedule(long normalMs, long fastMs, long freshMs) {
+            this.normalMs = normalMs;
+            this.fastMs = fastMs;
+            this.freshMs = freshMs;
+        }
+
+        long interval(boolean fast) { return fast ? fastMs : normalMs; }
+
+        boolean due(long now, boolean fast) {
+            return lastMs == Long.MIN_VALUE || now - lastMs >= interval(fast);
+        }
+
+        void mark(long now) { lastMs = now; }
+
+        boolean fresh(long now) {
+            long age = now - lastMs;
+            return lastMs != Long.MIN_VALUE && age >= 0 && age < freshMs;
+        }
+
+        void invalidate() { lastMs = Long.MIN_VALUE; }
+    }
 }

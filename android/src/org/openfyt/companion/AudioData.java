@@ -6,7 +6,13 @@ import java.util.List;
 import java.util.Locale;
 import org.openfyt.companion.OpenFytProtocol.DiagSnapshot;
 
-/** Audio options, timeline, counters and explanations (F4 09 to 0C). No Android classes. */
+/**
+ * Audio options, timeline, counters and explanations (F4 09 to 0C). No Android classes.
+ *
+ * GPIO-only boundary (AIP-025): the MCU drives PB6/PA13 mutes, PB13 amplifier and 2-bit gain
+ * selection. Android owns stream volume, audio focus and the mixer. Companion code must never
+ * write an Android stream volume; it only requests transient focus in the foreground.
+ */
 final class AudioData {
     static final int SLOTS = 7, SIZE = 24;
     static final int CALL_GAIN = 14, REVERSE_GAIN = 15, GAIN_MUTE = 16, SOURCE_MUTE = 17, AMP_REST = 18,
@@ -14,6 +20,21 @@ final class AudioData {
     static final int KEEP_BEEP = 1, LONG_BEEP = 2, WARN_BEEP = 4;
     private static final int[] LIMITS = {4, 4, 50, 100, 100, 150, 150, 50, 7, 0};
     private static final String PREFIX = "{\"schema\":\"openfyt.audio-set/1\",\"policy\":";
+    /** At HEAD only the CAN screen's manual button sends F1 06; no automatic bridge exists (AIP-024). */
+    static final boolean MANUAL_F1_06_ONLY = true;
+
+    /**
+     * Monotonic link/write epoch (AIP-022). Every queued USB write captures the epoch when it is
+     * created and is dropped if the epoch changes on disconnect, timeout or detected MCU restart.
+     * A short write is reported once and never replayed against a new epoch.
+     */
+    static final class WriteEpoch {
+        private int value;
+
+        synchronized int current() { return value; }
+        synchronized int invalidate() { return ++value; }
+        synchronized boolean valid(int observed) { return observed == value; }
+    }
 
     private AudioData() {}
 
@@ -98,6 +119,49 @@ final class AudioData {
                 if (out[j+1] != 0 && out[j] == out[i]) return null;
         }
         return out;
+    }
+
+    /** Field-wise policy merge: changed flags never revert a different bit set by another client. */
+    static int[] mergePolicy(int[] baseline, int[] edited, int[] current) {
+        return mergeFlags(baseline, edited, current, 16);
+    }
+
+    /** RAM read-back is verified directly; the flash save is debounced and reported separately. */
+    static String verification(boolean policyRamOk, boolean optionsRamOk, int settingsState) {
+        return verification(!policyRamOk ? "Policy RAM read-back mismatch"
+                : !optionsRamOk ? "Audio options RAM read-back mismatch"
+                : "Policy and audio options verified in MCU RAM", settingsState);
+    }
+
+    /** Reports a single RAM verification result separately from the asynchronous flash save. */
+    static String verification(String ram, int settingsState) {
+        String flash = settingsState == 2 ? "flash save failed (F2 settings_state=2)"
+                : settingsState == 1 ? "flash save pending (F2 settings_state=1)"
+                : settingsState == 0 ? "flash save asynchronous, not yet verified"
+                : "flash state unavailable";
+        return ram + "; " + flash;
+    }
+
+    /** F1 05 absolute user mute: a repeated command changes nothing, so never replay it. */
+    static boolean isUserMuteCommand(byte[] p) {
+        return p != null && p.length == 3 && (p[0] & 255) == 0xF1 && p[1] == 5 && (p[2] & 255) <= 1;
+    }
+
+    /** 01 AA 56 means the host is up and clears user_muted in the controller (unlike AA 60). */
+    static boolean isHostUp(byte[] p) {
+        return p != null && p.length >= 3 && (p[0] & 255) == 1
+                && (p[1] & 255) == 0xAA && (p[2] & 255) == 0x56;
+    }
+
+    /** 01 00 56 turns off the amplifier; it is neither a host-up nor a user-mute acknowledgement. */
+    static boolean isHostAmpOff(byte[] p) {
+        return p != null && p.length >= 3 && (p[0] & 255) == 1
+                && (p[1] & 255) == 0 && (p[2] & 255) == 0x56;
+    }
+
+    /** Guard F1 05 against host-up clearing user_muted: treat the mute intent as superseded. */
+    static boolean hostUpClearsUserMute(byte[] pendingCommand, byte[] event) {
+        return isUserMuteCommand(pendingCommand) && isHostUp(event);
     }
 
     static List<String> warnings(int[] policy, int[] v) {
@@ -190,9 +254,19 @@ final class AudioData {
 
     private static String reading(byte b) { return (b & 255) == 255 ? "none" : "ADC " + (b & 255); }
 
+    /** Effective reverse: physical dig_in or the CAN/host state from F5 00 status_bits bit5. */
+    static boolean effectiveReverse(DiagSnapshot d, OpenFytProtocol.CanStatus s) {
+        return d != null && d.reverse() || s != null && s.vehReverse();
+    }
+
     /** Everything that keeps the sound off, in plain sentences. */
     static boolean canDuck(DiagSnapshot d) {
-        return d != null && d.extendedAudio && d.acc() && d.reverse() && d.standby == 0
+        return canDuck(d, null);
+    }
+
+    /** Foreground transient focus only when effective reverse and all GPIO gates are open. */
+    static boolean canDuck(DiagSnapshot d, OpenFytProtocol.CanStatus s) {
+        return d != null && d.extendedAudio && d.acc() && effectiveReverse(d, s) && d.standby == 0
                 && d.unmuted() && !d.secondMute() && (d.audioFlags & 7) == 0 && d.muteReason == 0;
     }
 

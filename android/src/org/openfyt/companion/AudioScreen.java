@@ -213,6 +213,11 @@ public final class AudioScreen {
 
     void stopDucking() { ducking.stop(); }
 
+    /** Effective reverse from F5 00 can arm focus even when F2 polling has not changed yet. */
+    public void updateCanStatus(OpenFytProtocol.CanStatus s) { ducking.updateCanStatus(s); }
+
+    boolean isDuckingActive() { return ducking.active(); }
+
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
         if (d == null) ducking.stop();
         else ducking.update(d);

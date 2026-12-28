@@ -2,6 +2,9 @@
 #include "core_internal.h"
 #include <stddef.h>
 
+/* Implemented in core.c; shared ordered amp-off funnel for rest() and ask_suspend(). */
+void core_amp_off_hold(Core *c);
+
 enum {
     T_BUS_RUN = 30000,                          /* On after a wake by the vehicle bus, as long as the original stays on. */
     T_ACC_KEPT = 1000,                          /* On after the ignition when the vehicle has kept that line up already. */
@@ -14,6 +17,11 @@ enum {
     SLEEP_WEAK = 5,                             /* This close above the limit, about 0.4 V, sleep is cut short. */
     SLEEP_DEFAULT_M = 30, WAKE_LOCK_DOUBLINGS = 6
 };
+/* One-shot fired guards for >= timestamp edges (AIP-018) and strict suspend replies (AIP-019). */
+enum { FIRED_LOW_NOTICE=1, FIRED_OFF_NOTICE=2, FIRED_WAKE_KEY=4, FIRED_WAKE_SUPPLY=8 };
+static uint8_t edge_fired;
+static uint32_t low_notice_at, off_notice_at;
+static uint8_t suspend_reply_phase;
 
 /* -- Settings --------------------------------------------------------- */
 /* Two neighbouring bytes, read through the whole object: a pointer to the first field must not reach the second. */
@@ -242,6 +250,15 @@ void power_supply(Core *c) {
     uint8_t v=c->in.supply, low_off=pm->lim.low_off;
     bool bad=v<=low_off || too_high(v);
     if(c->out.sleep) { supply_asleep(c); return; }
+    /* Opt-in awake ADC/DMA stall (board-gated): mute before dropping the amp, and block flash. */
+    if(c->in.supply_failed) {
+        converter_fault(pm);
+        silence(c,QUIET_POWER);
+        c->out.unmute=PIN_LOW;
+        c->dipped=true;
+        if(c->out.amp==PIN_HIGH) core_amp_off_hold(c);
+        return;
+    }
     c->out.sleep_adc_s=pm->lim.sample_s;
     if(v) { pm->adc_zero_streak=0; pm->adc_fault=false; }
     else if(pm->adc_zero_streak<ADC_STUCK && ++pm->adc_zero_streak==ADC_STUCK) converter_fault(pm);
@@ -263,7 +280,11 @@ void power_supply(Core *c) {
             if(power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP) latch_low(pm); else core_sat_inc16(&pm->low_batt_events);
         }
     }
-    if(c->low && bad && age(c,c->low_at)==T_OFF_NOTICE && power_running(c)) { antenna(c,false); ev0(c,0); }
+    if(c->low && bad && age(c,c->low_at)>=T_OFF_NOTICE && !(edge_fired&FIRED_LOW_NOTICE) &&
+       low_notice_at!=c->low_at && power_running(c)) {
+        edge_fired|=FIRED_LOW_NOTICE; low_notice_at=c->low_at;
+        antenna(c,false); ev0(c,0);
+    }
     if(c->low && age(c,c->ok_since)>=pm->lim.ok_ms && age(c,c->low_at)>=T_LOW_LEAST+pm->lim.ok_ms) {
         c->low=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
     }
@@ -290,9 +311,13 @@ static void rest(Core *c) {
     c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
     c->warm=false; c->source_until=c->reverse_until=0; c->mute_more=0;
-    if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
+    core_amp_off_hold(c);
 }
-static void enter(Core *c, Power power) { c->power=power; c->since=c->now; }
+static void enter(Core *c, Power power) {
+    c->power=power; c->since=c->now;
+    compiler_barrier();
+    edge_fired=0; suspend_reply_phase=0;
+}
 static void cut(Core *c, uint16_t wait) {
     rest(c);
     c->amp_explicit_off=false;                   /* A suspended host keeps it, a restarted one asks again. */
@@ -316,7 +341,7 @@ static void plan_sleep(Core *c) {
     PowerState *pm=&c->pm;
     uint16_t set_m=PAIR(pp,fast_sleep_m);
     pm->sleep_bad=0; pm->sleep_end=SHUT_FAST_SLEEP_EXP;
-    if(!suspends(c)) { pm->sleep_ms=T_DEEP_OFF; return; }
+    if(!suspends(c)) { pm->sleep_ms=T_DEEP_OFF; pm->sleep_end=SHUT_IMMEDIATE; return; }
     if(pp->sleep_mode==SLEEP_MODE_IMMEDIATE) { pm->sleep_ms=0; pm->sleep_end=SHUT_IMMEDIATE; return; }
     if(pp->sleep_mode==SLEEP_MODE_STOCK && !set_m) { pm->sleep_ms=T_DEEP; return; }
     uint32_t minutes=set_m ? set_m : SLEEP_DEFAULT_M;
@@ -333,7 +358,10 @@ static void went_down(Core *c, uint8_t event_code, uint8_t reason) {
     log_event(c,event_code,reason);
 }
 /* The host loses its supply as well. */
-static void power_off(Core *c) { c->clock_due=true; c->out.supply=c->out.power_key=PIN_LOW; c->power=PWR_DEEP; }
+static void power_off(Core *c) {
+    c->clock_due=true; c->out.supply=c->out.power_key=PIN_LOW;
+    enter(c,PWR_DEEP);
+}
 /* The host is off or suspended. `off` also takes its supply away at once. */
 static void fall_asleep(Core *c, uint8_t reason, bool off) {
     rest(c); c->panel_on=c->panel_ending=false; c->bus_ack_due=false;
@@ -355,6 +383,7 @@ static void run(Core *c) {
 static void resume(Core *c, uint16_t lead) {
     c->started=true;
     c->out.power_key=PIN_HIGH; enter(c,PWR_WAKE); c->wait=lead;
+    edge_fired=0;
 }
 /* Shared battery and loop protection for both serial inputs. Asked once for each burst of traffic. */
 static bool parked_wake_allowed(Core *c) {
@@ -391,7 +420,7 @@ static bool woken(Core *c, uint16_t lead) {
         if(!host && !(c->in.bus_wake && (can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI))) return false;
         if(!parked_wake_allowed(c)) return false;
         if(host && ++pm->host_wakes>10) {
-            power_off(c); went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
+            power_off(c); went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP); log_event(c,EVT_DEEP,SHUT_WAKE_LOOP);
             return false;
         }
     }
@@ -423,7 +452,7 @@ static void ask_suspend(Core *c) {
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER);
     c->out.panel=PIN_LOW; c->panel_on=c->ready=false; c->heartbeat=NONE;
     c->out.acc_out=PIN_LOW; ev0(c,0); ev(c,0x89,0x53);
-    amp_off(c); amp_drive(c,false,AMP_POWER); antenna(c,false);     /* No longer updated from here. */
+    core_amp_off_hold(c); antenna(c,false);                        /* No longer updated from here. */
     enter(c,PWR_ASK); pm->ask_at=c->learn_at=c->now; c->learning=false;
     if((c->low && !high_not_low(c)) || pm->low_batt_latched) pm->shut_reason=SHUT_LOW_BATT;
 }
@@ -438,6 +467,11 @@ static uint32_t suspend_left(const Core *c) {
     return left_of(c,c->since,c->power==PWR_ASK ? T_ASK_LIMIT : T_CONFIRM_LIMIT);
 }
 static void running(Core *c) {
+    if(age(c,c->off_since)>=T_OFF_NOTICE && !(edge_fired&FIRED_OFF_NOTICE) &&
+       off_notice_at!=c->off_since && !power_rap_keep_on(c)) {
+        edge_fired|=FIRED_OFF_NOTICE; off_notice_at=c->off_since;
+        antenna(c,false); ev0(c,0);
+    }
     if(!c->started && age(c,c->since)>=T_FIRST) {
         c->started=true; c->out.power_key=PIN_HIGH; ev0(c,0x61);
     }
@@ -465,8 +499,7 @@ static void running(Core *c) {
         }
         return;
     }
-    if(age(c,c->off_since)==T_OFF_NOTICE && !power_rap_keep_on(c)) { antenna(c,false); ev0(c,0); }
-    else if(age(c,c->off_since)>=c->off_limit || low_ends_run(c)) ask_suspend(c);
+    if(age(c,c->off_since)>=c->off_limit || low_ends_run(c)) ask_suspend(c);
 }
 /* The host has been asked to suspend: waiting for it to agree, then to finish. */
 static void suspending(Core *c) {
@@ -504,23 +537,31 @@ void power_step(Core *c) {
         break;
     case PWR_DEEP: (void)woken(c,100); break;
     case PWR_WAKE:
-        if(age(c,c->since)==c->wait && c->out.supply==PIN_HIGH) c->out.power_key=PIN_LOW;
-        if(age(c,c->since)==c->wait+100u) c->out.host_power=c->out.supply=PIN_HIGH;
+        if(!(edge_fired&FIRED_WAKE_KEY) && age(c,c->since)>=c->wait && c->out.supply==PIN_HIGH) {
+            edge_fired|=FIRED_WAKE_KEY; c->out.power_key=PIN_LOW;
+        }
+        if(!(edge_fired&FIRED_WAKE_SUPPLY) && age(c,c->since)>=c->wait+100u) {
+            edge_fired|=FIRED_WAKE_SUPPLY; c->out.host_power=c->out.supply=PIN_HIGH;
+        }
         if(age(c,c->since)>=c->wait+(uint32_t)T_KEY_LOW) { run(c); c->out.power_key=PIN_HIGH; }
         break;
     }
 }
 void power_reply(Core *c, uint8_t code) {
-    if(code==0x5F && c->power==PWR_ASK) {
+    if(code==0x5F && c->power==PWR_ASK && !suspend_reply_phase) {
         uint32_t took=age(c,c->since);
         c->pm.suspend_ack_ms=took>UINT16_MAX ? UINT16_MAX : (uint16_t)took;
         event(c,0xFC,0xCF,1); ev(c,0x89,0x54);
-        enter(c,PWR_CONFIRM); c->learn_at=c->now;
-    } else if(code==0x61 && c->power==PWR_CONFIRM) c->power=PWR_SETTLE;
-    else if(code==0x62 && c->power==PWR_SETTLE) enter(c,PWR_SUSPEND);
+        enter(c,PWR_CONFIRM); suspend_reply_phase=1; c->learn_at=c->now;
+    } else if(code==0x61 && c->power==PWR_CONFIRM && suspend_reply_phase==1) {
+        enter(c,PWR_SETTLE); suspend_reply_phase=2;
+    } else if(code==0x62 && c->power==PWR_SETTLE && suspend_reply_phase==2) {
+        enter(c,PWR_SUSPEND); suspend_reply_phase=3;
+    }
 }
 void power_init(Core *c) {
     PowerState *pm=&c->pm;
+    low_notice_at=off_notice_at=0; edge_fired=0; suspend_reply_phase=0;
     pm->adc_min=pm->crank_min_adc=NONE;
     pm->shut_reason=SHUT_ACC_TIMEOUT;
     power_refresh(c);

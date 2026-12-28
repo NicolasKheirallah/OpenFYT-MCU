@@ -23,4 +23,22 @@ For every capture record board revision, amplifier and harness, firmware build, 
 | Shared timer | Compare 10, 60 and 500 ms beeps alone, retriggered, disabled in flight, and overlapping an IR frame. Observe PA11 and PA12. | IR has priority. PA12 stays low during IR and resumes only to the original beep deadline. A beep entirely inside an IR frame is dropped. A new beep restarts its deadline. Disable stops an active beep. Check actual periods and durations with a scope. |
 | Flash interference | Align an ordinary settings save with the start, middle and end of tones. Repeat with rapid retriggers (at least 0.1 s apart, sooner ones are ignored), shutdown and trial writes. | An ordinary save waits for IR completion and for a quiet buzzer, with at most 500 ms of additional waiting attributable to beeps. Shutdown or that limit truncates a continuing tone before the save. Trial writes and updater entry take precedence. Check for stretched pulses, missed edges and delayed persistence after a power cycle. |
 
+## Acoustic measurement plan (M1–M11)
+
+Baseline before any sound-quality claim (`docs/audit/audio-2026-12-28/06-audio-quality-signal-integrity-report.md` §5, `AIP-006`). Capture the **stock** baseline on the same fixture first; never drive an unknown or shared pin; no testing in a moving vehicle. Prerequisites: `single-unit-runbook.md` Stages 0–7 (authorization, stock backup, board ID, SWD recovery) and the bench record above. Record board revision, amplifier and harness, firmware build, policy bytes, supply and load, probe type and sampling interval with a common time reference. Repeat cold start, sleep and wake at least three times per configuration and report outliers as well as typical values. All 12 symptom classes currently have an **empty measurement-evidence class**; a clean digital register trace does not close any of M1–M11.
+
+| ID | Check | Instruments / stimulus | Acceptance evidence |
+|---|---|---|---|
+| M1 | Gain direction/ΔdB & PF0/PF1 skew | Stable sine, audio analyzer/scope, all 16 ordered G0..G3 pairs | Monotonic gain order and ΔdB; no intermediate code or audible transient, especially 1↔2 |
+| M2 | Clipping & headroom | Swept level at max gain, THD+N vs level | Numeric clip point; compare stock |
+| M3 | THD+N | 1 kHz reference, audio analyzer | Stock-referenced threshold |
+| M4 | SNR / noise floor | Input terminated, A-weighting | Stock-referenced threshold; check mute/PA13 bias |
+| M5 | Frequency response & channel separation | Swept sine, per-channel capture | ±dB limits and crosstalk from stock |
+| M6 | Polarity / phase | Impulse / polarity test per channel | Channel polarity truth table |
+| M7 | Impulse / pop and mute-before-amp-off | Scope on PB6, PA13, PB13, PF0/1 + audio output across boot, ignition off, gain/source change, updater handover | Peak transient amplitude vs stock; PB6 low before PB13 off |
+| M8 | Command-to-audio latency loopback | Trigger on serial command, record audio output onset | End-to-end ms including amp turn-on |
+| M9 | Supply ripple, crank/ground loops, released-pin bias | Scope/PSRR sweep, released pin voltages, sleep current | Alternator ripple rejection; no floating/back-powered lines |
+| M10 | ≥60 min soak + thermal/stress | Long playback, thermal chamber if available | No dropouts, stuck mute or volume jumps |
+| M11 | Level-matched ABX (last) | Only after M1–M10 | No subjective claim without matched levels and M1–M10 deltas |
+
 Stop if the hardware identity, electrical limits, audible transient limits, idle-current budget or recovery route cannot be established. A clean register trace alone does not close the electrical checks.

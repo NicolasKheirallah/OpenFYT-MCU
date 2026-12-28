@@ -4,6 +4,18 @@
 #include <stddef.h>
 
 static const char *build_version;
+/* Bounded candidate work per parse call, so a malformed 88 55 flood cannot stall a tick. */
+enum { PARSE_CANDIDATES = 8, PARSE_WORK = 2048 };
+/* Opt-in limits: 0 disables the host-not-ready recovery. The 7F cap applies only with battery-protection PowerPolicy. */
+#ifndef OPENFYT_7F_GRACE_CAP_MS
+#define OPENFYT_7F_GRACE_CAP_MS 3600000u
+#endif
+#ifndef OPENFYT_HOST_READY_LIMIT_MS
+#define OPENFYT_HOST_READY_LIMIT_MS 0
+#endif
+#ifndef OPENFYT_HOST_READY_PROMPT_MS
+#define OPENFYT_HOST_READY_PROMPT_MS 3000
+#endif
 
 static void fill(uint8_t *to, uint8_t value, unsigned count) { while(count--) *to++=value; }
 static uint8_t apart(uint8_t a, uint8_t b) { return a>b ? a-b : b-a; }
@@ -559,7 +571,8 @@ APART static void announce(Core *c) {
     }
 }
 void ask_reboot(Core *c) {
-    if(!c->reboot) { c->reboot=true; c->reboot_at=c->now; amp_off(c); }
+    if(!power_running(c) || c->reboot) return;
+    c->reboot=true; c->reboot_at=c->now; amp_off(c);
 }
 __attribute__((noinline)) static void alive(Core *c) { c->alive=true; c->cycles=0; }
 /* Nothing on the panel to wait for: it is on, the host controls it, or the camera has it. */
@@ -1243,7 +1256,17 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
         if(n<2) break;
         unsigned minutes=(unsigned)p[0]<<8|p[1];
         /* With the ignition on: the delay for the next ignition-off only. Already off: suspend soon. */
-        if(c->acc) c->off_limit=minutes ? (minutes>1440 ? 1440 : minutes)*60000u-2000u : power_eff_rap_ms(c);
+        if(c->acc) {
+            uint32_t grace=minutes ? (minutes>1440 ? 1440 : minutes)*60000u-2000u : power_eff_rap_ms(c);
+            const PowerPolicy *pp=power_cfg(c);
+            /* A 24 h host grace is too long when battery protection is enabled. */
+            if((pp->flags&(PWR_FLAG_SLEEP_ADC|PWR_FLAG_LOW_BATT_DEEP)) && grace>power_eff_rap_ms(c)) {
+                uint32_t cap=power_eff_rap_ms(c);
+                if(cap<OPENFYT_7F_GRACE_CAP_MS) cap=OPENFYT_7F_GRACE_CAP_MS;
+                if(grace>cap) grace=cap;
+            }
+            c->off_limit=grace;
+        }
         else if(!p[0]) { c->off_limit=age(c,c->off_since)+T_OFF_SOON; c->pm.shut_reason=SHUT_HOST_SOFT; }
         break;
     }
@@ -1257,11 +1280,15 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
 }
 /* Tries every start position, so a damaged header cannot hide a following frame. */
 static void parse(Core *c) {
-    unsigned at=0, end=c->rx_length;
+    unsigned at=0, end=c->rx_length, candidates=0, work=PARSE_WORK;
+    bool exhausted=false;
     while(at<end) {
+        if(!work || candidates>=PARSE_CANDIDATES) { exhausted=true; break; }
+        --work;
         unsigned skip=1, have=end-at;
         const uint8_t *r=c->rx+at;
         if(r[0]==0x88 && (have<2 || r[1]==0x55)) {
+            ++candidates;
             if(have<4) break;
             unsigned length=(unsigned)r[2]<<8|r[3];
             if(length && length<=FRAME_MAX) {
@@ -1278,11 +1305,23 @@ static void parse(Core *c) {
         at+=skip;
     }
     /* Moved once: a shift for each byte skipped takes 12 ms after a damaged long frame. */
-    if(at) for(unsigned i=at;i<end;++i) c->rx[i-at]=c->rx[i];
-    c->rx_length=(uint16_t)(end-at);
+    if(!exhausted && at) for(unsigned i=at;i<end;++i) c->rx[i-at]=c->rx[i];
+    c->rx_length=(uint16_t)(exhausted ? end : end-at);
+    if(exhausted) c->rx_at=c->now;
 }
 void core_byte(Core *c, uint8_t value) {
-    if(c->rx_length==sizeof c->rx) c->rx_length=0;
+    if(c->rx_length==sizeof c->rx) {
+        /* Take any complete frame at the front before discarding the overflow. */
+        parse(c);
+        if(c->rx_length==sizeof c->rx) {
+            unsigned at=c->rx_length-1u;
+            while(at && !(c->rx[at]==0x88 && (at+1u==c->rx_length || c->rx[at+1]==0x55))) --at;
+            if(at) {
+                c->rx_length=(uint16_t)(c->rx_length-at);
+                for(unsigned i=0;i<c->rx_length;++i) c->rx[i]=c->rx[i+at];
+            } else c->rx_length=0;
+        }
+    }
     c->rx[c->rx_length++]=value; c->rx_at=c->now;
     parse(c);
 }
@@ -1962,6 +2001,7 @@ void amp_drive(Core *c, bool on, uint8_t why) {
     c->out.amp=on ? PIN_HIGH : PIN_LOW;
     if(on) { c->amp_on_at=c->now; c->warm=true; }
     else c->amp_off_at=c->now ? c->now : UINT32_MAX;
+    if(!on && !c->booted && !c->audio.amp_starts) return;
     log_event(c,EVT_AMP,on ? AMP_ON : why);
 }
 /* How long the amplifier outlives the sound when power is about to go. */
@@ -1969,6 +2009,14 @@ uint32_t amp_hold(const Core *c, uint32_t least) {
     uint32_t lead=(uint32_t)c->set.policy.mute_lead_ds*100u, off=(uint32_t)c->set.policy.amp_off_ds*100u;
     if(off>lead) lead=off;
     return lead>least ? lead : least;
+}
+/* Single ordered funnel for rest() and ask_suspend(): mute PB6 before taking PB13 down,
+ * and cancel any mute-lead hold once the power state has already left RUN. */
+void core_amp_off_hold(Core *c) {
+    amp_off(c);
+    c->amp_off_until=0; c->amp_off_host=false;
+    c->out.unmute=PIN_LOW;
+    if(c->out.amp!=PIN_RELEASED) amp_drive(c,false,AMP_POWER);
 }
 
 /* -- Outputs ---------------------------------------------------------- */
@@ -2016,11 +2064,12 @@ APART static void outputs(Core *c) {
         bool wish=c->amp_want || ((pol->flags&POLICY_AMP_ALWAYS_ON) && !c->amp_explicit_off
             && on && c->alive && c->amp_session && !c->amp_due);
         /* It starts only with the unit up, and not too soon after it stopped. */
-        if(out->amp!=PIN_HIGH && (!on || !c->alive || !c->ready || c->amp_off_at)) wish=false;
+        if(out->amp!=PIN_HIGH && !audio_amp_start_allowed(c)) wish=false;
         if(wish) amp_drive(c,true,0);
         else if(out->amp==PIN_HIGH) {
-            bool lost=(!c->acc || c->low) && !c->reboot && !c->soft && !c->soft_at;
-            uint32_t hold=on ? pol->amp_off_ds*100u : amp_hold(c,lost ? T_AMP_OFF : 0);
+            bool lost=((!c->acc || c->low) && !c->reboot && !c->soft && !c->soft_at) || c->in.supply_failed;
+            uint32_t hold=on ? (c->in.supply_failed ? amp_hold(c,0) : pol->amp_off_ds*100u) :
+                amp_hold(c,lost ? T_AMP_OFF : 0);
             /* A stop the host asked for must not cut short the lead that a shutdown needs. */
             if(!on && c->amp_off_host) {
                 c->amp_off_host=false;
@@ -2044,7 +2093,7 @@ APART static void outputs(Core *c) {
         if(rev_mute || rev_lag) reason|=8;
         if(pol->amp_on_ds && out->amp==PIN_HIGH && age(c,c->amp_on_at)<(uint32_t)pol->amp_on_ds*100u) reason|=16;
         if(c->amp_off_until) reason|=32;
-        if(!on || !c->alive) reason|=64;
+        if(!on || !c->alive || c->in.supply_failed) reason|=64;
         if(c->lagging) {
             uint32_t t_unmute=pol->unmute_lag_ds ? (uint32_t)pol->unmute_lag_ds*100u : T_UNMUTE;
             c->lagging=age(c,c->mute_at)<t_unmute;
@@ -2161,6 +2210,7 @@ APART static void hold_ages(Core *c) {
         offsetof(Core,bus_last_valid), offsetof(Core,bus_reinit_at), offsetof(Core,veh_host_at),
         offsetof(Core,can_swc_at), offsetof(Core,can_pdc_at), offsetof(Core,can_rev_at),
         offsetof(Core,can_hb_at), offsetof(Core,can_sig_at), offsetof(Core,reverse_at), offsetof(Core,reverse_since),
+        AUDIO_AGE_OFFSETS,
         PM(run_start_at), PM(trend_at), PM(wake_win_at), PM(crank_win_at), PM(cal_arm_at)
     };
 #undef PM
@@ -2253,7 +2303,22 @@ static void input_changes(Core *c) {
     }
     if(!c->reboot && c->notice_at && (int32_t)(c->now-c->notice_at)>=0) { c->notice_at=0; ev0(c,0); }
 }
-bool core_can_save(const Core *c) { return !c->low && c->in.supply>power_eff_low_off(c); }
+bool core_can_save(const Core *c) {
+    return !c->low && !c->in.supply_failed && c->in.supply>power_eff_low_off(c);
+}
+#if OPENFYT_HOST_READY_LIMIT_MS
+static uint32_t not_ready_at, not_ready_prompt_at;
+static void not_ready_watch(Core *c) {
+    if(c->power!=PWR_RUN || !c->acc || c->ready || !c->alive) { not_ready_at=not_ready_prompt_at=0; return; }
+    if(!not_ready_at) { not_ready_at=c->now; return; }
+    if(age(c,not_ready_at)<OPENFYT_HOST_READY_LIMIT_MS) return;
+    if(!not_ready_prompt_at || age(c,not_ready_prompt_at)>=OPENFYT_HOST_READY_PROMPT_MS) {
+        not_ready_prompt_at=c->now;
+        core_prompt(c);
+        log_event(c,EVT_HOST_RESTART,3);
+    }
+}
+#endif
 APART void core_init(Core *c, const Settings *settings, const char *version) {
     /* Zero Core without copying 372 B of Settings onto the stack; settings may alias c->set. */
     bool ok=settings && settings_valid(settings);
@@ -2301,11 +2366,24 @@ void core_tick(Core *c, const Inputs *in) {
     }
     ++c->now; c->in=*in;
     ignition_line(c);
-    if(c->rx_length && age(c,c->rx_at)>=T_FRAME) {
-        /* Give up on an unfinished frame, but keep whatever follows its first byte. */
-        ++c->bad_frames; --c->rx_length;
-        for(unsigned i=0;i<c->rx_length;++i) c->rx[i]=c->rx[i+1];
-        c->rx_at=c->now; parse(c);
+    if(c->rx_length) {
+        if(age(c,c->rx_at)>=T_FRAME) {
+            /* Give up on an unfinished frame and resume at the next candidate header. */
+            ++c->bad_frames;
+            unsigned at=1, keep=c->rx_length;
+            while(at<c->rx_length) {
+                if(c->rx[at]==0x88 && (at+1u==c->rx_length || c->rx[at+1]==0x55)) { keep=at; break; }
+                ++at;
+            }
+            if(keep>=c->rx_length) c->rx_length=0;
+            else {
+                c->rx_length=(uint16_t)(c->rx_length-keep);
+                for(unsigned i=0;i<c->rx_length;++i) c->rx[i]=c->rx[i+keep];
+                c->rx_at=c->now;
+            }
+        }
+        /* Budgeted parse also drains bytes deferred by the per-call work ceiling. */
+        parse(c);
     }
     if(!(c->now&0xFFFFFu)) hold_ages(c);
     clock_tick(c);
@@ -2321,6 +2399,9 @@ void core_tick(Core *c, const Inputs *in) {
         if(c->last_key!=NONE && age(c,c->last_key_at)>(uint32_t)c->set.policy.dblclick_ds*100u) flush_click(c);
         steering(c); panel_keys(c); knob(c);
     } else { c->click_pending=false; c->last_key=NONE; c->press=(Press){.key=NONE}; c->panel_down=NONE; }
+#if OPENFYT_HOST_READY_LIMIT_MS
+    not_ready_watch(c);
+#endif
     if(age(c,c->second_at)>=1000) { c->second_at+=1000; if(c->power==PWR_RUN) every_second(c); }
     bus_timeout(c);
     if(!c->resting) { bus_report(c); bus_service(c); }

@@ -46,4 +46,7 @@ for name, request, reply, expected in CHECKS:
     got = has_reply(frames, reply)
     assert got == expected, '%s expected=%s got=%s reply=%r' % (name, expected, got, frames)
 
+from audio_conformance_test import conformance
+
 print('F1-F6 replies ok, features=0x%08X' % mask)
+print('audio conformance ok:', conformance(app))
