@@ -851,5 +851,97 @@ public final class CompanionTests {
             throw new AssertionError(e);
         }
         assert adb.clearTapFrames() == AdbTelemetry.MAX_TAP_FRAMES && adb.tapCount() == 0;
+        testStockMcu();
+        testDrivingStateBridge();
+    }
+
+    private static void testStockMcu() {
+        // Verify framing of stock MCU commands
+        byte[][] cmds = {
+            StockMcu.cmdFullState(),
+            StockMcu.cmdSteerOption(true),
+            StockMcu.cmdSteerLearn(1),
+            StockMcu.cmdSteerStore(5),
+            StockMcu.cmdSteerKeyMode(5, 3),
+            StockMcu.cmdPanelLearn(1),
+            StockMcu.cmdPanelKeyId(12),
+            StockMcu.cmdPanelTableRead(),
+            StockMcu.cmdIrCode(16),
+            StockMcu.cmdIrFixed(true),
+            StockMcu.cmdIrTouch(400, 240),
+            StockMcu.cmdClockSet(26, 12, 28, 1, 2, 3),
+            StockMcu.cmdNightWindowPart(0, 19),
+            StockMcu.cmdPanelSchedule(true),
+            StockMcu.cmdPanelLight(true),
+            StockMcu.cmdCamera(false),
+            StockMcu.cmdHandbrakeReport(true),
+            StockMcu.cmdOptionMask(0x40),
+            StockMcu.cmdOptionBit(11, true),
+            StockMcu.cmdShutdownDelay(30),
+            StockMcu.cmdSuspendDelay(15)
+        };
+        int decoded = 0;
+        for (byte[] f : cmds) {
+            OpenFytProtocol.ParseResult pr = OpenFytProtocol.parseFrames(f);
+            assert pr.payloads.size() == 1 && pr.leftover.length == 0;
+            decoded++;
+        }
+        assert decoded == cmds.length : "Decoded " + decoded + " of " + cmds.length;
+
+        // Invalid IR touch corner rejected
+        boolean threw = false;
+        try { StockMcu.cmdIrTouch(50, 50); } catch (IllegalArgumentException e) { threw = true; }
+        assert threw;
+
+        // State decoding
+        StockMcu.State st = new StockMcu.State();
+        assert st.accept(new byte[]{0x0A, 0x00, 0, 0}) && !st.suspendEnabled();
+        assert st.accept(new byte[]{0x0C, 11, 1}) && st.optionBit(11);
+        assert st.accept(new byte[]{0x7E, 2, 0, 45}) && st.shutdownDelaySec == 45;
+        assert st.accept(new byte[]{0x33, 5, 3}) && st.keyModes[5] == 3;
+        assert st.accept(new byte[]{0x36, 5, 120}) && st.lastStoredKey == 5 && st.lastStoredLevel == 120;
+        assert st.accept(new byte[]{0x0D, 26, 12, 28, 1, 2, 3}) && "2026-12-28 01:02:03".equals(st.lastClock);
+        assert st.accept(new byte[]{1, 0, 0x24, 1}) && st.handbrakeReport;
+        assert st.accept(new byte[]{1, 0x10, 0x50, 1}) && st.steerOption;
+        byte[] c5 = new byte[1 + StockMcu.PANEL_TABLE_BYTES];
+        Arrays.fill(c5, (byte) 0xFF);
+        c5[0] = (byte) 0xC5;
+        c5[1] = 42; c5[2] = 7;
+        assert st.accept(c5) && st.hasPanelTable && st.formatPanelTable().contains("id=7@42");
+    }
+
+    private static void testDrivingStateBridge() {
+        DrivingStateBridge br = new DrivingStateBridge();
+        assert br.tick(1000L) == null; // disabled by default
+
+        br.setEnabled(true);
+        assert br.tick(1000L) == null; // no fresh source yet
+
+        // FYT CAN speed + flags take priority
+        br.onFytCanModule(1001, new int[]{42}, 2000L);
+        br.onFytCanModule(1002, new int[]{0}, 2000L);
+        br.onFytCanModule(1003, new int[]{1, 80}, 2000L);
+        br.onFytCanModule(1000, new int[]{1}, 2000L);
+        byte[] frame = br.tick(2100L);
+        assert frame != null;
+        byte[] p = OpenFytProtocol.parseFrames(frame).payloads.get(0);
+        assert p != null && p.length == 5 && (p[0] & 0xFF) == 0xF1 && p[1] == 6;
+        assert (p[2] & 0xFF) == (DrivingStateBridge.FLAG_NIGHT | DrivingStateBridge.FLAG_DOOR_DRIVER | DrivingStateBridge.FLAG_MOVING);
+        assert (p[3] & 0xFF) == 42 && (p[4] & 0xFF) == 80;
+        assert br.tick(2500L) == null; // throttled within 2 s if unchanged
+        assert br.tick(4200L) != null; // periodic refresh after 2 s
+
+        // Opt-in GPS fallback when FYT CAN speed goes stale (>5 s)
+        br.setGpsFallbackEnabled(true);
+        br.onGpsSpeedMps(10.0f, 8000L); // 36 km/h
+        byte[] gpsFrame = br.tick(8100L);
+        assert gpsFrame != null;
+        p = OpenFytProtocol.parseFrames(gpsFrame).payloads.get(0);
+        assert p != null && (p[3] & 0xFF) == 36 && ((p[2] & DrivingStateBridge.FLAG_MOVING) != 0);
+        assert br.statusSummary(8100L).contains("GPS fallback");
+
+        // Disabling GPS fallback clears GPS speed
+        br.setGpsFallbackEnabled(false);
+        assert !br.hasFreshGpsSpeed(8200L);
     }
 }

@@ -38,14 +38,15 @@ import android.util.Log;
 public final class MainActivity extends Activity implements FytServiceClient.Listener, SerialLink.Listener {
     private static final int REQ_PICK_UPDATE = 1001;
     private static final int REQ_NOTIFY = 1002;
+    private static final int REQ_LOCATION = 1003;
     static volatile boolean alive;
     private static volatile MainActivity activeInstance;
 
     private static final String[] DEST_TITLES = {
-        "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus", "Power"
+        "MCU Dashboard", "Policy Tuning", "Audio & Amplifier", "Crash Black-Box", "Route B Updater", "CAN Bus", "Power", "Stock MCU"
     };
     private static final String[] RAIL_LABELS = {
-        "Dashboard", "Policy", "Audio", "Black-Box", "Updater", "CAN Bus", "Power"
+        "Dashboard", "Policy", "Audio", "Black-Box", "Updater", "CAN Bus", "Power", "Stock MCU"
     };
     private static final int[] RAIL_ICONS = {
         R.drawable.ic_nav_dashboard,
@@ -53,7 +54,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         R.drawable.ic_nav_audio,
         R.drawable.ic_nav_blackbox,
         R.drawable.ic_nav_update,
-        R.drawable.ic_nav_dashboard, R.drawable.ic_nav_power
+        R.drawable.ic_nav_dashboard, R.drawable.ic_nav_power,
+        R.drawable.ic_nav_tune
     };
 
     private FytServiceClient fyt;
@@ -81,6 +83,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private BlackboxScreen blackboxScreen;
     private UpdaterScreen updaterScreen;
     private CanBusScreen canBusScreen;
+    private StockMcuScreen stockMcuScreen;
+    private final DrivingStateBridge drivingBridge = new DrivingStateBridge();
+    private android.location.LocationListener gpsListener;
+    private boolean manualVehPending;
 
     private PowerSession power;
     private PowerScreen powerScreen;
@@ -128,7 +134,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 }
                 if (featureAttempts > 2 || now >= discoveryAt && featureAttempts == 2)
                     power.tick(now, visible ? powerScreen.page : -1, activeTab == 0 && (autoPoll || power.at[4] == 0 || power.at[1] == 0));
+                byte[] vehFrame = drivingBridge.tick(now);
+                if (vehFrame != null) serial.send(vehFrame);
             }
+            if (canBusScreen != null) canBusScreen.updateDrivingBridgeStatus(drivingBridge.statusSummary(now));
             if (visible || activeTab == 0) powerScreen.refresh(now, visible);
             ui.postDelayed(this, visible || power.busy() ? 250 : 1000);
         }
@@ -248,6 +257,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         autoPoll = saved.getBoolean("autoPoll", false);
         benchKeepAlive = savedInstanceState != null && savedInstanceState.getBoolean("keepAlive");
         dashboardScreen.restoreSwitches(autoPoll, benchKeepAlive);
+        drivingBridge.setEnabled(saved.getBoolean("autoBridge", false));
+        drivingBridge.setGpsFallbackEnabled(saved.getBoolean("gpsFallback", false));
+        drivingBridge.setMovingThresholdKmh(saved.getInt("movingThresh", 3));
+        canBusScreen.restoreDrivingBridge(drivingBridge.enabled, drivingBridge.gpsFallbackEnabled, drivingBridge.movingThresholdKmh);
+        canBusScreen.updateDrivingBridgeStatus(drivingBridge.statusSummary(android.os.SystemClock.elapsedRealtime()));
 
         if (benchKeepAlive) ui.post(keepAliveTask);
         if (saved.getBoolean("tempFeed", false) && BootReceiver.enabled(this)) ThermalFeedService.start(this);
@@ -787,8 +801,33 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
             @Override
             public void onSendVehicleState(int flags, int speedKmh, int illumPct) {
+                manualVehPending = true;
                 boolean ok = serial.send(OpenFytProtocol.cmdVehicleState(flags, speedKmh, illumPct));
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) {
+                    manualVehPending = false;
+                    snackbar.show("USB-UART not connected", null, null);
+                }
+            }
+
+            @Override
+            public void onDrivingBridgeChanged(boolean enabled, boolean gpsFallback, int thresholdKmh) {
+                drivingBridge.setEnabled(enabled);
+                drivingBridge.setMovingThresholdKmh(thresholdKmh);
+                if (gpsFallback && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    drivingBridge.setGpsFallbackEnabled(false);
+                    canBusScreen.restoreDrivingBridge(enabled, false, thresholdKmh);
+                    requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION}, REQ_LOCATION);
+                } else {
+                    drivingBridge.setGpsFallbackEnabled(gpsFallback);
+                }
+                getPreferences(MODE_PRIVATE).edit()
+                        .putBoolean("autoBridge", drivingBridge.enabled)
+                        .putBoolean("gpsFallback", drivingBridge.gpsFallbackEnabled)
+                        .putInt("movingThresh", drivingBridge.movingThresholdKmh)
+                        .apply();
+                syncGpsListener();
+                canBusScreen.updateDrivingBridgeStatus(drivingBridge.statusSummary(android.os.SystemClock.elapsedRealtime()));
             }
 
             @Override
@@ -810,6 +849,21 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         powerScreen = new PowerScreen(this, power);
         panels[6] = powerScreen.root;
+        stockMcuScreen = new StockMcuScreen(this, new StockMcuScreen.Actions() {
+            @Override
+            public void onSendRaw(byte[] frame, String feedback) {
+                boolean ok = serial.send(frame);
+                snackbar.show(ok ? feedback : "USB-UART not connected", null, null);
+            }
+
+            @Override
+            public void onSendRawBatch(byte[][] frames, String feedback) {
+                boolean ok = true;
+                for (byte[] f : frames) ok &= serial.send(f);
+                snackbar.show(ok ? feedback : "USB-UART not connected", null, null);
+            }
+        });
+        panels[7] = stockMcuScreen.root;
         dashboardScreen.intelligent.setOnClickListener(v -> selectDestination(6, true));
         blackboxScreen.root.addView(M3Components.tonalButton(this, "Power event history", R.drawable.ic_nav_power, v -> {
             selectDestination(6, true);
@@ -1032,6 +1086,19 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request == REQ_LOCATION) {
+            boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            drivingBridge.setGpsFallbackEnabled(granted);
+            if (canBusScreen != null) {
+                canBusScreen.restoreDrivingBridge(drivingBridge.enabled, granted, drivingBridge.movingThresholdKmh);
+                canBusScreen.updateDrivingBridgeStatus(drivingBridge.statusSummary(android.os.SystemClock.elapsedRealtime()));
+            }
+            getPreferences(MODE_PRIVATE).edit().putBoolean("gpsFallback", granted).apply();
+            syncGpsListener();
+            snackbar.show(granted ? "GPS speed fallback enabled for F1 06"
+                    : "Location permission denied; GPS fallback stays off", null, null);
+            return;
+        }
         if (request != REQ_NOTIFY) return;
         boolean started = ThermalFeedService.start(this);
         if (!started && dashboardScreen != null) dashboardScreen.setTempFeedChecked(false);
@@ -1062,6 +1129,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         if (power.busy()) power.fail("Activity stopped");
         else power.stop(power.notice);
         if (audioScreen != null) audioScreen.stopDucking();
+        stopGpsListener();
         getPreferences(MODE_PRIVATE).edit().putInt("tab", activeTab).putBoolean("autoPoll", autoPoll).apply();
         super.onStop();
     }
@@ -1100,6 +1168,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     protected void onResume() {
         super.onResume();
         foreground = true;
+        syncGpsListener();
         ui.removeCallbacks(livePoll);
         ui.post(livePoll);
         if (dashboardScreen != null) {
@@ -1117,6 +1186,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         ui.removeCallbacks(keepAliveTask);
         finishWrite(null);
         ui.removeCallbacks(liveRefresh);
+        stopGpsListener();
         updaterScreen.close();
         serial.setListener(null);
         if (!ThermalFeedService.isRunning()) {
@@ -1251,11 +1321,46 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         dashboardScreen.updateMainSignal(code, value);
     }
 
+    private void syncGpsListener() {
+        stopGpsListener();
+        if (!foreground || !drivingBridge.enabled || !drivingBridge.gpsFallbackEnabled) return;
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm == null) return;
+        gpsListener = new android.location.LocationListener() {
+            @Override
+            public void onLocationChanged(android.location.Location loc) {
+                if (loc != null && loc.hasSpeed()) {
+                    drivingBridge.onGpsSpeedMps(loc.getSpeed(), android.os.SystemClock.elapsedRealtime());
+                }
+            }
+            @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+            @Override public void onProviderEnabled(String provider) {}
+            @Override public void onProviderDisabled(String provider) {}
+        };
+        try {
+            if (lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper());
+            }
+        } catch (SecurityException | IllegalArgumentException ignored) {}
+    }
+
+    private void stopGpsListener() {
+        if (gpsListener == null) return;
+        android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm != null) {
+            try { lm.removeUpdates(gpsListener); } catch (SecurityException ignored) {}
+        }
+        gpsListener = null;
+    }
+
     @Override
     public void onCanModuleSignal(int code, int[] ints) {
         String line = AdbTelemetry.SHARED.recordFytSignal("can", code,
                 ints == null ? "[]" : Arrays.toString(ints), System.currentTimeMillis());
         Log.i("OpenFYT.FYT", line);
+        drivingBridge.onFytCanModule(code, ints, android.os.SystemClock.elapsedRealtime());
     }
 
     @Override
@@ -1306,10 +1411,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             return;
         }
         if (payload.length == 5 && (payload[0] & 0xFF) == 0xF1 && (payload[1] & 0xFF) == 6) {
-            snackbar.show(String.format(java.util.Locale.US,
-                    "MCU accepted vehicle state: flags=0x%02X speed=%d km/h illum=%d%%",
-                    payload[2] & 0xFF, payload[3] & 0xFF, payload[4] & 0xFF), null, null);
-            serial.send(OpenFytProtocol.cmdCanStatus());
+            if (manualVehPending) {
+                manualVehPending = false;
+                snackbar.show(String.format(java.util.Locale.US,
+                        "MCU accepted vehicle state: flags=0x%02X speed=%d km/h illum=%d%%",
+                        payload[2] & 0xFF, payload[3] & 0xFF, payload[4] & 0xFF), null, null);
+                serial.send(OpenFytProtocol.cmdCanStatus());
+            }
             return;
         }
         if (payload.length == 3 && (payload[0] & 0xFF) == 0xF4 && (payload[1] & 0xFF) == 4) {
@@ -1488,6 +1596,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             policyScreen.setMacrosSupported((fi.mask & (1L << 14)) != 0);
             audioScreen.setAudioLogSupported((fi.mask & (1L << 22)) != 0);
             blackboxScreen.updateFeatures(fi);
+            return;
         }
+        if (stockMcuScreen != null) stockMcuScreen.acceptFrame(payload);
     }
 }
