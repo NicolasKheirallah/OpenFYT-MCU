@@ -41,8 +41,6 @@ public final class SerialLink {
 
     private static SerialLink sharedInstance;
     private static int sharedRefs;
-    private static final long INITIAL_RECONNECT_MS = 1000L;
-    private static final long MAX_RECONNECT_MS = 15000L;
 
     public static synchronized SerialLink shared(Context context) {
         if (sharedInstance == null) {
@@ -55,7 +53,7 @@ public final class SerialLink {
     /** Retain the process-wide link for one owner; every owner must close() once. */
     public static synchronized SerialLink retain(Context context) {
         SerialLink link = shared(context);
-        sharedRefs++;
+        sharedRefs = CompanionHelpers.nextRefs(sharedRefs, true);
         return link;
     }
 
@@ -263,7 +261,7 @@ public final class SerialLink {
 
     private void scheduleReconnect() {
         if (!autoReconnect || closed || reconnectTask != null || isConnected()) return;
-        long delay = Math.min(MAX_RECONNECT_MS, INITIAL_RECONNECT_MS << Math.min(reconnectAttempts, 10));
+        long delay = CompanionHelpers.backoffDelayMs(reconnectAttempts);
         reconnectAttempts++;
         reconnectTask = () -> {
             reconnectTask = null;
@@ -489,9 +487,12 @@ public final class SerialLink {
         synchronized (SerialLink.class) {
             if (closed) return;
             if (sharedHandle) {
-                if (sharedInstance == this && --sharedRefs <= 0) {
-                    sharedRefs = 0;
-                    sharedInstance = null;
+                if (sharedInstance == this) {
+                    sharedRefs = CompanionHelpers.nextRefs(sharedRefs, false);
+                    if (sharedRefs <= 0) {
+                        sharedRefs = 0;
+                        sharedInstance = null;
+                    }
                 }
             }
             closed = true;

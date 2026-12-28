@@ -98,7 +98,7 @@ Values reported via `F1 06` expire after 5 s without refresh:
 
 ### Validation rules
 
-A write is refused if any of these is broken: `low_off` <= 105 and `low_on` <= 115, with the effective recovery threshold strictly greater than the effective shutoff (a zero stands for 64 and 70); `crank_ds` <= 100; `acc_grace_s` <= 120; `fan_on_c` and `fan_off_c` <= 120, with `fan_off_c` <= `fan_on_c` when `fan_on_c` is set; `night_floor` and `rgb_night_pct` <= 100; `fade_ms_10` and `dblclick_ds` <= 50; `key_tol` <= 100; `bus_sum` <= 4; `overtemp_c` <= 150; the effective `low_off` plus `low_hyst_adc` of the power policy (`F6`) <= 140; `amp_on_ds`, `amp_off_ds` and `beep_ms_10` <= 50; `temp_mute_ds` <= 100; flag bit 7 clear.
+A write is refused if any of these is broken: `low_off` <= 105 and `low_on` <= 115, with the effective recovery threshold strictly greater than the effective shutoff (a zero stands for 64 and 70); `crank_ds` <= 100; `acc_grace_s` <= 120; `fan_on_c` and `fan_off_c` <= 120, with `fan_off_c` <= `fan_on_c` when `fan_on_c` is set; `night_floor` and `rgb_night_pct` <= 100; `fade_ms_10` and `dblclick_ds` <= 50; `key_tol` <= 100; `bus_sum` <= 4; `overtemp_c` <= 150; the effective `low_off` plus `low_hyst_adc` of the power policy (`F6`) <= 140; `amp_on_ds`, `amp_off_ds` and `beep_ms_10` <= 50; `temp_mute_ds` <= 100. All eight bits of `Policy.flags` (offset `16`) are valid, including bit `7` (`POLICY_HOST_PROMPT`).
 
 ### `F1 02`: Report SoC temperature for closed-loop fan
 
@@ -137,7 +137,7 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `11` | `dblclick_ds` | `0.1 s` (`0..50`) | `0` (off) | Double-click window for steering keys; second press emits `34 k 3` |
 | `12..14` | `rgb[0..2]` | `0..254` or `0xFF` | `0xFF, 0xFF, 0xFF` | Fixed RGB button levels (`rgb[0] == 0xFF` runs stock cross-fade) |
 | `15` | `rgb_night_pct` | Percent (`0..100`) | `0` (no dim) | Scales custom RGB at night: parking lights on, or a light reading below 116 until it is above 140 |
-| `16` | `flags` | Bitmask | `0x00` | Bit `0`: no effect (`0x01`), was gamma on VCOM; Bit `1`: instant crank mute (`0x02`), held until the supply has been above the threshold for 0.3 s; Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: turn on `PB13` AMP_CON without `01 00 57` (`0x10`), 6.5 s after the host asked for the state, until the host sends `01 00 56`. The host's own setting is saved, this bit works in addition; Bit `5`: mute `PB6` in reverse (`0x20`). This also silences parking tones and navigation that play through the speakers. Lowering the volume instead is up to Android |
+| `16` | `flags` | Bitmask | `0x00` | Bit `0`: no effect (`0x01`), was gamma on VCOM; Bit `1`: instant crank mute (`0x02`), held until the supply has been above the threshold for 0.3 s; Bit `2`: hardware recovery chord (`0x04`); Bit `3`: drop damaged CAN-box frames (`0x08`), see below; Bit `4`: turn on `PB13` AMP_CON without `01 00 57` (`0x10`), 6.5 s after the host asked for the state, until the host sends `01 00 56`. The host's own setting is saved, this bit works in addition; Bit `5`: mute `PB6` in reverse (`0x20`). This also silences parking tones and navigation that play through the speakers. Lowering the volume instead is up to Android; Bit `6`: delayed single click (`0x40`), see below; Bit `7`: `POLICY_HOST_PROMPT` (`0x80`), bounded host-not-ready retry, see below |
 | `17` | `amp_on_ds` | `0.1 s` (`0..50`) | `0` (off) | Pop-free unmute delay after `PB13` AMP_CON turns ON |
 | `18` | `amp_off_ds` | `0.1 s` (`0..50`) | `0` (off) | Mutes first, then turns `PB13` AMP_CON OFF after this delay. Also applies when power goes, see `6` |
 | `19` | `temp_mute_ds` | `0.1 s` (`0..100`) | `0` (stock `2.9 s`) | `01 AA 71` PB6 duration. PA13 waits another 2.05 s. Overlapping timed PA13 mutes keep the latest deadline |
@@ -147,6 +147,8 @@ All fields default to `0` except `rgb[0..2]` (`0xFF`), preserving stock behavior
 | `23` | `overtemp_c` | °C (`0..150`) | `0` (off) | Logs `EVT_OVERTEMP` when the reported temperature reaches it |
 
 Flag bit `6` (`0x40`) holds a single click back until the double-click window has passed, so a double click is not preceded by a short one. It needs `dblclick_ds`.
+
+Flag bit `7` (`POLICY_HOST_PROMPT`, `0x80`) is off by default. While the ignition is on and no `01 00 00` has announced the host, it sends up to three `ev0(c,0x21)` prompts after `T_ALIVE + 2000 ms`, at least 5 s apart. Each prompt logs `EVT_HOST_RESTART` with `arg 0` (prompt, not a restart); the count resets on a new run or a successful `01 00 00`. It changes neither the stock handshake tokens nor any wire record layout.
 
 With flag bit `3` set, `2E`, `5A A5`, `A5 5A`, `AA 55`, `55 AA`, and configured profile frames from the CAN-box are only passed on if their checksum is right. After a damaged one, bytes are dropped until the next intact frame or an idle pause. This stops one damaged length byte from holding back later frames in Android's parser. FYT frames longer than 68 bytes total (`2E` with more than 64 data bytes) count as damaged. Leave the bit off for a CAN-box that uses another format, and clear it before going back to a build older than this feature, which would otherwise reject the stored settings.
 
@@ -243,8 +245,9 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `17` | `EVT_BUS_BAUD` | Auto-baud lock result (`baud / 1200`, saturated at `255`) |
 | `18` | `EVT_BUS_DROP` | CAN queue drops since last rearm: bit `7` clear for RX drops, set for TX drops; bits `6..0` count (`1..127`, saturated) |
 | `19` | `EVT_BUS_BAD` | Damaged CAN frames dropped by checksum filter since last rearm (`1..255`, saturated) |
-| `20` | `EVT_DEEP` | Supply off after sleep. Why: `4` time is up, `5` parking limit, `6` low battery, `10` supply cannot be measured |
+| `20` | `EVT_DEEP` | Supply off after sleep. Why: `4` time is up, `5` parking limit, `6` low battery, `9` wake-loop/PA10 limit cut, `10` supply cannot be measured |
 | `21` | `EVT_WAKE_REFUSED` | `9` for a serial wake blocked by the wake-loop guard or the PA10 limit |
+| `22` | `EVT_CLOCK_GAP` | Out-of-phase `5F`/`61`/`62` host reply byte (`0x5F`, `0x61` or `0x62`), logged without changing power state |
 
 A run of the same sound event (`13` or `14`) keeps only its first and its latest entry, so frequent muting does not push other entries out.
 
@@ -320,17 +323,17 @@ All `0xF6` frames are excluded from `heard_in()` trial-mode link proof. When `Po
 
 - `F6 00`: **Capabilities & protocol version**. Replies `F6 00 <proto_ver=1> <policy_ver=1> <policy_size=36> <cap_mask:u32 BE> <max_profile=4> <hist_max=8>`.
 - `F6 01`: **Read complete `PowerPolicy`**. Replies `F6 01` + 36 policy bytes.
-- `F6 02 <offset:0..35> <value>`: **Update one policy byte** atomically (rejects calibration offsets `26..30`). Replies `F6 02 <offset> <value>`. Changing a preset makes its profile `4` CUSTOM. Refused as out of range: another preset's number at offset `1` (use `F6 08`), anything but `0` at offsets `31..35`, and flag bit `7`. The mV limits at `22..25` get error `5` without a calibration.
+- `F6 02 <offset:0..35> <value>`: **Update one policy byte** atomically (rejects calibration offsets `26..30`). Replies `F6 02 <offset> <value>`. Changing a preset makes its profile `4` CUSTOM. Refused as out of range: a non-zero version at offset `0` (the version follows the policy), another preset's number at offset `1` (use `F6 08`), anything but `0` at offsets `31..35`, and flag bit `7`. The mV limits at `22..25` get error `5` without a calibration.
 - `F6 03 <36 bytes>`: **Write complete validated `PowerPolicy`** atomically (coupled 16-bit mV limits `low_shut_mv`/`low_rec_mv` must be written here; cannot alter calibration bytes except via `F6 0A` or stationary full stock reset). Replies `F6 03 00`. If the bytes are not those of the profile they name, the profile becomes `4` CUSTOM. The voltage limits and the calibration do not count for this.
 - `F6 04`: **Live power status (18 bytes)**. `F6 04 <ver=1> <logical:0..10> <prev_logical> <raw_power> <profile> <live_flags> <last_wake> <last_shut> <acc> <door> <adc_raw> <adc_filt> <mv:u16 BE> <trend:i8> <cal_valid>`.
 - `F6 05`: **Supply voltage diagnostics (23 bytes)**. `F6 05 <ver=1> <adc_raw> <adc_filt> <adc_min> <adc_max> <crank_min> <mv_now:u16> <mv_min:u16> <mv_max:u16> <mv_crank:u16> <trend:i8> <cal_valid> <adc_fault> <adc_fault_cnt:u16> <low_batt_events:u16>`.
 - `F6 06`: **Power statistics (69 bytes)**. `F6 06 <ver=1> <ig_transitions:u16> <door_events:u16> <crank_cnt:u16> <crank_last_ms:u16> <crank_max_ms:u16> <susp_ack_ms:u16> <susp_fail:u16> <unexp_wakes:u16> <wake_loops:u16> <park_total_s:u32> <state_sec[11]:11*u32 BE>`.
-- `F6 07`: **Wake and shutdown history**. `F6 07 <ver=1> <count:0..8>` + `count` entries of 8 bytes (`up_s:u32 BE`, `kind:1=wake|2=shut`, `reason`, `state`, `adc`). Taken from the event log (`F3`), so many other events in between leave fewer entries. `state` is the one that was left.
+- `F6 07`: **Wake and shutdown history**. `F6 07 <ver=1> <count:0..8>` + `count` entries of 8 bytes (`up_s:u32 BE`, `kind:1=wake|2=shut`, `reason`, `state`, `adc`). Taken from the event log (`F3`), so many other events in between leave fewer entries. `state` is the one that was left. Only `EVT_WAKE`, `EVT_SLEEP` and `EVT_DEEP` contribute: `EVT_WAKE_REFUSED` stays in the `F3` log only.
 - `F6 08 <profile:0..4>`: **Select power profile** (`0` STOCK, `1` ECONOMY, `2` BALANCED, `3` FAST_RESUME, `4` CUSTOM). Non-stock profiles preserve validated calibration; selecting `0` (`STOCK`) resets all fields to zero (blocked with `F6_ERR_MOVING` while driving if calibrated). Replies `F6 08 <profile>`. Choosing the profile in force writes nothing.
 - `F6 09`: **Read supply calibration (15 bytes)**. `F6 09 <ver=1> <cal_valid> <scale:u16 BE> <offset:i16 BE> <low_shut_mv:u16 BE> <low_rec_mv:u16 BE> <adc_raw> <mv_now:u16 BE>`.
 - `F6 0A <0=arm|1=commit|2=clear> [<scale:u16 BE> <offset:i16 BE>]`: **Two-step maintenance calibration** (blocked while `veh_moving`). First `F6 0A 00` arms for 5 s (`F6 0A 02`); `F6 0A 01 <scale> <offset>` commits (`F6 0A 00`); `F6 0A 02` clears calibration and disables mV thresholds.
 - `F6 0B`: **Reset `PowerPolicy` to stock defaults** (all-zero `PWR_PROF_STOCK`). Replies `F6 0B 00`. The calibration goes too, so this is refused with error `4` while driving if there is one.
-- `F6 0C`: **Active timers & pending transitions (27 bytes)**. `F6 0C <ver=1> <logical> <rap_rem_ms:u32> <susp_rem_ms:u32> <sleep_rem_ms:u32> <park_rem_s:u32> <crank_elap_ms:u16> <wake_lock_rem_ms:u32> <pending_flags>`. `susp_rem_ms` counts to the limit in force: `suspend_timeout_s` for the whole exchange, or the original's 120 s to agree and 125 s to finish.
+- `F6 0C`: **Active timers & pending transitions (27 bytes)**. `F6 0C <ver=1> <logical> <rap_rem_ms:u32> <susp_rem_ms:u32> <sleep_rem_ms:u32> <park_rem_s:u32> <crank_elap_ms:u16> <wake_lock_rem_ms:u32> <pending_flags>`. `susp_rem_ms` counts to the limit in force: `suspend_timeout_s` for the whole exchange, or the original's 120 s to agree and 125 s to finish. `pending_flags` bit `1` (`asked`) is set for `PWR_ASK`, `PWR_CONFIRM`, `PWR_SETTLE` and `PWR_SUSPEND` (logical state `5`, `IPM_SUSPEND_PENDING`), including the final `PWR_SUSPEND` finish window; there is no `F6 0C` field that distinguishes `PWR_SUSPEND` from `PWR_ASK`. `logical` is `5` for all four, and `susp_rem_ms` is non-zero throughout that range. To tell the four wire states apart, read `raw_power` from `F6 04`. `pending_flags` bit `4` marks an active wake-loop lock.
 
 ## Versioning and compatibility policy
 

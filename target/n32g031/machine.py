@@ -11,7 +11,7 @@ import ctypes
 import struct
 
 from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_HOOK_MEM_INVALID,
-                     UC_HOOK_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB,
+                     UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB,
                      UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE)
 from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC,
                                UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_R1,
@@ -81,6 +81,7 @@ class Machine:
         self.now = 0.0
         self.log, self.sent, self.sent2 = [], bytearray(), bytearray()
         self.flash_ops, self.cut_after = 0, None
+        self.store_reads = 0             # Data reads from the four settings pages (0x0800E000..E7FF).
         self.pvd_low, self.erase_ms = False, 0.0
         self.erases = [0] * (FLASH_SIZE // PAGE)
         self.resets, self.reset_cause = [], 'power'
@@ -127,6 +128,7 @@ class Machine:
         uc.mmio_map(0xE000E000, 0x1000, self._read, 0xE000E000, self._write, 0xE000E000)
         uc.hook_add(UC_HOOK_MEM_WRITE, self._flash_write, begin=FLASH, end=FLASH + FLASH_SIZE - 1)
         uc.hook_add(UC_HOOK_MEM_WRITE, self._flash_write, begin=0, end=FLASH_SIZE - 1)
+        uc.hook_add(UC_HOOK_MEM_READ, self._store_read, begin=FLASH + 0xE000, end=FLASH + 0xE7FF)
         uc.hook_add(UC_HOOK_MEM_INVALID, self._invalid)
         sp, pc = struct.unpack('<II', self.flash[:8])
         uc.reg_write(UC_ARM_REG_MSP, sp)
@@ -142,6 +144,9 @@ class Machine:
     def _invalid(self, uc, access, address, size, value, data):
         self._fail('invalid memory access %#x' % address)
         return False
+
+    def _store_read(self, uc, access, address, size, value, data):
+        self.store_reads += 1
 
     def _operation(self):
         self.flash_ops += 1

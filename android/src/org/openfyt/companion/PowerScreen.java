@@ -149,7 +149,7 @@ final class PowerScreen {
             return "Timers unavailable";
         return (t.flags == 0 ? "No pending transition" : "")
                 + ((t.flags & 1) != 0 ? "Accessory " + time(t.rap, now) : "")
-                + (t.asked() ? (t.suspendFinishing() ? "Suspend finishing " : "Suspend ") + time(t.suspend, now) : "")
+                + (t.suspendPending() ? "Suspend pending " + time(t.suspend, now) : "")
                 + ((t.flags & 4) != 0 ? "Fast sleep " + time(t.sleep, now) : "")
                 + ((t.flags & 8) != 0 ? "   Crank " + t.crankMs + " ms" : "")
                 + ((t.flags & 16) != 0 ? "   Lockout " + time(t.lock, now) : "")

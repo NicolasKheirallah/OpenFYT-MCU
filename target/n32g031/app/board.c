@@ -462,6 +462,7 @@ __attribute__((noinline)) static void slow_down(void) {
     brd.bus_out=0; brd.bus_dma_wraps=0; brd.bus_consumed=0; brd.bus_idle=false; brd.host_idle=false;
     brd.bus_wake_edges=0;
     sleep_adc_at=host_sample_at=core.now;
+    core.supply_at=0;
     host_low_samples=host_adc_fails=host_arm_retry=brd.host_edges=0;
     core_bus_reset(&core);
     peripherals_off();
@@ -538,6 +539,7 @@ static bool host_activity(void) {
         else if(host_low_samples<HOST_ARM_SAMPLES) {
             if(!sleep_adc_sample(3,&level)) {
                 host_low_samples=0;
+                core_sat_inc16(&core.pm.host_arm_faults);
                 if(++host_adc_fails>=HOST_ADC_FAILS) {
                     host_adc_fails=0;
                     host_arm_retry=HOST_ARM_RETRY;
@@ -582,10 +584,12 @@ __attribute__((noinline)) static void sample(Inputs *in) {
             sleep_adc_at=core.now;
             in->supply_sampled=sleep_adc_sample(1,&in->supply);
             in->supply_failed=!in->supply_sampled;
+            if(in->supply_sampled) core.supply_at=core.now;
         }
         return;
     }
     for(unsigned i=0;i<5;++i) ((uint8_t *)in)[offsetof(Inputs,supply)+i]=byte_of(adc_ch[i]);
+    core.supply_at=core.now;
     steering_scan(in);
 }
 /* Compare value for a level out of 256. The original never goes below 2 of 320 counts. */

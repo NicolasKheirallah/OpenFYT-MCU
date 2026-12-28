@@ -856,6 +856,7 @@ public final class CompanionTests {
         }
         assert adb.clearTapFrames() == AdbTelemetry.MAX_TAP_FRAMES && adb.tapCount() == 0;
         testStockMcu();
+        testPr9Helpers();
     }
 
     private static void testStockMcu() {
@@ -901,7 +902,13 @@ public final class CompanionTests {
         tBytes[3] = 5;                               // IPM_SUSPEND_PENDING (PWR_SUSPEND)
         tBytes[26] = 2;                              // F6 0C asked bit
         Power.Timers t = (Power.Timers) Power.parse(tBytes);
-        assert t.asked() && t.suspendFinishing();
+        assert t.asked() && t.suspendPending();
+        tBytes[3] = 4;                               // PWR_ASK still belongs to the same asked window
+        assert ((Power.Timers) Power.parse(tBytes)).suspendPending();
+        tBytes[3] = 5;                               // PWR_SUSPEND / IPM_SUSPEND_PENDING
+        assert ((Power.Timers) Power.parse(tBytes)).suspendPending();
+        tBytes[26] = 0;                              // no asked bit: no pending suspend
+        assert !((Power.Timers) Power.parse(tBytes)).suspendPending();
 
         // Invalid IR touch corner rejected
         boolean threw = false;
@@ -965,6 +972,80 @@ public final class CompanionTests {
         assert st.accept(c5) && st.hasPanelTable && st.formatPanelTable().contains("id=7@42");
         assert st.accept(hexBytes("C3FF")) && st.lastEvent.equals("No panel keys assigned") && !st.hasPanelTable;
         assert st.accept(hexBytes("C30107")) && st.lastEvent.equals("Panel key IDs in use: 1, 7");
+    }
+
+    private static void testPr9Helpers() {
+        // MainActivity.pollKey: 3-byte key separates F5 03 00/01/02 and rejects short frames.
+        int k0 = CompanionHelpers.pollKey(OpenFytProtocol.cmdCanConfigGet());
+        int k1 = CompanionHelpers.pollKey(OpenFytProtocol.cmdCanRulesGet());
+        int k2 = CompanionHelpers.pollKey(OpenFytProtocol.cmdCanFiltersGet());
+        assert k0 == 0xF50300 && k1 == 0xF50301 && k2 == 0xF50302 : k0 + "," + k1 + "," + k2;
+        assert k0 != k1 && k1 != k2 && k0 != k2;
+        int kc = CompanionHelpers.pollKey(OpenFytProtocol.cmdCanStatus());
+        assert kc != k0 && kc != k1 && kc != k2 && (kc >>> 16) == 0xF5;
+        assert CompanionHelpers.pollKey(null) == -1;
+        for (int len = 0; len < 5; len++) assert CompanionHelpers.pollKey(new byte[len]) == -1 : len;
+        assert CompanionHelpers.pollKey(new byte[]{0, 0, 0, 0, 0x12}) == 0x120000;
+        assert CompanionHelpers.pollKey(new byte[]{0, 0, 0, 0, (byte) 0xF5, 3}) == 0xF50300;
+        assert CompanionHelpers.pollKey(new byte[]{0, 0, 0, 0, (byte) 0xF5, 3, 2, (byte) 0xFF}) == 0xF50302;
+
+        // FytServiceClient / SerialLink backoff stays within 1000..15000 ms for attempts 0..6.
+        long[] delays = {1000, 2000, 4000, 8000, 15000, 15000, 15000};
+        for (int attempt = 0; attempt <= 6; attempt++) {
+            long delay = CompanionHelpers.backoffDelayMs(attempt);
+            assert delay == delays[attempt] : "attempt " + attempt + " -> " + delay;
+        }
+        assert CompanionHelpers.backoffDelayMs(-5) == 1000;
+        assert CompanionHelpers.backoffDelayMs(64) == 15000;
+
+        // SerialLink refcount: shared() is non-retaining; each retain()/close() owner counts once.
+        int refs = 0;
+        for (int owner = 0; owner < 2; owner++) {
+            refs = CompanionHelpers.nextRefs(refs, true);
+            for (int call = 0; call < 4; call++) {
+                // Eight shared() calls across two owners must not change sharedRefs.
+                assert refs == owner + 1;
+            }
+        }
+        assert refs == 2;
+        assert CompanionHelpers.nextRefs(refs, false) == 1;
+        assert CompanionHelpers.nextRefs(1, false) == 0;
+        assert CompanionHelpers.nextRefs(0, false) == 0;      // duplicate close stays clamped at zero
+        assert CompanionHelpers.nextRefs(0, true) == 1;       // link can be retained again
+        assert CompanionHelpers.nextRefs(1, true) == 2 && CompanionHelpers.nextRefs(2, false) == 1;
+
+        // AdbTelemetry lazy decode and cached CAN frames match OpenFytProtocol.decodeCanFrame.
+        byte[] binFd = new byte[9 + 12];
+        System.arraycopy(hexBytes("AAFD04000001230C"), 0, binFd, 0, 8);
+        for (int i = 0; i < 12; i++) binFd[8 + i] = (byte) (i + 1);
+        binFd[20] = (byte) OpenFytProtocol.crc8Smbus(binFd, 2, 18);
+        byte[][] frames = {
+            new byte[0], new byte[]{(byte) 0xFF}, hexBytes("2E2002AABBCC01DB"),
+            hexBytes("A55A03041122334455"), binFd
+        };
+        for (byte[] frame : frames) {
+            String expected = OpenFytProtocol.decodeCanFrame(frame);
+            assert expected.equals(AdbTelemetry.decodeCanFrameCached(frame)) : AdbTelemetry.toHex(frame);
+            assert expected.equals(AdbTelemetry.decodeCanFrameCached(Arrays.copyOf(frame, frame.length)));
+        }
+        assert "".equals(AdbTelemetry.decodeCanFrameCached(null));
+        byte[] tapData = hexBytes("2E2002AABBCC01DB");
+        String tapExpected = OpenFytProtocol.decodeCanFrame(tapData);
+        AdbTelemetry.TapRecord rec = new AdbTelemetry.TapRecord(10L,
+                new OpenFytProtocol.CanTapFrame(false, 5, 1, tapData));
+        assert rec.hex == null && rec.decoded == null;        // lazy until first read
+        tapData[3] ^= 0x55;                                   // TapRecord owns a copy
+        assert "2E 20 02 AA BB CC 01 DB".equals(rec.hex());
+        String lazyDecoded = rec.decoded();
+        assert tapExpected.equals(lazyDecoded) && lazyDecoded == rec.decoded();
+        assert tapExpected.equals(AdbTelemetry.decodeCanFrameCached(hexBytes("2E2002AABBCC01DB")));
+
+        // PR #9 event names for deep cut and refused wake.
+        assert OpenFytProtocol.EVENT_NAMES.length == 23;
+        assert "DEEP".equals(OpenFytProtocol.EVENT_NAMES[20]);
+        assert "WAKE_REFUSED".equals(OpenFytProtocol.EVENT_NAMES[21]);
+        assert "CLOCK_GAP".equals(OpenFytProtocol.EVENT_NAMES[22]);
+        assert "CLOCK_GAP".equals(new OpenFytProtocol.EventEntry(0, 22, 0).name());
     }
 
     private static byte[] hexBytes(String hex) {

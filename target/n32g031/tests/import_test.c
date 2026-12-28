@@ -75,7 +75,7 @@ static void sample_settings(Settings *s) {
     s->window[0]=7; s->window[1]=59; s->window[2]=6; s->window[3]=30;
     s->mode[3]=2; s->mode[17]=6;
 }
-static void blank(void) { memset(flash,0xFF,sizeof flash); budget=-1; }
+static void blank(void) { memset(flash,0xFF,sizeof flash); store_invalidate(); budget=-1; }
 static Settings got, expect, plain;
 static bool imports(void) { memset(&got,0xA5,sizeof got); return import_stock(&got); }
 static bool same(const Settings *a) { return !memcmp(a,&got,sizeof got); }
@@ -220,6 +220,7 @@ static void first_save(void) {
     uint32_t head, crc=UINT32_MAX; memcpy(&head,flash+4,4); head+=1u<<16; memcpy(flash+4,&head,4);
     for(unsigned i=4;i<12+offsetof(Settings,macros);++i) crc=crc_byte(crc,flash[i]);
     crc=~crc; memcpy(flash+12+offsetof(Settings,macros),&crc,4);
+    store_invalidate();
     CHECK(store_load(&got)==STORE_EMPTY && !store_blank());
     /* A record cut short is not a record. */
     with(t); budget=5; (void)store_save(&expect); budget=-1; CHECK(store_blank());
@@ -234,13 +235,13 @@ static void asleep(void) {
                         .steering={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}};
     c.power=PWR_SLEEP; c.out.sleep=true; c.low=true; c.dirty=true;
     bool saved=false;
-    for(unsigned i=0;i<5000;++i) { core_tick(&c,&stale); saved|=c.out.save; }
+    for(unsigned i=0;i<5000;++i) { c.supply_at=c.now; core_tick(&c,&stale); saved|=c.out.save; }
     CHECK(!saved && c.low && c.dirty);
     /* Awake again, fresh samples count, and the save follows. */
     c.out.sleep=false; c.power=PWR_HOST; c.since=c.now;
-    for(unsigned i=0;i<1100;++i) { core_tick(&c,&stale); saved|=c.out.save; }
+    for(unsigned i=0;i<1100;++i) { c.supply_at=c.now; core_tick(&c,&stale); saved|=c.out.save; }
     CHECK(!saved && c.low);
-    for(unsigned i=0;i<200;++i) { core_tick(&c,&stale); saved|=c.out.save; }
+    for(unsigned i=0;i<200;++i) { c.supply_at=c.now; core_tick(&c,&stale); saved|=c.out.save; }
     CHECK(saved && !c.low && !c.dirty);
 }
 

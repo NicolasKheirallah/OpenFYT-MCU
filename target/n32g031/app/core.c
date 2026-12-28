@@ -38,7 +38,7 @@ static bool policy_valid(const Policy *p) {
     static const uint8_t lim[sizeof(Policy)]={
         SUPPLY_LOW_MAX, SUPPLY_OK_MAX, 100, 120, 120, 120, 255, 255,
         100, 50, 100, 50, 255, 255, 255, 100,
-        POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY|POLICY_BUS_CHECK|POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE|POLICY_DBL_DELAY,
+        POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY|POLICY_BUS_CHECK|POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE|POLICY_DBL_DELAY|POLICY_HOST_PROMPT,
         50, 50, 100, 50, 4, 255, 150
     };
     const uint8_t *raw=(const uint8_t *)p;
@@ -520,7 +520,7 @@ APART static void announce(Core *c) {
     }
     c->temp_mute_until=0;                        /* The short mute ends. The second one, PA13, runs on. */
     bool again=c->ready;
-    c->ready=true; c->paused=false;
+    power_set_ready(c); c->paused=false;
     if(c->clock_due) { c->clock_due=false; send(c,0x0D,c->rtc,6); }
     event(c,1,0x21,1); ev(c,5,0xF2); ev(c,0x96,c->panel_keep);
     if(!c->greeted) { c->greeted=true; ev(c,0x11,0xDD); }
@@ -2208,7 +2208,7 @@ static void input_changes(Core *c) {
             else if(age(c,c->chord_since)>=1500u) { log_event(c,EVT_BOOTLOADER,1); c->out.bootloader=true; }
         } else c->chord_since=0;
     }
-    (void)settle(&c->illumination_filter,c->in.illumination,c->in.illumination ? 5 : 900);
+    if(!c->resting) (void)settle(&c->illumination_filter,c->in.illumination,c->in.illumination ? 5 : 900);
     if(c->power==PWR_RUN && c->acc && !c->low && (c->ready || !c->panel_keep) && !panel_fixed(c) &&
        (c->panel_due || panel_request(c)!=c->panel_wish)) panel_refresh(c);
     /* A loss counts from the first one-second tick after it, or after the 7E delay, but never within 0.5 s. */
@@ -2230,7 +2230,7 @@ static void input_changes(Core *c) {
             log_event(c,EVT_ACC_OFF,0); can_edges_clear(c);
             if(!power_rap_keep_on(c)) {
                 if(c->panel_on && !c->panel_ending) { c->panel_ending=true; c->panel_low=false; c->panel_end=c->now; }
-                c->ready=false; c->heartbeat=NONE;
+                power_clear_ready(c); c->heartbeat=NONE;
             }
         }
         power_on_acc(c);
@@ -2238,42 +2238,45 @@ static void input_changes(Core *c) {
         if(!c->acc) { if(!power_rap_keep_on(c)) { c->lost_at=c->now|1u; drop_user_mute(c); } }
         else if(c->alive) { c->muted=c->resuming=true; c->host_back=brief; }
     }
-    if(settle(&c->reverse_filter,c->in.reverse && !(c->set.bits[0]&1),T_REVERSE)) {
-        c->reverse=c->reverse_filter.stable;
-        c->reverse_left=10; c->reverse_at=c->now;
-        if(c->reverse!=c->reverse_shown) { c->reverse_due=true; c->reverse_since=c->now; }
-        if(c->power==PWR_RUN) send_reverse(c);
-        sound(c,T_SOUND_REVERSE);
-        /* The user's mute gives way to parking tones and returns afterwards. */
-        if(c->reverse && c->user_muted && !(pol->flags&POLICY_REV_MUTE)) {
-            user_mute(c,false); c->mute_kept=true; ev0(c,3);
-        } else if(!c->reverse && c->mute_kept) {
-            user_mute(c,true); if(c->power==PWR_RUN) ev0(c,2);
+    /* Asleep with nothing changing, the four non-critical filters stay untouched; ACC and supply stay live. */
+    if(!c->resting) {
+        if(settle(&c->reverse_filter,c->in.reverse && !(c->set.bits[0]&1),T_REVERSE)) {
+            c->reverse=c->reverse_filter.stable;
+            c->reverse_left=10; c->reverse_at=c->now;
+            if(c->reverse!=c->reverse_shown) { c->reverse_due=true; c->reverse_since=c->now; }
+            if(c->power==PWR_RUN) send_reverse(c);
+            sound(c,T_SOUND_REVERSE);
+            /* The user's mute gives way to parking tones and returns afterwards. */
+            if(c->reverse && c->user_muted && !(pol->flags&POLICY_REV_MUTE)) {
+                user_mute(c,false); c->mute_kept=true; ev0(c,3);
+            } else if(!c->reverse && c->mute_kept) {
+                user_mute(c,true); if(c->power==PWR_RUN) ev0(c,2);
+            }
+        } else if(c->reverse_left && age(c,c->reverse_at)>=100) {
+            if(!c->reverse) --c->reverse_left;   /* Repeated for as long as it lasts, and ten times after. */
+            c->reverse_at=c->now;
+            if(c->power==PWR_RUN) send_reverse(c);
         }
-    } else if(c->reverse_left && age(c,c->reverse_at)>=100) {
-        if(!c->reverse) --c->reverse_left;       /* Repeated for as long as it lasts, and ten times after. */
-        c->reverse_at=c->now;
-        if(c->power==PWR_RUN) send_reverse(c);
-    }
-    /* Reports whatever holds once the delay is over, even if that is what the host was last told. */
-    if(c->reverse_due && age(c,c->reverse_since)>=T_REVERSE_SHOWN) {
-        c->reverse_due=false; c->reverse_shown=c->reverse;
-        if(c->power==PWR_RUN) { if(!c->reverse && c->standby) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
-    }
-    if(settle(&c->brake_filter,c->in.handbrake,T_BRAKE)) {
-        c->handbrake=c->brake_filter.stable;
-        if(c->power==PWR_RUN && line(c,LINE_HANDBRAKE)) ev(c,6,brake_state(c));
+        /* Reports whatever holds once the delay is over, even if that is what the host was last told. */
+        if(c->reverse_due && age(c,c->reverse_since)>=T_REVERSE_SHOWN) {
+            c->reverse_due=false; c->reverse_shown=c->reverse;
+            if(c->power==PWR_RUN) { if(!c->reverse && c->standby) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
+        }
+        if(settle(&c->brake_filter,c->in.handbrake,T_BRAKE)) {
+            c->handbrake=c->brake_filter.stable;
+            if(c->power==PWR_RUN && line(c,LINE_HANDBRAKE)) ev(c,6,brake_state(c));
+        }
     }
     power_supply(c);
     if(c->soft_at && age(c,c->soft_at)>=T_SHUTDOWN) {
-        c->soft=true; c->soft_at=0; c->ready=false;
+        c->soft=true; c->soft_at=0; power_clear_ready(c);
         panel_refresh(c); ev(c,0x88,0);
         c->notice_at=(c->now+play_pause(c))|1u;
     }
     if(!c->reboot && c->notice_at && (int32_t)(c->now-c->notice_at)>=0) { c->notice_at=0; ev0(c,0); }
 }
 bool core_can_save(const Core *c) {
-    return !c->low && !c->pm.adc_fault && c->in.supply>=power_eff_low_on(c);
+    return !c->low && !c->pm.adc_fault && c->pm.adc_filt>=power_eff_low_on(c) && (c->now-c->supply_at)<=10u;
 }
 APART void core_init(Core *c, const Settings *settings, const char *version) {
     /* Zero Core without copying 372 B of Settings onto the stack; settings may alias c->set. */
@@ -2333,7 +2336,7 @@ void core_tick(Core *c, const Inputs *in) {
     }
     if(!(c->now&0xFFFFFu)) hold_ages(c);
     clock_tick(c);
-    headlight(c);
+    if(!c->resting) headlight(c);
     input_changes(c);
     Power before=c->power;
     power_step(c);

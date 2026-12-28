@@ -126,6 +126,10 @@ void power_init(Core *c);
 void power_supply(Core *c);
 void power_step(Core *c);
 void power_account(Core *c);
+/* Single authority for host_phase and its c->ready mirror; announce/cancel route through the mutators. */
+void power_host_phase(Core *c);
+void power_set_ready(Core *c);
+void power_clear_ready(Core *c);
 
 void power_on_acc(Core *c);                     /* c->acc has just changed. */
 void power_on_door(Core *c);                    /* The driver's door has just opened. */

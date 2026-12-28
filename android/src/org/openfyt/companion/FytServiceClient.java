@@ -52,8 +52,9 @@ public final class FytServiceClient implements ServiceConnection {
     private int rebindAttempts;
     private int rebindGeneration;
     private static final int MAX_REBIND_ATTEMPTS = 6;
-    private static final long INITIAL_REBIND_MS = 1000L;
-    private static final long MAX_REBIND_MS = 15000L;
+
+    /** Bounded 1..15 s rebind backoff, kept here for callers and mirrored in pure-JVM tests. */
+    static long rebindDelayMs(int attempt) { return CompanionHelpers.backoffDelayMs(attempt); }
 
     public FytServiceClient(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -101,7 +102,7 @@ public final class FytServiceClient implements ServiceConnection {
             postStatus("FYT service unavailable · relaunch Companion to retry", false);
             return;
         }
-        long delay = Math.min(MAX_REBIND_MS, INITIAL_REBIND_MS << rebindAttempts);
+        long delay = rebindDelayMs(rebindAttempts);
         rebindAttempts++;
         int g = rebindGeneration;
         ui.removeCallbacks(reopen);

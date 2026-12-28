@@ -257,9 +257,9 @@ final class Power {
         Timers() {
             super(12);
         }
-        /** F6 0C bit 1 covers PWR_ASK..PWR_SUSPEND; logical state 5 is Suspend Pending (PWR_SUSPEND finishing). */
+        /** F6 0C bit 1 covers PWR_ASK..PWR_SUSPEND (IPM_SUSPEND_PENDING=5); the whole window is suspend pending. */
         boolean asked() { return (flags & 2) != 0; }
-        boolean suspendFinishing() { return asked() && state == 5; }
+        boolean suspendPending() { return asked(); }
     }
     private final ByteBuffer in;
     private Power(byte[] p) {

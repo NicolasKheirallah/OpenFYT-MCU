@@ -29,7 +29,8 @@ static PageState inspect(unsigned page, uint32_t *sequence) {
     for(unsigned i=0;i<sizeof store_tier_w;++i) if(head==HEAD_OF((unsigned)store_tier_w[i]*4u)) return PAGE_GOOD;
     return PAGE_OTHER;
 }
-/* What each page holds. Checking them all takes milliseconds, so callers do it once. */
+/* What each page holds. Checking them all takes milliseconds, so keep the survey here:
+ * only this module writes the settings pages, and it refreshes the entry for its target. */
 typedef struct { PageState state[STORE_PAGES]; uint32_t sequence[STORE_PAGES]; } Pages;
 static void survey(Pages *p) {
     for(unsigned page=0;page<STORE_PAGES;++page) {
@@ -37,6 +38,13 @@ static void survey(Pages *p) {
         p->state[page]=inspect(page,&p->sequence[page]);
     }
 }
+static Pages cache;
+static bool cache_valid;
+static Pages *pages_get(void) {
+    if(!cache_valid) { survey(&cache); cache_valid=true; }
+    return &cache;
+}
+void store_invalidate(void) { cache_valid=false; }
 /* The newest complete record, among those of one size if size is not 0. */
 static int newest(const Pages *p, unsigned size) {
     int best=-1;
@@ -46,9 +54,8 @@ static int newest(const Pages *p, unsigned size) {
     return best;
 }
 bool store_blank(void) {
-    Pages pages;
-    survey(&pages);
-    for(unsigned page=0;page<STORE_PAGES;++page) if(pages.state[page]!=PAGE_FREE) return false;
+    const Pages *pages=pages_get();
+    for(unsigned page=0;page<STORE_PAGES;++page) if(pages->state[page]!=PAGE_FREE) return false;
     return true;
 }
 static void read(unsigned page, Settings *settings) {
@@ -76,8 +83,7 @@ _Static_assert(offsetof(Settings,macros)+sizeof(((Settings *)0)->macros)==offset
                offsetof(Settings,power_cfg)+sizeof(PowerPolicy)==offsetof(Settings,preset),
                "Zeroed extended sections must be contiguous");
 StoreStatus store_load(Settings *settings) {
-    Pages pages;
-    survey(&pages);
+    Pages pages=*pages_get();                    /* Tried pages are marked on this copy only. */
     for(bool any=false;;any=true) {
         int best=newest(&pages,0);
         if(best<0) return any ? STORE_FAILED : STORE_EMPTY;
@@ -101,33 +107,40 @@ static bool emit(uint32_t addr, uint32_t value, uint32_t *crc) {
 }
 StoreStatus store_save(const Settings *settings) {
     const uint8_t *from=(const uint8_t *)settings;
-    Pages pages;
-    survey(&pages);
-    int current=newest(&pages,0), target=-1, keep=-1;
+    Pages *pages=pages_get();
+    int current=newest(pages,0), target=-1, keep=-1;
     unsigned last=SHORT, size=sizeof(Settings);
     for(unsigned i=SHORT;i<sizeof(Settings);++i) if(from[i]) last=i+1;
     for(unsigned i=0;i<sizeof store_tier_w;++i) if((unsigned)store_tier_w[i]*4u>=last) { size=(unsigned)store_tier_w[i]*4u; break; }
     /* Before long records replace them, the newest short one is kept for an older build. */
-    if(size!=SHORT) keep=newest(&pages,SHORT);
+    if(size!=SHORT) keep=newest(pages,SHORT);
     for(unsigned page=0;page<STORE_PAGES;++page) {
-        if((int)page==current || (int)page==keep || pages.state[page]==PAGE_OTHER) continue;
-        if(pages.state[page]==PAGE_FREE) { target=(int)page; break; }
-        if(target<0 || (int32_t)(pages.sequence[page]-pages.sequence[target])<0) target=(int)page;
+        if((int)page==current || (int)page==keep || pages->state[page]==PAGE_OTHER) continue;
+        if(pages->state[page]==PAGE_FREE) { target=(int)page; break; }
+        if(target<0 || (int32_t)(pages->sequence[page]-pages->sequence[target])<0) target=(int)page;
     }
     if(target<0 && keep>=0) target=keep;
     if(target<0) return STORE_FOREIGN;
     uint32_t base=STORE_BASE+(uint32_t)target*STORE_PAGE;
     for(unsigned i=0;i<STORE_PAGE/4;++i) if(page_word((unsigned)target,i)!=0xFFFFFFFFu) {
-        if(!flash_erase(base)) return STORE_FAILED;
+        if(!flash_erase(base)) { cache_valid=false; return STORE_FAILED; }
         break;
     }
-    uint32_t sequence=current<0 ? 1 : pages.sequence[current]+1;
+    uint32_t sequence=current<0 ? 1 : pages->sequence[current]+1;
     uint32_t crc=UINT32_MAX;
-    if(!emit(base+4,HEAD_OF(size),&crc) || !emit(base+8,sequence,&crc)) return STORE_FAILED;
+    if(!emit(base+4,HEAD_OF(size),&crc) || !emit(base+8,sequence,&crc)) {
+        cache_valid=false; return STORE_FAILED;
+    }
     for(unsigned i=0;i<size/4;++i) {
         uint32_t v;
         memcpy(&v,from+i*4,4);
-        if(!emit(base+12+i*4,v,&crc)) return STORE_FAILED;
+        if(!emit(base+12+i*4,v,&crc)) { cache_valid=false; return STORE_FAILED; }
     }
-    return flash_program(base+12+size,~crc) && flash_program(base,MAGIC) ? STORE_OK : STORE_FAILED;
+    if(!flash_program(base+12+size,~crc) || !flash_program(base,MAGIC)) {
+        cache_valid=false;
+        return STORE_FAILED;
+    }
+    pages->state[target]=PAGE_GOOD;
+    pages->sequence[target]=sequence;
+    return STORE_OK;
 }
