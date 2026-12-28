@@ -664,13 +664,12 @@ static uint8_t *put_supply(const Core *c, uint8_t *to) {
     return core_be16(core_be16(to,pm->adc_fault_cnt),pm->low_batt_events);
 }
 static uint8_t *put_statistics(const Core *c, uint8_t *to) {
-    const PowerState *pm=&c->pm;
-    const uint16_t counts[]={pm->ig_transitions,pm->door_events,pm->crank_count,pm->crank_last_ms,pm->crank_max_ms,
-        pm->suspend_ack_ms,pm->suspend_failed_cnt,pm->unexpected_wakes,pm->wake_loop_trips};
+    enum { FIRST=offsetof(PowerState,ig_transitions), COUNTS=9 };     /* ig_transitions to wake_loop_trips. */
+    _Static_assert(offsetof(PowerState,wake_loop_trips)==FIRST+(COUNTS-1)*sizeof(uint16_t),"only counts in between");
     to=head(to,6);
-    for(unsigned i=0;i<sizeof counts/sizeof *counts;++i) to=core_be16(to,counts[i]);
-    to=core_be32(to,pm->park_total_s);
-    for(unsigned i=0;i<IPM_STATES;++i) to=core_be32(to,pm->state_sec[i]);
+    for(unsigned i=0;i<COUNTS;++i) to=core_be16(to,le16((const uint8_t *)&c->pm+FIRST+i*sizeof(uint16_t)));
+    to=core_be32(to,c->pm.park_total_s);
+    for(unsigned i=0;i<IPM_STATES;++i) to=core_be32(to,c->pm.state_sec[i]);
     return to;
 }
 static uint8_t history_kind(uint8_t code) {

@@ -108,12 +108,26 @@ APART uint8_t *core_be32(uint8_t *to, uint32_t v) { return core_be16(core_be16(t
 APART void core_sat_inc16(uint16_t *v) { if(*v<UINT16_MAX) ++*v; }
 static uint8_t *put_be16(uint8_t *to, uint32_t v) { return core_be16(to,v); }
 static uint8_t *put_be32(uint8_t *to, uint32_t v) { return core_be32(to,v); }
+APART uint8_t *core_pack(const Core *c, uint8_t *to, const uint16_t *list, unsigned count) {
+    for(;count;--count,++list) {
+        const void *from=(const uint8_t *)c+(*list&0x1FFFu);
+        unsigned kind=*list>>13;
+        uint32_t v=kind==AS_8 ? *(const uint8_t *)from : kind==AS_16 || kind==AS_CAP8 ? *(const uint16_t *)from : *(const uint32_t *)from;
+        uint32_t most=kind==AS_CAP8 ? UINT8_MAX : UINT16_MAX;
+        if(kind>=AS_CAP16 && v>most) v=most;
+        if(kind==AS_32) to=put_be16(to,v>>16);
+        if(kind==AS_8 || kind==AS_CAP8) *to++=(uint8_t)v; else to=put_be16(to,v);
+    }
+    return to;
+}
 APART static void send1(Core *c, uint8_t op, uint8_t a) { send(c,op,&a,1); }
 APART static void send2(Core *c, uint8_t op, uint8_t a, uint8_t b) { send(c,op,(uint8_t[]){a,b},2); }
 APART static void send3(Core *c, uint8_t op, uint8_t a, uint8_t b, uint8_t d) { send(c,op,(uint8_t[]){a,b,d},3); }
 void event(Core *c, uint8_t a, uint8_t b, uint8_t d) { send3(c,1,a,b,d); }
 APART void ev(Core *c, uint8_t b, uint8_t d) { event(c,0,b,d); }
 APART void ev0(Core *c, uint8_t d) { ev(c,0,d); }
+/* A reply of one sub-code and a block of memory. */
+APART static void send_block(Core *c, uint8_t op, uint8_t sub, const void *data, unsigned length) { send_prefixed(c,op,&sub,1,data,length); }
 static void send_text(Core *c, uint8_t op, const char *text) {
     unsigned length=0;
     while(length<64 && text[length]) ++length;
@@ -745,14 +759,14 @@ static void bus_send_raw(Core *c, const uint8_t *data, unsigned n, bool from_hos
 static void bus_send(Core *c, const uint8_t *data, unsigned n) { bus_send_raw(c,data,n,true); }
 static uint16_t sat16(uint32_t v) { return v>UINT16_MAX ? UINT16_MAX : (uint16_t)v; }
 static void send_health(Core *c) {
-    const Health *h=&c->health;
-    uint32_t up=c->now/1000;
-    uint16_t dropped=sat16(c->dropped), bad=sat16(c->bad_frames);
-#define TWO(v) (uint8_t)((v)>>8), (uint8_t)(v)
-    const uint8_t report[]={1, h->reset_cause, h->storage, (uint8_t)c->power, TWO(h->boots), TWO(h->faults),
-        TWO(h->stack_free), TWO(up>>16), TWO(up), TWO(dropped), TWO(bad),
-        c->trial[0], c->trial[1], c->trial[2], c->trial[3]};
-#undef TWO
+    static const uint16_t first[]={
+        FIELD(AS_16,health.boots), FIELD(AS_16,health.faults), FIELD(AS_16,health.stack_free) };
+    static const uint16_t then[]={
+        FIELD(AS_CAP16,dropped), FIELD(AS_CAP16,bad_frames),
+        FIELD(AS_8,trial[0]), FIELD(AS_8,trial[1]), FIELD(AS_8,trial[2]), FIELD(AS_8,trial[3]) };
+    uint8_t report[22], *to=report;
+    *to++=1; *to++=c->health.reset_cause; *to++=c->health.storage; *to++=(uint8_t)c->power;
+    to=PACK(c,to,first); to=put_be32(to,c->now/1000); to=PACK(c,to,then);
     send(c,0xF0,report,sizeof report);
 }
 static bool stale(const Core *c) {
@@ -777,7 +791,7 @@ APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
     if(n<1) return;
     Policy *pol=&c->set.policy;
     if(p[0]==0) {
-        send_prefixed(c,0xF1,(uint8_t[]){0},1,pol,sizeof *pol);
+        send_block(c,0xF1,0,pol,sizeof *pol);
     } else if(p[0]==1 || p[0]==4) {
         Policy trial=*pol;
         bool single=p[0]==1;
@@ -803,14 +817,14 @@ APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         /* Explicit off also cancels a mute parked temporarily for reversing tones. */
         if(c->user_muted!=(bool)p[1]) mute_toggle(c);
         else if(!p[1]) c->mute_kept=false;
-        send2(c,0xF1,5,p[1]);
+        send(c,0xF1,p,2);
     } else if(p[0]==6 && n==4) {
         /* Host-reported vehicle state bridge: flags, speed_kmh, illum_pct. */
         bool prev_door=c->veh_host_flags&VEH_DOOR_DRIVER;
         c->veh_host_flags=p[1]; c->veh_speed_kmh=p[2]; c->veh_illum_pct=p[3];
         c->veh_host_at=c->now; c->veh_host_valid=true;
         if(!prev_door && (p[1]&VEH_DOOR_DRIVER)) power_on_door(c);
-        send(c,0xF1,(uint8_t[]){6,p[1],p[2],p[3]},4);
+        send(c,0xF1,p,4);
     } else if(p[0]==2 && n==2 && p[1]<=150) {
         bool hot=pol->overtemp_c && p[1]>=pol->overtemp_c;
         if(hot && !c->overtemp) {
@@ -824,34 +838,39 @@ APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
     } else if(p[0]==3 && n>=5 && p[4]<=100) {
         for(unsigned i=0;i<3;++i) put(c,&pol->rgb[i],p[1+i]>254 && p[1+i]!=NONE ? 254 : p[1+i]);
         put(c,&pol->rgb_night_pct,p[4]);
-        send(c,0xF1,(uint8_t[]){3,pol->rgb[0],pol->rgb[1],pol->rgb[2],pol->rgb_night_pct},5);
+        _Static_assert(offsetof(Policy,rgb_night_pct)==offsetof(Policy,rgb)+3,"sent as one block");
+        send_block(c,0xF1,3,pol->rgb,4);
     } else send3(c,0xF1,0xFF,p[0],NONE);
 }
+static uint32_t hardware_baud(const Core *c) { return c->health.bus_hw_baud ? c->health.bus_hw_baud : c->out.baud; }
 APART static void send_diag(Core *c) {
     uint8_t dig_in=(uint8_t)((c->acc ? 1 : 0)|(c->reverse ? 2 : 0)|(c->handbrake ? 4 : 0)
         |(c->out.mute==PIN_HIGH ? 8 : 0));       /* The second mute, for which dig_out has no room. */
-    uint8_t dig_out=(uint8_t)((c->out.supply==PIN_HIGH ? 1 : 0)|(c->out.host_power==PIN_HIGH ? 2 : 0)
-        |(c->out.panel==PIN_HIGH ? 4 : 0)|(c->out.acc_out==PIN_HIGH ? 8 : 0)
-        |(c->out.fan==PIN_HIGH ? 16 : 0)|(c->out.unmute==PIN_HIGH ? 32 : 0)
-        |(c->out.amp==PIN_HIGH ? 64 : 0)|(c->out.antenna==PIN_HIGH ? 128 : 0));
-    const Health *h=&c->health;
-    uint32_t hw_baud=h->bus_hw_baud ? h->bus_hw_baud : c->out.baud;
-    uint16_t baud100=(uint16_t)(hw_baud/100u);
-    uint8_t d[58+AUDIO_DIAG-1], *to=d;
-#define LOW(v) (uint8_t)((v)>255u ? 255u : (v))
-    *to++=1; *to++=c->in.supply; *to++=c->in.light; *to++=c->in.panel[0]; *to++=c->in.panel[1]; *to++=c->in.knob;
-    for(unsigned i=0;i<CHANNELS;++i) *to++=c->in.steering[i];
-    *to++=dig_in; *to++=dig_out; *to++=c->out.backlight; *to++=c->soc_temp;
-    to=put_be16(to,h->bus_errors); to=put_be16(to,c->bus_rx_bytes); to=put_be16(to,c->bus_tx_bytes);
-    *to++=LOW(h->bus_ore); *to++=LOW(h->bus_fe); *to++=LOW(h->bus_ne); *to++=LOW(h->bus_ovf);
-    to=put_be16(to,baud100);
+    static const uint8_t pins[]={
+        offsetof(Outputs,supply), offsetof(Outputs,host_power), offsetof(Outputs,panel), offsetof(Outputs,acc_out),
+        offsetof(Outputs,fan), offsetof(Outputs,unmute), offsetof(Outputs,amp), offsetof(Outputs,antenna) };
+    uint8_t dig_out=0;
+    for(unsigned i=0;i<sizeof pins;++i)
+        if(*(const Pin *)(const void *)((const uint8_t *)&c->out+pins[i])==PIN_HIGH) dig_out|=(uint8_t)(1u<<i);
+    static const uint16_t inputs[]={
+        FIELD(AS_8,in.supply), FIELD(AS_8,in.light), FIELD(AS_8,in.panel[0]), FIELD(AS_8,in.panel[1]), FIELD(AS_8,in.knob) };
+    static const uint16_t counts[]={
+        FIELD(AS_8,out.backlight), FIELD(AS_8,soc_temp),
+        FIELD(AS_16,health.bus_errors), FIELD(AS_LOW16,bus_rx_bytes), FIELD(AS_LOW16,bus_tx_bytes),
+        FIELD(AS_CAP8,health.bus_ore), FIELD(AS_CAP8,health.bus_fe), FIELD(AS_CAP8,health.bus_ne), FIELD(AS_CAP8,health.bus_ovf) };
     /* Appended later. Readers of the first 29 bytes are not affected. */
-    to=put_be16(to,h->bus_ore); to=put_be16(to,h->bus_fe); to=put_be16(to,h->bus_ne); to=put_be16(to,h->bus_ovf);
-    to=put_be32(to,c->bus_rx_bytes); to=put_be32(to,c->bus_tx_bytes); to=put_be32(to,c->bus_sent);
-    to=put_be16(to,c->bus_rx_dropped); to=put_be16(to,c->bus_tx_dropped); to=put_be16(to,c->bus_bad);
-    *to++=h->bus_tx_on; *to++=c->set.gain; *to++=c->mute_reason;
+    static const uint16_t more[]={
+        FIELD(AS_16,health.bus_ore), FIELD(AS_16,health.bus_fe), FIELD(AS_16,health.bus_ne), FIELD(AS_16,health.bus_ovf),
+        FIELD(AS_32,bus_rx_bytes), FIELD(AS_32,bus_tx_bytes), FIELD(AS_32,bus_sent),
+        FIELD(AS_16,bus_rx_dropped), FIELD(AS_16,bus_tx_dropped), FIELD(AS_16,bus_bad),
+        FIELD(AS_8,health.bus_tx_on), FIELD(AS_8,set.gain), FIELD(AS_8,mute_reason) };
+    uint8_t d[58+AUDIO_DIAG-1], *to=d;
+    *to++=1; to=PACK(c,to,inputs);
+    for(unsigned i=0;i<CHANNELS;++i) *to++=c->in.steering[i];
+    *to++=dig_in; *to++=dig_out; to=PACK(c,to,counts);
+    to=put_be16(to,hardware_baud(c)/100u);
+    to=PACK(c,to,more);
     audio_diag(c,to);                            /* Bytes 58..69 of the frame. */
-#undef LOW
     send(c,0xF2,d,sizeof d);
 }
 APART static void send_blackbox(Core *c, bool wide) {
@@ -907,12 +926,11 @@ APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
         h->bus_errors=h->bus_ore=h->bus_fe=h->bus_ne=h->bus_ovf=h->bus_dma_hwm=0;
         c->bus_rx_bytes=c->bus_tx_bytes=c->bus_sent=0;
         c->bus_rx_frames=c->bus_valid_frames=c->bus_tx_frames=0;
-        c->bus_rx_dropped=c->bus_rx_dropped_bytes=c->bus_tx_dropped=c->bus_tx_swd_dropped=c->bus_bad=0;
-        c->bus_auto_acks=c->bus_dedup_dropped=c->bus_filtered_dropped=c->bus_tx_hwm=0;
-        c->bus_base[0]=c->bus_base[1]=c->bus_base[2]=c->bus_base[3]=0;
-        c->bus_drop_base[0]=c->bus_drop_base[1]=c->bus_bad_base=0;
+        /* The 16-bit counts from bus_rx_dropped to bus_probe_fe0. A running probe compares with the last. */
+        _Static_assert(offsetof(Core,rtc_ms)-offsetof(Core,bus_rx_dropped)==17*sizeof(uint16_t),"only bus counts in between");
+        for(unsigned i=0;i<17*sizeof(uint16_t);++i) ((uint8_t *)c)[offsetof(Core,bus_rx_dropped)+i]=0;
         c->bus_fe_logged=c->bus_drop_logged=c->bus_bad_logged=false;
-        c->bus_probe_valid0=0; c->bus_probe_fe0=0;      /* A running probe compares with these. */
+        c->bus_probe_valid0=0;
         c->bus_baud_mismatch=false; c->bus_lost=false; c->bus_clear=true;
         send2(c,0xF4,3,0);
     } else if(p[0]==4 && n==5 && !c->confirm_request) {
@@ -925,22 +943,20 @@ APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
             send2(c,0xF4,4,2);
         }
     } else if(p[0]==5 && n==1) {
-        const Health *h=&c->health;
+        static const uint16_t fault[]={
+            FIELD(AS_32,health.image_id), FIELD(AS_8,health.reset_flags), FIELD(AS_8,health.fault_ipsr), FIELD(AS_32,health.fault_sp),
+            FIELD(AS_16,health.uart_ore), FIELD(AS_16,health.uart_fe), FIELD(AS_16,health.uart_ovf) };
+        static const uint16_t rest[]={ FIELD(AS_8,overtemp), FIELD(AS_8,save_failures), FIELD(AS_16,saves) };
         uint8_t status[22], *to=status;
-        *to++=5;
-        to=put_be32(to,h->image_id);
-        *to++=h->reset_flags; *to++=h->fault_ipsr;
-        to=put_be32(to,h->fault_sp);
-        to=put_be16(to,h->uart_ore); to=put_be16(to,h->uart_fe); to=put_be16(to,h->uart_ovf);
+        *to++=5; to=PACK(c,to,fault);
         *to++=!c->set.policy.fan_on_c ? 0 : stale(c) ? 2 : 1;
-        *to++=c->overtemp; *to++=c->save_failures;
-        to=put_be16(to,c->saves);
+        to=PACK(c,to,rest);
         send(c,0xF4,status,(unsigned)(to-status));
     } else if(p[0]==8 && n==1) {
         /* The stored settings as they are in memory, macros excluded (F4 06 has those). */
-        send_prefixed(c,0xF4,(uint8_t[]){8},1,&c->set,offsetof(Settings,macros));
+        send_block(c,0xF4,8,&c->set,offsetof(Settings,macros));
     } else if(FEATURE_MACROS && p[0]==6 && n==1) {
-        send_prefixed(c,0xF4,(uint8_t[]){6},1,c->set.macros,sizeof c->set.macros);
+        send_block(c,0xF4,6,c->set.macros,sizeof c->set.macros);
     } else if(FEATURE_MACROS && p[0]==7 && n==6 && p[1]<MACROS) {
         Macro m={p[2],p[3],p[4],p[5]};
         bool valid=macro_valid(&m);
@@ -954,7 +970,7 @@ APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
         audio_stats(c,data);
         send(c,0xF4,data,sizeof data);
     } else if(p[0]==11 && n==1) {
-        send_prefixed(c,0xF4,(uint8_t[]){11},1,&c->set.audio,sizeof c->set.audio);
+        send_block(c,0xF4,11,&c->set.audio,sizeof c->set.audio);
     } else if(p[0]==12) {
         AudioOptions wanted;
         bool valid=n==1+sizeof wanted;
@@ -984,10 +1000,14 @@ static bool veh_moving(const Core *c) {
     return (c->veh_host_flags&VEH_MOVING) || c->veh_speed_kmh;
 }
 APART static void send_can_status(Core *c) {
-    const Health *h=&c->health;
-    const CanConfig *cc=&c->set.can_cfg;
-    uint32_t hw_baud=h->bus_hw_baud ? h->bus_hw_baud : c->out.baud;
-    uint32_t req_baud=baud_of(c->set.baud);
+    static const uint16_t setup[]={ FIELD(AS_8,set.protocol[0]), FIELD(AS_8,set.protocol[1]), FIELD(AS_8,set.can_opt) };
+    static const uint16_t line[]={
+        FIELD(AS_8,set.can_cfg.profile), FIELD(AS_8,bus_det_profile), FIELD(AS_8,set.can_cfg.uart_mode),
+        FIELD(AS_8,set.can_cfg.auto_ack_ms), FIELD(AS_8,set.can_cfg.flags) };
+    static const uint16_t counts[]={
+        FIELD(AS_32,bus_rx_frames), FIELD(AS_32,bus_tx_frames), FIELD(AS_16,bus_auto_acks), FIELD(AS_16,bus_rx_dropped_bytes),
+        FIELD(AS_16,bus_tx_swd_dropped), FIELD(AS_16,bus_dedup_dropped), FIELD(AS_16,bus_filtered_dropped),
+        FIELD(AS_16,health.bus_dma_hwm), FIELD(AS_16,bus_tx_hwm) };
     uint8_t st=(uint8_t)((c->bus_baud_mismatch ? 1 : 0)|(c->bus_lost ? 2 : 0)|(c->bus_tap_mask ? 4 : 0)
         |(c->veh_host_valid ? 8 : 0)|(veh_moving(c) ? 16 : 0)|(c->can_reverse || (c->veh_host_flags&VEH_REVERSE) ? 32 : 0)
         |(c->can_night || (c->veh_host_flags&VEH_NIGHT) ? 64 : 0)
@@ -995,16 +1015,10 @@ APART static void send_can_status(Core *c) {
     uint16_t rx_age=c->bus_ever_rx ? sat16(age(c,c->bus_last)) : UINT16_MAX;
     uint16_t val_age=c->bus_rx_frames ? sat16(age(c,c->bus_last_valid)) : UINT16_MAX;
     uint8_t d[55], *to=d;
-    *to++=0; *to++=c->set.protocol[0]; *to++=c->set.protocol[1]; *to++=c->set.can_opt;
-    to=put_be32(to,hw_baud); to=put_be32(to,req_baud);
-    *to++=(uint8_t)(c->baud_hold ? 1 : 0);
-    *to++=cc->profile; *to++=c->bus_det_profile; *to++=cc->uart_mode;
-    *to++=cc->auto_ack_ms; *to++=cc->flags; *to++=st;
-    to=put_be32(to,c->bus_rx_frames); to=put_be32(to,c->bus_tx_frames);
-    to=put_be16(to,c->bus_auto_acks); to=put_be16(to,c->bus_rx_dropped_bytes);
-    to=put_be16(to,c->bus_tx_swd_dropped); to=put_be16(to,c->bus_dedup_dropped);
-    to=put_be16(to,c->bus_filtered_dropped); to=put_be16(to,h->bus_dma_hwm);
-    to=put_be16(to,c->bus_tx_hwm); to=put_be16(to,rx_age); to=put_be16(to,val_age);
+    *to++=0; to=PACK(c,to,setup);
+    to=put_be32(to,hardware_baud(c)); to=put_be32(to,baud_of(c->set.baud));
+    *to++=c->baud_hold; to=PACK(c,to,line); *to++=st;
+    to=PACK(c,to,counts); to=put_be16(to,rx_age); to=put_be16(to,val_age);
     *to++=c->bus_last_len;
     for(unsigned i=0;i<8;++i) *to++=c->bus_last_frame[i];
     *to++=0;                                     /* Reserved. Readers expect 56 bytes. */
@@ -1943,9 +1957,10 @@ static bool is_night(const Core *c) {
            (c->veh_host_flags&VEH_NIGHT) || (c->rtc_set && in_window(c));
 }
 static bool in_window(const Core *c) {
-    unsigned now=(unsigned)c->rtc[3]*60u+c->rtc[4];
-    unsigned start=(unsigned)c->set.window[0]*60u+c->set.window[1];
-    unsigned end=(unsigned)c->set.window[2]*60u+c->set.window[3];
+    /* Hour and minute as one number. They only need to compare in the right order. */
+    unsigned now=(unsigned)c->rtc[3]<<8|c->rtc[4];
+    unsigned start=(unsigned)c->set.window[0]<<8|c->set.window[1];
+    unsigned end=(unsigned)c->set.window[2]<<8|c->set.window[3];
     if(start==end) return false;
     return start<end ? (now>=start && now<end) : (now>=start || now<end);
 }

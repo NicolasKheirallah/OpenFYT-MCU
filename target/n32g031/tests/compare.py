@@ -355,13 +355,6 @@ ACCEPTED = {
     'host power cycle': (r'(audio )?A13=1 (at|edge) \d+/\d+ ms', 'the line shared with the debug port is driven 1.3 s earlier'),
 }
 
-# The original sends its clock, 0D with six bytes, once after a full power cycle of the host.
-ACCEPTED.update({name + ' after host power cycle': (r"frames only in original: \['0d00000000001c'\]; only here: \[\]",
-                                                   'no clock is kept here, so none is reported')
-                 for name in ('antenna', 'amplifier', 'handbrake')})
-ACCEPTED.update({name + ' over host power cycle': (r"frames only in original: \['0d000000000019'\]; only here: \[\]",
-                                                  'no clock is kept here, so none is reported')
-                 for name in ('host panel kept', 'host panel, second pair')})
 ACCEPTED['host agrees but never finishes'] = (r'final pins A14 None/0',
     'the line to the vehicle adapter rests low while everything is off, so that it does not feed the adapter')
 ACCEPTED['audio mute kept over a restart'] = ACCEPTED['cmd init']
@@ -378,8 +371,7 @@ ACCEPTED['ignition back while settling'] = (r'audio edge sequence differs \(14/1
 ACCEPTED['wake without key pulse'] = (r'audio (F0|F1|A12|A13|B13)(=[01] edge| width) \d+/\d+ ms',
     'the original wakes about 1 s later when the ignition returns during sleep')
 ACCEPTED['host panel, state request again'] = ACCEPTED['cmd init']
-ACCEPTED.update({name: (r'audio frame sequence differs', 'the original sends the idle and call replies twice')
-                 for name in ('idle notice', 'idle notice over a call', 'idle notice while suspended', 'call twice')})
+ACCEPTED['call twice'] = (r'audio frame sequence differs', 'the original sends the idle and call replies twice')
 ACCEPTED['cmd touch'] = (r'A11 burst at 102/\d ms', 'the code is sent at once; the original waits about 0.1 s')
 
 

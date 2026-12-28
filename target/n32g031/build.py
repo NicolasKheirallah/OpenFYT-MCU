@@ -63,12 +63,15 @@ def toolchain(compiler):
     library = subprocess.run([*command, '-print-libgcc-file-name'], check=True, capture_output=True,
                              text=True).stdout.strip()
     # Without this flag GCC may turn the loop inside memcpy in lib.c into a call to memcpy.
-    # The others only save flash, about 1.8 KB.
+    # The others only save flash, about 2 KB. They were picked for GCC 13, which CI uses and which needs
+    # the most room: measure again there after an upgrade.
     return command, '-Os', ['-fno-lto', '-fno-tree-loop-distribute-patterns', '-fno-inline-functions-called-once',
                             '-fipa-pta', '-fno-jump-tables', '-fno-tree-forwprop', '-fno-if-conversion',
-                            '-fno-forward-propagate', '-fno-partial-inlining', '-fno-ipa-cp',
-                            '-fno-move-loop-invariants', '-fno-tree-dominator-opts', '-fno-reorder-blocks',
-                            '-fno-tree-loop-optimize'], [library]
+                            '-fno-partial-inlining', '-fno-ipa-cp', '-fno-move-loop-invariants',
+                            '-fno-tree-dominator-opts', '-fno-reorder-blocks', '-fno-tree-loop-optimize',
+                            '-fno-tree-ccp', '-fno-code-hoisting', '-fno-tree-tail-merge', '-fno-schedule-insns2',
+                            '-fno-tree-slsr', '-fno-tree-loop-im', '--param=max-crossjump-edges=1000',
+                            '--param=max-completely-peeled-insns=0'], [library]
 
 
 def flatten(elf):

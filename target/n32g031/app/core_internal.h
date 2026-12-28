@@ -1,8 +1,9 @@
 #ifndef OPENFYT_CORE_INTERNAL_H
 #define OPENFYT_CORE_INTERNAL_H
 #include "core.h"
+#include <stddef.h>
 
-/* What core.c and power_mgr.c share with each other. Nothing else includes this. */
+/* What core.c, power_mgr.c and audio.c share with each other. Nothing else includes this. */
 /* Kept out of the caller, whose stack would otherwise hold the buffers of all of them at once. */
 #if defined(__GNUC__) || defined(__clang__)
 #define APART __attribute__((noinline))
@@ -34,6 +35,13 @@ enum {
     T_STEER = 30, T_PRESS = 40, T_PANEL_KEY = 25, T_LOW = 500, T_OK = 1200,
     T_SAVE = 2000, T_BUS_FLUSH = 6, T_SAVE_GAP = 10000, SAVE_RETRIES = 3, T_LIGHT = 100, LIGHT_NIGHT = 116, LIGHT_DAY = 140, BUS_BATCH = 21, BUS_BACKLOG = 128, BUS_TX_LIMIT = 896, T_FRAME = 100
 };
+
+/* One reply field: where it is in Core, and how it goes out. A list of these is far smaller than code. */
+enum { AS_8, AS_16, AS_32, AS_LOW16, AS_CAP16, AS_CAP8 };     /* The last three shorten: 32 to 16 bits, 32 to 16 and 16 to 8 with a limit. */
+#define FIELD(kind,member) (uint16_t)((kind)<<13|offsetof(Core,member))
+_Static_assert(sizeof(Core)<1u<<13,"FIELD has 13 bits for the place");
+#define PACK(c,to,list) core_pack(c,to,list,sizeof(list)/sizeof *(list))
+uint8_t *core_pack(const Core *c, uint8_t *to, const uint16_t *list, unsigned count);
 
 /* The adapter options in force: none in a build without them, whatever is stored. */
 static inline const CanConfig *can_cfg(const Core *c) {

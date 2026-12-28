@@ -57,7 +57,6 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 ### Smaller differences
 
 - When `7F` arrives within the first 3 s after ignition off, stock asks the host to suspend about 3 s after it recognized the ignition loss. OpenFYT asks 1.4 s after `7F`, 0.2 to 0.8 s sooner in the model.
-- When PB11 is released after `C6` already switched PC13 off, stock reports `01 00 12 00` once more. OpenFYT may leave this repeat out.
 - A second `01 00 00` gets the full state again. Stock stays silent.
 - After a silent host, stock spaces its retries further apart. OpenFYT makes the same number of retries, sooner.
 - The infrared words for `01 09 16`–`23` are copied from what stock emits. They have not been tried against a receiver.

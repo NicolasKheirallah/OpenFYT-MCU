@@ -16,7 +16,7 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 - **Idle and call replies** go out twice, as in stock.
 - **Opcodes `74` and `E4`** are still accepted without an effect. Their arguments are no longer stored, since nothing read them.
 - **`compare.py`** has 53 more scenarios for all of this.
-- **Size:** 47,152 bytes with Clang and 47,556 with GCC, against a limit of 48,128. More size options for both compilers in `build.py` make room for the additions.
+- **Size:** 46,824 bytes with Clang and 47,476 with the GCC 13 that CI uses, against a limit of 48,128. More size options for both compilers and status replies built from field tables make room for the additions. Leaving a part out frees 4,196 (`power`), 4,620 (`can`), 376 (`macros`) or 1,024 (`audio-log`) bytes with Clang, 10,248 in all.
 
 ### Fixed
 - **Battery protection with a power profile (host tests and emulator only). `STOCK` behaves as before, except as noted:**
