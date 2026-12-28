@@ -625,6 +625,14 @@ static void power_command(Core *c, uint8_t code) {
 static void idle_left(Core *c) { if(c->silent && c->sound_due && c->quiet_why==QUIET_SOURCE) sound(c,T_RADIO_NEXT); }
 /* The host's sound source. Reported when it changes. Choosing one ends standby. */
 /* In reverse the original leaves the source, standby and a soft off alone. */
+/* A trailing {NONE,0} keeps the table valid when OPENFYT_SOURCE_MUTE_TABLE is empty;
+ * 0xFF is the "no match" sentinel and falls through to the global duration. */
+static uint8_t source_mute_tenths(uint8_t code) {
+    static const uint8_t table[][2]={ OPENFYT_SOURCE_MUTE_TABLE {NONE,0} };
+    for(unsigned i=0;i<sizeof table/sizeof *table;++i)
+        if(table[i][0]!=NONE && table[i][0]==code) return table[i][1];
+    return 0xFF;
+}
 static void source(Core *c, uint8_t code) {
     if(c->reverse || (c->source==code && !c->standby)) return;
     if(code==0) { idle_reply(c); idle_reply(c); }
@@ -632,7 +640,9 @@ static void source(Core *c, uint8_t code) {
     /* The original reports the radio a little after leaving the idle source. */
     if(!c->source && code && code!=7) c->radio_at=c->now|1u;
     if(!code) { quiet_for(c,QUIET_SOURCE,T_RADIO_MUTE); } else idle_left(c);
-    if(c->set.audio.source_mute_10ms && code!=c->source) c->source_until=(c->now+c->set.audio.source_mute_10ms*10u)|1u;
+    uint8_t tenths=source_mute_tenths(code);
+    if(tenths==0xFF) tenths=c->set.audio.source_mute_10ms;
+    if(tenths && code!=c->source) c->source_until=(c->now+tenths*10u)|1u;
     c->source=code; ev(c,4,code);
     /* While the host stays idle the original keeps saying so. */
     c->idle_at=code ? 0 : (c->now+T_IDLE_FIRST)|1u;
@@ -1999,7 +2009,12 @@ void amp_drive(Core *c, bool on, uint8_t why) {
     c->amp_off_until=0; c->amp_off_host=false;
     if((c->out.amp==PIN_HIGH)==on) return;
     c->out.amp=on ? PIN_HIGH : PIN_LOW;
-    if(on) { c->amp_on_at=c->now; c->warm=true; }
+    if(on) {
+        c->amp_on_at=c->now; c->warm=true;
+#if OPENFYT_AMP_CYCLE_MAX > 0
+        audio_amp_cycle_edge(c);
+#endif
+    }
     else c->amp_off_at=c->now ? c->now : UINT32_MAX;
     if(!on && !c->booted && !c->audio.amp_starts) return;
     log_event(c,EVT_AMP,on ? AMP_ON : why);
@@ -2064,6 +2079,9 @@ APART static void outputs(Core *c) {
         bool wish=c->amp_want || ((pol->flags&POLICY_AMP_ALWAYS_ON) && !c->amp_explicit_off
             && on && c->alive && c->amp_session && !c->amp_due);
         /* It starts only with the unit up, and not too soon after it stopped. */
+#if OPENFYT_AMP_CYCLE_MAX > 0
+        audio_amp_cycle_gate(c,wish);
+#endif
         if(out->amp!=PIN_HIGH && !audio_amp_start_allowed(c)) wish=false;
         if(wish) amp_drive(c,true,0);
         else if(out->amp==PIN_HIGH) {

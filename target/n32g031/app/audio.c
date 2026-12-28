@@ -27,11 +27,66 @@ static uint32_t amp_rest_left(const Core *c) {
     uint32_t gone=core_age(c,c->amp_off_at);
     if(gone>0x40000000u) return 0;
     uint32_t rest=c->set.audio.amp_rest_ds*100u;
+#if OPENFYT_AMP_CYCLE_MAX > 0
+    if(c->audio.cycle_hold) {
+        rest+=OPENFYT_AMP_CYCLE_BACKOFF_MS;
+        if(rest>0x40000000u) rest=0x40000000u;
+    }
+#endif
     return gone<rest ? rest-gone : 0;
 }
+#if OPENFYT_AMP_CYCLE_MAX > 0
+enum { AMP_CYCLE_SLOTS=4 };
+static unsigned amp_cycle_limit(void) {
+    return OPENFYT_AMP_CYCLE_MAX<AMP_CYCLE_SLOTS ? OPENFYT_AMP_CYCLE_MAX : AMP_CYCLE_SLOTS;
+}
+/* Wrap-safe count of rising edges still inside the window. */
+static unsigned amp_cycle_recent(const Core *c) {
+    const AudioLog *a=&c->audio;
+    unsigned n=0;
+    for(unsigned i=0;i<a->cycle_count;++i) {
+        uint32_t gone=core_age(c,a->cycle_at[i]);
+        if(gone<=0x40000000u && gone<OPENFYT_AMP_CYCLE_WINDOW_MS) ++n;
+    }
+    return n;
+}
+static void amp_cycle_prune(Core *c) {
+    AudioLog *a=&c->audio;
+    uint8_t keep=0;
+    for(unsigned i=0;i<a->cycle_count;++i) {
+        uint32_t gone=core_age(c,a->cycle_at[i]);
+        if(gone<=0x40000000u && gone<OPENFYT_AMP_CYCLE_WINDOW_MS) a->cycle_at[keep++]=a->cycle_at[i];
+    }
+    a->cycle_count=keep;
+    if(a->cycle_hold && !amp_rest_left(c)) a->cycle_hold=false;
+}
+void audio_amp_cycle_edge(Core *c) {
+    AudioLog *a=&c->audio;
+    amp_cycle_prune(c);
+    if(a->cycle_count<AMP_CYCLE_SLOTS) ++a->cycle_count;
+    for(unsigned i=a->cycle_count-1;i>0;--i) a->cycle_at[i]=a->cycle_at[i-1];
+    a->cycle_at[0]=c->now;
+}
+void audio_amp_cycle_gate(Core *c, bool wish) {
+    AudioLog *a=&c->audio;
+    amp_cycle_prune(c);
+    if(a->cycle_count<amp_cycle_limit() || c->out.amp==PIN_HIGH) {
+        a->cycle_hold=false;
+        return;
+    }
+    if(!wish || a->cycle_hold || !audio_up(c) || !c->alive || !c->ready) return;
+    if(!c->amp_off_at) c->amp_off_at=c->now ? c->now : UINT32_MAX;
+    a->cycle_hold=true;
+    core_sat_inc16(&a->amp_blocked);
+}
+#endif
 bool audio_amp_resting(const Core *c) { return amp_rest_left(c)!=0; }
 bool audio_amp_start_allowed(const Core *c) {
-    return c->power==PWR_RUN && c->alive && c->ready && !c->amp_off_at && audio_up(c);
+    if(!(c->power==PWR_RUN && c->alive && c->ready && !c->amp_off_at && audio_up(c))) return false;
+#if OPENFYT_AMP_CYCLE_MAX > 0
+    if(amp_cycle_recent(c)>=amp_cycle_limit()) return false;
+#endif
+    return true;
 }
 uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
     const Policy *p=&c->set.policy;

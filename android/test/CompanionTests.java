@@ -164,6 +164,10 @@ public final class CompanionTests {
         audioControl();
         linkStateAndTransactions();
         effectiveReverse();
+        antiPopProfiles();
+        ampTimingWizard();
+        buzzerPatterns();
+        reverseProfiles();
         gpioOnlyBoundary();
         rejectsAndWarnings(goodStock);
         framing();
@@ -488,6 +492,183 @@ public final class CompanionTests {
         f2[57] = 0;
         f2[58] = 1;                                              // user_muted.
         assert !AudioData.canDuck(OpenFytProtocol.decodeDiag(f2), null);
+    }
+
+    /** Anti-pop profiles write only the nine existing fields, clamped to MCU bounds. */
+    private static void antiPopProfiles() {
+        assert Arrays.equals(AudioData.ANTIPOP_PROFILES, new String[]{"Stock", "Gentle", "Fast"});
+        assert AudioData.ANTIPOP_LIMITS.length == 9
+                && AudioData.ANTIPOP_POLICY_INDEX.length == 9 && AudioData.ANTIPOP_OPTIONS_INDEX.length == 9;
+        assert Arrays.equals(AudioData.antiPopValues("Stock"), new int[9]);
+        assert AudioData.antiPopValues("Unknown") == null && AudioData.antiPopPatch(null) == null;
+
+        int[] policy = OpenFytProtocol.Policy.defaults().raw;
+        policy[4] = 65; policy[6] = 30; policy[16] = 0x7F; policy[18] = 11;
+        int[] options = new int[AudioData.SIZE];
+        options[0] = 3; options[1] = 2; options[14] = 3; options[15] = 4; options[21] = 7;
+        for (String name : AudioData.ANTIPOP_PROFILES) {
+            int[] values = AudioData.antiPopValues(name);
+            for (int i = 0; i < values.length; i++) {
+                assert values[i] >= 0 && values[i] <= AudioData.ANTIPOP_LIMITS[i] : name + " field " + i;
+            }
+            int[][] patch = AudioData.antiPopPatch(name);
+            for (int i = 0; i < patch[0].length; i++)
+                assert patch[0][i] == -1 || i == 6 || i == 7 || i == 17 || i == 18;
+            for (int i = 0; i < patch[1].length; i++)
+                assert patch[1][i] == -1 || i == 16 || i == 17 || i == 18 || i == 19 || i == 20;
+            int[][] applied = AudioData.antiPopProfile(name, policy, options);
+            assert applied != null;
+            assert OpenFytProtocol.validatePolicyValues(applied[0]) == null && AudioData.check(applied[1]) == null;
+            assert applied[0][4] == 65 && applied[0][16] == 0x7F;
+            assert applied[1][0] == 3 && applied[1][1] == 2 && applied[1][21] == 7;
+            for (int i = 0; i < values.length; i++) {
+                int p = AudioData.ANTIPOP_POLICY_INDEX[i], o = AudioData.ANTIPOP_OPTIONS_INDEX[i];
+                if (p >= 0) assert applied[0][p] == values[i];
+                if (o >= 0) assert applied[1][o] == values[i];
+            }
+            // Coalesced field merge on a live baseline never writes untouched bytes.
+            int[] livePolicy = policy.clone(), liveOptions = options.clone();
+            livePolicy[0] = 70; livePolicy[1] = 80; liveOptions[17] = 40;
+            int[] mergedPolicy = AudioData.mergePatch(livePolicy, patch[0]);
+            int[] mergedOptions = AudioData.mergePatch(liveOptions, patch[1]);
+            assert OpenFytProtocol.validatePolicyValues(mergedPolicy) == null && AudioData.check(mergedOptions) == null;
+            assert mergedPolicy[0] == 70 && mergedPolicy[1] == 80;
+            assert mergedOptions[0] == 3 && mergedOptions[21] == 7;
+        }
+        // Stock restores all nine fields to zero while keeping everything else.
+        int[][] stock = AudioData.antiPopProfile("Stock", policy, options);
+        assert stock[0][6] == 0 && stock[0][7] == 0 && stock[0][17] == 0 && stock[0][18] == 0
+                && stock[1][16] == 0 && stock[1][17] == 0 && stock[1][18] == 0
+                && stock[1][19] == 0 && stock[1][20] == 0;
+    }
+
+    /** Seven-step wizard validation and sparse field patches. */
+    private static void ampTimingWizard() {
+        assert AudioData.AMP_TIMING_NAMES.length == 7 && AudioData.AMP_TIMING_FIELDS.length == 7
+                && AudioData.AMP_TIMING_POLICY.length == 7 && AudioData.AMP_TIMING_OPTIONS.length == 7;
+        assert Arrays.equals(AudioData.AMP_TIMING_MAX, new int[]{150, 150, 100, 255, 100, 50, 50});
+        int[] zero = new int[7], max = AudioData.AMP_TIMING_MAX.clone();
+        assert AudioData.validateAmpTiming(zero) == null && AudioData.validateAmpTiming(max) == null;
+        assert AudioData.validateAmpTiming(null) != null && AudioData.validateAmpTiming(new int[6]) != null;
+        for (int i = 0; i < max.length; i++) {
+            int[] low = max.clone(); low[i] = -1;
+            int[] high = max.clone(); high[i]++;
+            assert AudioData.validateAmpTiming(low).contains(AudioData.AMP_TIMING_FIELDS[i]);
+            assert AudioData.validateAmpTiming(high).contains(AudioData.AMP_TIMING_FIELDS[i]);
+            assert AudioData.ampTimingPatch(low) == null && AudioData.ampTimingPatch(high) == null;
+        }
+        int[] values = {65, 20, 20, 5, 4, 10, 5};
+        int[][] patch = AudioData.ampTimingPatch(values);
+        assert patch != null;
+        int[] policy = OpenFytProtocol.Policy.defaults().raw;
+        int[] options = new int[AudioData.SIZE];
+        options[21] = 9;
+        int[] mergedPolicy = AudioData.mergePatch(policy, patch[0]);
+        int[] mergedOptions = AudioData.mergePatch(options, patch[1]);
+        assert OpenFytProtocol.validatePolicyValues(mergedPolicy) == null && AudioData.check(mergedOptions) == null;
+        assert mergedPolicy[6] == 5 && mergedPolicy[7] == 4 && mergedPolicy[17] == 10 && mergedPolicy[18] == 5;
+        assert mergedOptions[18] == 20 && mergedOptions[19] == 65 && mergedOptions[20] == 20 && mergedOptions[21] == 9;
+        for (int i = 0; i < patch[0].length; i++) assert patch[0][i] == -1 || i == 6 || i == 7 || i == 17 || i == 18;
+        for (int i = 0; i < patch[1].length; i++) assert patch[1][i] == -1 || i == 18 || i == 19 || i == 20;
+    }
+
+    /** T_BEEP_AGAIN spacing, beep-off guard, AUDIO_BEEP_LONG/WARN flags and epoch cancellation. */
+    private static void buzzerPatterns() {
+        assert AudioData.BEEP_AGAIN_MS == 100 && AudioData.BEEP_PATTERN_GAP_MS >= AudioData.BEEP_AGAIN_MS;
+        assert AudioData.buzzerPulses("Confirm", 0) == 1;
+        assert AudioData.buzzerPulses("Double", 0) == 1 && AudioData.buzzerPulses("Double", AudioData.LONG_BEEP) == 2;
+        assert AudioData.buzzerPulses("Warning", 0) == 1 && AudioData.buzzerPulses("Warning", AudioData.WARN_BEEP) == 3;
+        assert AudioData.buzzerPulses("Unknown", 7) == 0;
+
+        byte[] f2 = diag(70, 0x10, 0);                             // f bit 4 = !beep_off -> buzzer on.
+        OpenFytProtocol.DiagSnapshot on = OpenFytProtocol.decodeDiag(f2);
+        OpenFytProtocol.DiagSnapshot off = OpenFytProtocol.decodeDiag(diag(70, 0, 0));
+        assert on != null && on.beepEnabled() && !AudioData.beepOff(on);
+        assert off != null && !off.beepEnabled() && AudioData.beepOff(off);
+        assert AudioData.beepOff(null) && AudioData.beepOff(OpenFytProtocol.decodeDiag(diag(58, 0x10, 0)));
+        for (byte[][] frames : new byte[][][]{AudioData.buzzerPatternFrames("Confirm", false, 0),
+                AudioData.buzzerPatternFrames("Double", false, AudioData.LONG_BEEP),
+                AudioData.buzzerPatternFrames("Warning", false, AudioData.WARN_BEEP)}) {
+            for (byte[] f : frames)
+                assert Arrays.equals(OpenFytProtocol.parseFrames(f).payloads.get(0), new byte[]{1, 0, 0x52});
+        }
+        assert AudioData.buzzerPatternFrames("Warning", true, AudioData.WARN_BEEP).length == 0;
+        assert AudioData.buzzerPatternFrames("Double", false, 0).length == 1;
+
+        final java.util.List<String> sent = new java.util.ArrayList<>();
+        final java.util.List<Integer> delays = new java.util.ArrayList<>();
+        final java.util.List<Integer> epochs = new java.util.ArrayList<>();
+        final java.util.List<Runnable> timers = new java.util.ArrayList<>();
+        final String[] status = new String[1];
+        final int[] epoch = {4};
+        AudioData.BuzzerSchedule.Port port = new AudioData.BuzzerSchedule.Port() {
+            public int epoch() { return epoch[0]; }
+            public boolean send(byte[] framed, int expected) {
+                if (expected != epoch[0]) return false;
+                byte[] p = OpenFytProtocol.parseFrames(framed).payloads.get(0);
+                sent.add(String.format("%02X %02X", p[1], p[2]));
+                return true;
+            }
+            public void later(Runnable task, int ms) { timers.add(task); delays.add(ms); }
+            public void status(String message) { status[0] = message; }
+        };
+        AudioData.BuzzerSchedule schedule = new AudioData.BuzzerSchedule(port);
+        assert !schedule.start("Warning", off, AudioData.WARN_BEEP) && sent.isEmpty();
+        assert status[0].contains("off");
+        assert !schedule.start("Warning", null, AudioData.WARN_BEEP) && sent.isEmpty();
+        assert schedule.start("Warning", on, AudioData.WARN_BEEP | AudioData.KEEP_BEEP);
+        int count = timers.size();
+        assert count == 3;
+        for (int i = 0; i < count; i++) {
+            assert i == 0 || delays.get(i) - delays.get(i - 1) >= AudioData.BEEP_AGAIN_MS;
+            timers.get(i).run();
+            epochs.add(epoch[0]);
+        }
+        assert sent.equals(java.util.Arrays.asList("00 52", "00 52", "00 52")) : sent;
+        assert status[0].contains("3 tones");
+
+        timers.clear(); sent.clear();
+        assert schedule.start("Double", on, AudioData.LONG_BEEP);
+        timers.get(0).run();
+        epoch[0]++;                                                // Disconnect or MCU restart invalidates queued pulses.
+        timers.get(1).run();
+        assert sent.size() == 1 && status[0].contains("link state changed");
+
+        timers.clear(); sent.clear();
+        assert schedule.start("Warning", on, AudioData.WARN_BEEP);
+        schedule.cancel();                                         // Explicit cancellation before any pulse.
+        for (Runnable t : timers) t.run();
+        assert sent.isEmpty();
+    }
+
+    /** Mutually exclusive reverse policies and companion focus preference. */
+    private static void reverseProfiles() {
+        assert Arrays.equals(AudioData.REVERSE_PROFILES,
+                new String[]{"Mute in reverse", "Focus ducking", "Unchanged playback"});
+        AudioData.ReverseProfile mute = AudioData.reverseProfile("Mute in reverse");
+        AudioData.ReverseProfile duck = AudioData.reverseProfile("Focus ducking");
+        AudioData.ReverseProfile none = AudioData.reverseProfile("Unchanged playback");
+        assert mute != null && mute.revMute && !mute.duck;
+        assert duck != null && !duck.revMute && duck.duck;
+        assert none != null && !none.revMute && !none.duck;
+        assert AudioData.reverseProfile("Bad") == null;
+
+        int[] base = OpenFytProtocol.Policy.defaults().raw;
+        base[16] = 0x7F;                                           // All policy flags set by other clients.
+        assert AudioData.reversePolicyFlags(base[16], true) == 0x7F;
+        assert AudioData.reversePolicyFlags(base[16], false) == 0x5F;
+        int[] sparse = AudioData.patch(OpenFytProtocol.POLICY_SIZE);
+        assert Arrays.stream(sparse).allMatch(v -> v == -1);
+        for (AudioData.ReverseProfile p : new AudioData.ReverseProfile[]{mute, duck, none}) {
+            int set = p.revMute ? OpenFytProtocol.POLICY_REV_MUTE : 0;
+            int mask = set | OpenFytProtocol.POLICY_REV_MUTE;
+            int[] live = base.clone();
+            live[16] = (live[16] & ~mask) | set;
+            assert ((live[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0) == p.revMute;
+            assert (live[16] & (0x7F & ~OpenFytProtocol.POLICY_REV_MUTE)) == (0x7F & ~OpenFytProtocol.POLICY_REV_MUTE);
+            assert OpenFytProtocol.validatePolicyValues(live) == null;
+            assert AudioData.mergePatch(live, sparse) != null;     // No options bytes touched.
+        }
     }
 
     /** AIP-025 / AIP-024: GPIO-only audio boundary and single manual F1 06 owner. */

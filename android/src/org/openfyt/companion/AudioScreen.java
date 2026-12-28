@@ -15,6 +15,10 @@ public final class AudioScreen {
         void onAudioRefresh();
         void onAudioApply(int[] baseline, int[] edited);
         void onAudioProfile(String name);
+        void onAntiPopProfile(String name);
+        void onAmpTiming(int[] values);
+        void onBuzzerPattern(String pattern);
+        void onReverseProfile(String name);
         void onAudioClearStats();
         void onAudioCopy(String report);
         void onAudioBackup();
@@ -41,8 +45,12 @@ public final class AudioScreen {
     private final LinearLayout applyBtn;
     private final M3Components.SliderRow sourceMute, rest, start, warm, reverseLag;
     private final M3Components.SwitchRow keepBeep, longBeep, warnBeep;
+    private final M3Components.FilterChip[] reverseChips;
+    private final TextView buzzerState, buzzerStatus;
+    private final AmpTimingWizard timingWizard;
     private OpenFytProtocol.DiagSnapshot diag;
     private int[] synced, policy;
+    private String reverseSelection = AudioData.REVERSE_PROFILES[2];
     /** Bytes of the former gain options. They acted on the panel's AVDD supply, so they are only passed through. */
     private final int[] retired = new int[AudioData.SOURCE_MUTE];
 
@@ -50,6 +58,10 @@ public final class AudioScreen {
         this.ctx = ctx;
         this.actions = actions;
         root = column();
+        timingWizard = new AmpTimingWizard(ctx, new AmpTimingWizard.Actions() {
+            @Override public void onApply(int[] values) { actions.onAmpTiming(values); }
+            @Override public String liveGates() { return liveGates(); }
+        });
 
         LinearLayout card = card("Why is there no sound?");
         why = body(card);
@@ -70,6 +82,17 @@ public final class AudioScreen {
         for (String name : new String[]{"No amplifier", "Factory amplifier", "External amplifier"})
             add(row, M3Components.outlinedButton(ctx, name, 0, v -> confirmProfile(name)));
 
+        card = card("Anti-pop sequencing");
+        TextView popWarning = body(card);
+        popWarning.setTextColor(M3Tokens.WARNING);
+        popWarning.setText("Named timing profiles set only the existing mute and amplifier delays. "
+                + "These are starting points, not measured on a vehicle: check the amplifier's turn-on and turn-off transients with a scope before relying on them.");
+        row = row(card);
+        for (String name : AudioData.ANTIPOP_PROFILES)
+            add(row, M3Components.outlinedButton(ctx, name, 0, v -> confirmAntiPop(name)));
+        row = row(card);
+        add(row, M3Components.tonalButton(ctx, "Amplifier timing wizard", 0, v -> timingWizard.start(wizardValues())));
+
         card = card("Sound options");
         warnings = body(card);
         warnings.setTextColor(M3Tokens.WARNING);
@@ -87,6 +110,28 @@ public final class AudioScreen {
         add(row, M3Components.outlinedButton(ctx, "Undo edits", 0, v -> { if (synced != null) load(synced); }));
         add(row, M3Components.outlinedButton(ctx, "Defaults", 0, v -> { if (synced != null) show(new int[AudioData.SIZE]); }));
 
+        card = card("Buzzer patterns");
+        body(card).setText("Plays the controller's existing short tone one, two or three times, at least 100 ms apart. "
+                + "Double needs 'Two beeps for a long press' and Warning needs 'Three beeps for high temperature' in Sound options; "
+                + "when the buzzer is off on the controller no tones are sent.");
+        buzzerState = body(card);
+        buzzerStatus = body(card);
+        row = row(card);
+        for (String name : AudioData.BUZZER_PATTERNS)
+            add(row, M3Components.outlinedButton(ctx, name, 0, v -> actions.onBuzzerPattern(name)));
+
+        card = card("Reverse audio");
+        body(card).setText("These three choices are mutually exclusive. Mute in reverse uses the MCU flag (also silences parking tones and navigation); "
+                + "Focus ducking asks Android players to duck in effective reverse (F2 reverse wire or F5 00 CAN reverse); "
+                + "Unchanged playback leaves both off.");
+        row = row(card);
+        reverseChips = new M3Components.FilterChip[AudioData.REVERSE_PROFILES.length];
+        for (int i = 0; i < reverseChips.length; i++) {
+            final String name = AudioData.REVERSE_PROFILES[i];
+            reverseChips[i] = new M3Components.FilterChip(ctx, name, i == 2, v -> confirmReverse(name));
+            add(row, reverseChips[i].root);
+        }
+
         card = card("Backup");
         body(card).setText("Copies the audio options and all policy values as text. Restore reads that text from the clipboard and asks first.");
         row = row(card);
@@ -102,6 +147,8 @@ public final class AudioScreen {
         add(row, M3Components.outlinedButton(ctx, "Clear counters", 0, v -> actions.onAudioClearStats()));
         updateDiag(null);
         disconnected();
+        ducking.onChange(this::syncReverseSelection);
+        syncReverseSelection();
     }
 
     private static String seconds(int tenths) { return String.format(Locale.US, "%.1f s", tenths / 10f); }
@@ -202,6 +249,7 @@ public final class AudioScreen {
     public void updatePolicy(int[] raw) {
         policy = raw;
         changed();
+        syncReverseSelection();
     }
 
     public void disconnected() {
@@ -225,7 +273,55 @@ public final class AudioScreen {
         why.setText("• " + String.join("\n• ", AudioData.why(d)));
         state.setText(d == null || !d.extendedAudio ? "" : d.gates() + "\n" + d.amplifier()
                 + " · " + d.storageStatus());
+        buzzerState.setText(d == null || !d.extendedAudio ? "Buzzer state unknown until F2 extended audio arrives."
+                : AudioData.beepOff(d) ? "Controller buzzer is off (F2 audio_flags bit 4 clear); patterns are suppressed."
+                : "Controller buzzer is on (F2 audio_flags bit 4 set).");
         changed();
+    }
+
+    String liveGates() {
+        return diag == null || !diag.extendedAudio ? "No fresh F2 extended audio diagnostics. Refresh first."
+                : diag.gates() + "\n" + diag.amplifier() + " · " + diag.storageStatus();
+    }
+
+    public OpenFytProtocol.DiagSnapshot diag() { return diag; }
+
+    public int[] policy() { return policy; }
+
+    int buzzerFlags() { return synced == null ? 0 : synced[AudioData.FLAGS]; }
+
+    void setBuzzerStatus(String message) { buzzerStatus.setText(message); }
+
+    void cancelBuzzer() { buzzerStatus.setText("Buzzer pattern cancelled."); }
+
+    /** Reflects a verified reverse profile in the existing focus preference and the 3-way selector. */
+    public void setReverseProfile(String name) {
+        AudioData.ReverseProfile profile = AudioData.reverseProfile(name);
+        if (profile == null) return;
+        ducking.setEnabled(profile.duck);
+        reverseSelection = name;
+        syncReverseSelection();
+    }
+
+    private void syncReverseSelection() {
+        if (reverseChips == null) return;
+        boolean revMute = policy != null && policy.length > 16
+                && (policy[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0;
+        ducking.setAvailable(!revMute);
+        int selected = revMute ? 0 : ducking.enabled() ? 1 : 2;
+        reverseSelection = AudioData.REVERSE_PROFILES[selected];
+        for (int i = 0; i < reverseChips.length; i++) reverseChips[i].setSelected(ctx, i == selected);
+    }
+
+    private int[] wizardValues() {
+        int[] v = new int[AudioData.AMP_TIMING_MAX.length];
+        for (int i = 0; i < v.length; i++) {
+            int idx = AudioData.AMP_TIMING_POLICY[i];
+            if (idx >= 0 && policy != null && policy.length > idx) v[i] = policy[idx];
+            idx = AudioData.AMP_TIMING_OPTIONS[i];
+            if (idx >= 0 && synced != null && synced.length > idx) v[i] = synced[idx];
+        }
+        return v;
     }
 
     public void updateTrace(List<AudioData.Entry> list) { history.setText(AudioData.timeline(list)); }
@@ -251,6 +347,29 @@ public final class AudioScreen {
                         + "Copy a backup first if you want to go back.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Use it", (d, w) -> actions.onAudioProfile(name)).show();
+    }
+
+    private void confirmAntiPop(String name) {
+        new AlertDialog.Builder(ctx).setTitle("Anti-pop profile · " + name)
+                .setMessage("Sets only the nine existing mute and amplifier sequencing fields on the controller, "
+                        + "keeping all other policy and audio values. The timings are starting points, not measured on a vehicle; "
+                        + "verify the amplifier's transients before relying on them. Copy a backup first if you want to go back.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Use it", (d, w) -> actions.onAntiPopProfile(name)).show();
+    }
+
+    private void confirmReverse(String name) {
+        if (name.equals(reverseSelection)) return;
+        new AlertDialog.Builder(ctx).setTitle("Reverse audio · " + name)
+                .setMessage(name.equals(AudioData.REVERSE_PROFILES[0])
+                        ? "Turns on the controller's mute in reverse (F1 policy bit 5) and turns off companion focus ducking. "
+                            + "Parking tones and navigation through the speakers are muted too."
+                        : name.equals(AudioData.REVERSE_PROFILES[1])
+                        ? "Turns off the controller's mute in reverse and turns on companion transient focus ducking "
+                            + "for effective reverse. Players may lower volume, pause or ignore the request."
+                        : "Turns off both the controller's mute in reverse and companion focus ducking.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Use it", (d, w) -> actions.onReverseProfile(name)).show();
     }
 
     private void confirmTest() {

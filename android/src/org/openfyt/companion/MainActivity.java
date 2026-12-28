@@ -78,6 +78,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private DashboardScreen dashboardScreen;
     private PolicyScreen policyScreen;
     private AudioScreen audioScreen;
+    private BuzzerPatternScheduler buzzer;
     private AudioControl audio;
     private BlackboxScreen blackboxScreen;
     private UpdaterScreen updaterScreen;
@@ -131,6 +132,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private void invalidateLinkWrites() {
         serial.invalidateWrites();
         diagSchedule.invalidate();
+        if (buzzer != null) buzzer.cancel();
+        if (audioScreen != null) audioScreen.cancelBuzzer();
     }
 
     private final Runnable livePoll = new Runnable() {
@@ -581,6 +584,42 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             }
 
             @Override
+            public void onAntiPopProfile(String name) {
+                int[][] patch = AudioData.antiPopPatch(name);
+                if (patch == null) return;
+                writeCoalescedPatch(patch[0], patch[1], 0, 0, null);
+            }
+
+            @Override
+            public void onAmpTiming(int[] values) {
+                String error = AudioData.validateAmpTiming(values);
+                if (error != null) {
+                    snackbar.show("Not applied. " + error, null, null);
+                    return;
+                }
+                int[][] patch = AudioData.ampTimingPatch(values);
+                writeCoalescedPatch(patch[0], patch[1], 0, 0, null);
+            }
+
+            @Override
+            public void onBuzzerPattern(String pattern) {
+                if (write != null || power.busy()) {
+                    snackbar.show("Wait for the current operation", null, null);
+                    return;
+                }
+                buzzer.play(pattern, audioScreen.diag(), audioScreen.buzzerFlags());
+            }
+
+            @Override
+            public void onReverseProfile(String name) {
+                AudioData.ReverseProfile profile = AudioData.reverseProfile(name);
+                if (profile == null) return;
+                int set = profile.revMute ? OpenFytProtocol.POLICY_REV_MUTE : 0;
+                writeCoalescedPatch(AudioData.patch(OpenFytProtocol.POLICY_SIZE), null,
+                        set, OpenFytProtocol.POLICY_REV_MUTE, () -> audioScreen.setReverseProfile(name));
+            }
+
+            @Override
             public void onAudioClearStats() { serial.send(AudioData.cmdStats(true)); }
 
             @Override
@@ -614,6 +653,18 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 boolean ok = serial.send(frame);
                 if (ok) ui.postDelayed(liveRefresh, 350);
                 return ok;
+            }
+        });
+        buzzer = new BuzzerPatternScheduler(new BuzzerPatternScheduler.Sender() {
+            @Override public int epoch() { return serial.epoch(); }
+            @Override public boolean send(byte[] framed, int expectedEpoch) {
+                return serial.send(framed, expectedEpoch, () -> serial.epoch() == expectedEpoch, () -> {
+                    if (alive) ui.post(buzzer::cancel);
+                });
+            }
+            @Override public void status(String message) {
+                audioScreen.setBuzzerStatus(message);
+                snackbar.show(message, null, null);
             }
         });
 
@@ -890,6 +941,34 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         coalescePolicy = policy;
         coalesceOptions = options;
+        sparseCoalesce = false;
+        coalescePolicy16Set = coalescePolicy16Clear = 0;
+        coalesceDone = null;
+        baselinePolicy = baselineOptions = null;
+        stage = Stage.READ_POLICY;
+        write = Write.COALESCE;
+        desired = null;
+        awaitingAck = checking = false;
+        request(OpenFytProtocol.cmdPolicyGet());
+    }
+
+    /**
+     * Applies sparse field patches (and an optional POLICY_REV_MUTE bit delta) on top of the
+     * freshly read policy and options through the verified coalesced transaction (AIP-023).
+     * Only changed bytes are written, and both RAM read-backs are verified.
+     */
+    private void writeCoalescedPatch(int[] policyPatch, int[] optionsPatch,
+                                     int policy16Set, int policy16Clear, Runnable onVerified) {
+        if (power.busy() || write != null) {
+            snackbar.show("Wait for the current operation", null, null);
+            return;
+        }
+        coalescePolicy = policyPatch;
+        coalesceOptions = optionsPatch;
+        sparseCoalesce = true;
+        coalescePolicy16Set = policy16Set;
+        coalescePolicy16Clear = policy16Clear;
+        coalesceDone = onVerified;
         baselinePolicy = baselineOptions = null;
         stage = Stage.READ_POLICY;
         write = Write.COALESCE;
@@ -902,6 +981,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private enum Stage { READ_POLICY, READ_OPTIONS, WRITE_POLICY, WRITE_OPTIONS, VERIFY_POLICY, VERIFY_OPTIONS }
     private int[] audioBaseline, nextAudio;
     private int[] coalescePolicy, coalesceOptions, baselinePolicy, baselineOptions;
+    private boolean sparseCoalesce;
+    private int coalescePolicy16Set, coalescePolicy16Clear;
+    private Runnable coalesceDone;
     private Stage stage;
     private boolean readbackPolicyOk, readbackOptionsOk;
     private String pendingProfile;
@@ -925,6 +1007,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         nextAudio = null;
         pendingProfile = null;
         coalescePolicy = coalesceOptions = baselinePolicy = baselineOptions = null;
+        sparseCoalesce = false;
+        coalescePolicy16Set = coalescePolicy16Clear = 0;
+        coalesceDone = null;
         stage = null;
         if (message != null) snackbar.show(message, null, null);
     }
@@ -1125,6 +1210,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             if (pendingProfile != null) {
                 targetPolicy = AudioData.profilePolicy(pendingProfile, baselinePolicy);
                 targetOptions = AudioData.profileOptions(pendingProfile);
+            } else if (sparseCoalesce) {
+                targetPolicy = AudioData.mergePatch(baselinePolicy, coalescePolicy);
+                targetOptions = AudioData.mergePatch(baselineOptions, coalesceOptions);
+                if (targetPolicy != null && (coalescePolicy16Set != 0 || coalescePolicy16Clear != 0)) {
+                    int mask = coalescePolicy16Set | coalescePolicy16Clear;
+                    targetPolicy[16] = (targetPolicy[16] & ~mask) | coalescePolicy16Set;
+                }
             }
             int powerHyst = power.current != null ? power.current.b[20] : 0;
             if (targetPolicy != null) {
@@ -1165,6 +1257,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         if (stage == Stage.VERIFY_OPTIONS) {
             readbackOptionsOk = coalesceOptions == null || Arrays.equals(currentOptions, coalesceOptions);
             if (readbackOptionsOk) audioScreen.load(currentOptions);
+            // Only a fully verified RAM read-back of both policy and options may commit UI-side intent.
+            if (readbackPolicyOk && readbackOptionsOk && coalesceDone != null) coalesceDone.run();
             finishWrite(AudioData.verification(readbackPolicyOk, readbackOptionsOk, flashState()));
             return true;
         }
@@ -1278,6 +1372,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     protected void onDestroy() {
         alive = false;
+        if (buzzer != null) buzzer.cancel();
         if (audio != null) audio.reset();
         autoPoll = false;
         benchKeepAlive = false;

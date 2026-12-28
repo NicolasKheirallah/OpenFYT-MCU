@@ -24,6 +24,7 @@ final class ReverseDucking {
     private boolean attempted;
     private OpenFytProtocol.DiagSnapshot diag;
     private OpenFytProtocol.CanStatus can;
+    private Runnable onChange;
 
     ReverseDucking(Context context, TextView status) {
         this.status = status;
@@ -35,11 +36,34 @@ final class ReverseDucking {
                         status.setText("Waiting for fresh diagnostics");
                         ui.postDelayed(expire, 3500);
                     } else stop();
+                    if (onChange != null) onChange.run();
                 });
         status.setText("Off");
     }
 
     android.view.View view() { return toggle.root; }
+
+    /** Lets the reverse profile selector drive the existing focus preference, and vice versa. */
+    void onChange(Runnable callback) { onChange = callback; }
+
+    boolean enabled() { return toggle.isChecked(); }
+
+    /** Disables the focus preference while MCU mute-in-reverse is active, keeping the choices exclusive. */
+    void setAvailable(boolean available) {
+        toggle.root.setEnabled(available);
+        toggle.toggle.setEnabled(available);
+        if (!available) stop();
+    }
+
+    void setEnabled(boolean enabled) {
+        if (enabled == toggle.isChecked()) return;
+        toggle.setCheckedQuiet(enabled);
+        if (enabled) {
+            status.setText("Waiting for fresh diagnostics");
+            ui.postDelayed(expire, 3500);
+            if (diag != null || can != null) evaluate();
+        } else stop();
+    }
 
     boolean active() { return held != null; }
 

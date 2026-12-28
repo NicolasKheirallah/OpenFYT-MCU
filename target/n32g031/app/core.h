@@ -4,6 +4,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Mirrored defaults for the opt-in macros documented in core_internal.h, so the
+ * AudioLog layout below sees them before core_internal.h is included. */
+#ifndef OPENFYT_AMP_CYCLE_MAX
+#define OPENFYT_AMP_CYCLE_MAX 0
+#endif
+#ifndef OPENFYT_AMP_CYCLE_WINDOW_MS
+#define OPENFYT_AMP_CYCLE_WINDOW_MS 60000u
+#endif
+#ifndef OPENFYT_AMP_CYCLE_BACKOFF_MS
+#define OPENFYT_AMP_CYCLE_BACKOFF_MS 30000u
+#endif
+
 /* Head-unit controller logic without hardware access. The board calls core_byte for
  * host bytes, core_bus for vehicle-adapter bytes, and core_tick once per millisecond,
  * then applies core->out. See specifications/head-unit.md. */
@@ -207,6 +219,12 @@ typedef struct {
     uint8_t level[TRACE_SIGNALS];
     uint8_t supply_min, supply_amp;             /* Lowest since the ignition came on; within 2 s of the last amplifier start. */
     bool primed, muted_up;
+    /* Opt-in amplifier cycling protection (0 B when OPENFYT_AMP_CYCLE_MAX == 0). */
+#if OPENFYT_AMP_CYCLE_MAX > 0
+    uint32_t cycle_at[4];                       /* Recent AMP ON rising edges, ring. */
+    uint8_t cycle_count;                        /* Filled slots in cycle_at. */
+    bool cycle_hold;                            /* Backoff extension is active. */
+#endif
 } AudioLog;
 /* Why PA13 is silent. */
 enum { QUIET_NONE, QUIET_DEBUG, QUIET_POWER, QUIET_HOST, QUIET_START, QUIET_TEMP, QUIET_SOURCE, QUIET_PULSE, QUIET_REVERSE, QUIET_DIP };

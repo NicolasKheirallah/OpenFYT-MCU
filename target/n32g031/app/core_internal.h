@@ -14,6 +14,31 @@ static inline void compiler_barrier(void) {}
 #endif
 
 enum { NONE = 0xFF, IDLE = 0xFF };
+/* Opt-in amplifier cycling protection. 0 leaves stock timing and pin parity untouched.
+ * With a positive limit, at most OPENFYT_AMP_CYCLE_MAX rising edges in
+ * OPENFYT_AMP_CYCLE_WINDOW_MS are allowed; the next start is inhibited and the off/rest
+ * interval is extended by OPENFYT_AMP_CYCLE_BACKOFF_MS. The ring holds at most 4 edges. */
+#ifndef OPENFYT_AMP_CYCLE_MAX
+#define OPENFYT_AMP_CYCLE_MAX 0
+#endif
+#ifndef OPENFYT_AMP_CYCLE_WINDOW_MS
+#define OPENFYT_AMP_CYCLE_WINDOW_MS 60000u
+#endif
+#ifndef OPENFYT_AMP_CYCLE_BACKOFF_MS
+#define OPENFYT_AMP_CYCLE_BACKOFF_MS 30000u
+#endif
+/* Opt-in per-source mute durations in 0.1 s, as {source_code, tenths} pairs with a
+ * trailing comma, e.g. -DOPENFYT_SOURCE_MUTE_TABLE="{0x01,30},{0x04,15},". Empty by default.
+ * source_code is the reported source in 01 00 04 (ev(c,4,code)), not the 01 00 <cmd>
+ * byte that selects it: core.c's src_map maps command 0x12 to reported source 0x01 and
+ * command 0x14 to 0x04. Integrators must identify their vehicle's reported source codes
+ * on hardware (AIP-002/bench gate) before populating this: a source number alone does
+ * not identify radio, Bluetooth or media (specifications/head-unit.md:159-177). A
+ * matching code replaces the global source_mute_10ms; unmatched codes keep the global
+ * value. No settings/wire format change. */
+#ifndef OPENFYT_SOURCE_MUTE_TABLE
+#define OPENFYT_SOURCE_MUTE_TABLE
+#endif
 /* Milliseconds. Values marked (observed) were measured by running the original
  * firmware as a black box in the machine model. */
 enum {
@@ -72,4 +97,8 @@ void panel_refresh(Core *c);
 uint16_t play_pause(Core *c);                    /* Returns how much longer the shutdown takes. */
 void ask_reboot(Core *c);
 void bus_rearm(Core *c);
+#if OPENFYT_AMP_CYCLE_MAX > 0
+void audio_amp_cycle_edge(Core *c);             /* Record an AMP ON rising edge. */
+void audio_amp_cycle_gate(Core *c, bool wish);  /* Inhibit and back off when the window is full. */
+#endif
 #endif

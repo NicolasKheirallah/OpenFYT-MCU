@@ -19,6 +19,34 @@ final class AudioData {
             AMP_START = 19, AMP_WARM = 20, REVERSE_LAG = 21, FLAGS = 22, SPARE = 23;
     static final int KEEP_BEEP = 1, LONG_BEEP = 2, WARN_BEEP = 4;
     private static final int[] LIMITS = {4, 4, 50, 100, 100, 150, 150, 50, 7, 0};
+    /** Minimum gap between consecutive 01 00 52 beeps (core_internal.h T_BEEP_AGAIN = 100 ms). */
+    static final int BEEP_AGAIN_MS = 100, BEEP_PATTERN_GAP_MS = 120;
+    static final String[] BUZZER_PATTERNS = {"Confirm", "Double", "Warning"};
+
+    /** Anti-pop fields in order: mute_lead_ds, unmute_lag_ds, amp_on_ds, amp_off_ds,
+     *  gain_mute_10ms, source_mute_10ms, amp_start_ds, amp_warm_ds, amp_rest_ds.
+     *  Bounds are the Policy byte limits (core.c:50-55) and audio.c:8-11 MCU limits. */
+    static final String[] ANTIPOP_PROFILES = {"Stock", "Gentle", "Fast"};
+    static final int[] ANTIPOP_LIMITS = {255, 255, 50, 50, 50, 100, 150, 150, 100};
+    static final int[] ANTIPOP_POLICY_INDEX = {6, 7, 17, 18, -1, -1, -1, -1, -1};
+    static final int[] ANTIPOP_OPTIONS_INDEX = {-1, -1, -1, -1, 16, 17, 19, 20, 18};
+    private static final int[][] ANTIPOP_VALUES = {
+            {0, 0, 0, 0, 0, 0, 0, 0, 0},
+            {5, 4, 10, 5, 5, 10, 65, 20, 20},
+            {1, 1, 3, 2, 2, 3, 20, 10, 5}
+    };
+
+    /** Step-by-step amplifier timing wizard fields and their MCU/wizard upper bounds. */
+    static final String[] AMP_TIMING_NAMES = {"Amplifier cold start", "Amplifier warm restart",
+            "Shortest amplifier off", "Mute lead before amp off", "Unmute lag after amp on",
+            "Amplifier warm-up", "Amplifier off hold"};
+    static final String[] AMP_TIMING_FIELDS = {"amp_start_ds", "amp_warm_ds", "amp_rest_ds",
+            "mute_lead_ds", "unmute_lag_ds", "amp_on_ds", "amp_off_ds"};
+    static final int[] AMP_TIMING_MAX = {150, 150, 100, 255, 100, 50, 50};
+    static final int[] AMP_TIMING_POLICY = {-1, -1, -1, 6, 7, 17, 18};
+    static final int[] AMP_TIMING_OPTIONS = {19, 20, 18, -1, -1, -1, -1};
+
+    static final String[] REVERSE_PROFILES = {"Mute in reverse", "Focus ducking", "Unchanged playback"};
     private static final String PREFIX = "{\"schema\":\"openfyt.audio-set/1\",\"policy\":";
     /** At HEAD only the CAN screen's manual button sends F1 06; no automatic bridge exists (AIP-024). */
     static final boolean MANUAL_F1_06_ONLY = true;
@@ -119,6 +147,170 @@ final class AudioData {
                 if (out[j+1] != 0 && out[j] == out[i]) return null;
         }
         return out;
+    }
+
+    /** Sparse patch buffer: -1 means "leave the byte as read from the controller". */
+    static int[] patch(int size) {
+        int[] p = new int[size];
+        Arrays.fill(p, -1);
+        return p;
+    }
+
+    /** Applies a sparse patch onto a freshly read baseline; the patch itself is never written raw. */
+    static int[] mergePatch(int[] baseline, int[] patch) {
+        if (patch == null) return null;
+        if (baseline == null || baseline.length != patch.length) return null;
+        int[] out = Arrays.copyOf(baseline, baseline.length);
+        for (int i = 0; i < out.length; i++) if (patch[i] >= 0) out[i] = patch[i];
+        return out;
+    }
+
+    /** Named one-step anti-pop profiles, clamped to each field's MCU upper bound. Null if unknown. */
+    static int[] antiPopValues(String name) {
+        if (name == null) return null;
+        for (int i = 0; i < ANTIPOP_PROFILES.length; i++) {
+            if (!ANTIPOP_PROFILES[i].equals(name)) continue;
+            int[] v = new int[ANTIPOP_LIMITS.length];
+            for (int j = 0; j < v.length; j++) v[j] = Math.max(0, Math.min(ANTIPOP_LIMITS[j], ANTIPOP_VALUES[i][j]));
+            return v;
+        }
+        return null;
+    }
+
+    /** Sparse policy/options patches for a named anti-pop profile. */
+    static int[][] antiPopPatch(String name) {
+        int[] v = antiPopValues(name);
+        if (v == null) return null;
+        int[] p = patch(OpenFytProtocol.POLICY_SIZE), o = patch(SIZE);
+        for (int i = 0; i < v.length; i++) {
+            if (ANTIPOP_POLICY_INDEX[i] >= 0) p[ANTIPOP_POLICY_INDEX[i]] = v[i];
+            if (ANTIPOP_OPTIONS_INDEX[i] >= 0) o[ANTIPOP_OPTIONS_INDEX[i]] = v[i];
+        }
+        return new int[][]{p, o};
+    }
+
+    /** Complete policy and options with only the nine anti-pop fields replaced. */
+    static int[][] antiPopProfile(String name, int[] policy, int[] options) {
+        int[][] patch = antiPopPatch(name);
+        if (patch == null || policy == null || policy.length != OpenFytProtocol.POLICY_SIZE
+                || options == null || options.length != SIZE) return null;
+        int[] p = mergePatch(policy, patch[0]), o = mergePatch(options, patch[1]);
+        return OpenFytProtocol.validatePolicyValues(p) == null && check(o) == null ? new int[][]{p, o} : null;
+    }
+
+    static String validateAmpTiming(int[] v) {
+        if (v == null || v.length != AMP_TIMING_MAX.length) return "Expected 7 timing values";
+        for (int i = 0; i < v.length; i++)
+            if (v[i] < 0 || v[i] > AMP_TIMING_MAX[i])
+                return AMP_TIMING_FIELDS[i] + " must be 0.." + AMP_TIMING_MAX[i];
+        return null;
+    }
+
+    /** Sparse policy/options patches for the seven wizard values, or null when out of range. */
+    static int[][] ampTimingPatch(int[] v) {
+        if (validateAmpTiming(v) != null) return null;
+        int[] p = patch(OpenFytProtocol.POLICY_SIZE), o = patch(SIZE);
+        for (int i = 0; i < v.length; i++) {
+            if (AMP_TIMING_POLICY[i] >= 0) p[AMP_TIMING_POLICY[i]] = v[i];
+            if (AMP_TIMING_OPTIONS[i] >= 0) o[AMP_TIMING_OPTIONS[i]] = v[i];
+        }
+        return new int[][]{p, o};
+    }
+
+    /** F2 audio_diag f bit 4 encodes !beep_off; absent extended diagnostics means unknown, so do not beep. */
+    static boolean beepOff(OpenFytProtocol.DiagSnapshot d) {
+        return d == null || !d.extendedAudio || !d.beepEnabled();
+    }
+
+    /** Double mirrors AUDIO_BEEP_LONG, warning mirrors AUDIO_BEEP_WARN; otherwise one confirm tone. */
+    static int buzzerPulses(String name, int audioFlags) {
+        if (name == null) return 0;
+        if (name.equals(BUZZER_PATTERNS[0])) return 1;
+        if (name.equals(BUZZER_PATTERNS[1])) return (audioFlags & LONG_BEEP) != 0 ? 2 : 1;
+        if (name.equals(BUZZER_PATTERNS[2])) return (audioFlags & WARN_BEEP) != 0 ? 3 : 1;
+        return 0;
+    }
+
+    /** Only the existing 01 00 52 beep command; empty when beep_off or the pattern is unsupported. */
+    static byte[][] buzzerPatternFrames(String name, boolean beepOff, int audioFlags) {
+        int pulses = buzzerPulses(name, audioFlags);
+        if (pulses <= 0 || beepOff) return new byte[0][];
+        byte[][] frames = new byte[pulses][];
+        for (int i = 0; i < pulses; i++) frames[i] = OpenFytProtocol.frame(new byte[]{1, 0, 0x52});
+        return frames;
+    }
+
+    /** Companion-side pattern scheduler: >= T_BEEP_AGAIN spacing, link/epoch gated, never 53/54. */
+    static final class BuzzerSchedule {
+        interface Port {
+            int epoch();
+            boolean send(byte[] framed, int expectedEpoch);
+            void later(Runnable task, int ms);
+            void status(String message);
+        }
+
+        private final Port port;
+        private volatile int generation;
+
+        BuzzerSchedule(Port port) { this.port = port; }
+
+        boolean start(String pattern, OpenFytProtocol.DiagSnapshot d, int audioFlags) {
+            if (d == null || !d.extendedAudio) {
+                cancel();
+                port.status("Refresh diagnostics before playing a buzzer pattern");
+                return false;
+            }
+            return start(pattern, beepOff(d), audioFlags);
+        }
+
+        boolean start(String pattern, boolean beepOff, int audioFlags) {
+            cancel();
+            if (beepOff) {
+                port.status("Buzzer is off on the controller; no tones sent");
+                return false;
+            }
+            byte[][] frames = buzzerPatternFrames(pattern, beepOff, audioFlags);
+            if (frames.length == 0) return false;
+            int id = ++generation;
+            int startEpoch = port.epoch();
+            for (int i = 0; i < frames.length; i++) {
+                final byte[] frame = frames[i];
+                final String name = pattern;
+                final int total = frames.length, pulse = i + 1;
+                port.later(() -> {
+                    if (id != generation) return;
+                    if (!port.send(frame, startEpoch)) {
+                        cancel();
+                        port.status("Buzzer pattern stopped: link state changed");
+                    } else if (pulse == total) {
+                        port.status("Played " + name + " (" + total + (total > 1 ? " tones)" : " tone)"));
+                    }
+                }, i * BEEP_PATTERN_GAP_MS);
+            }
+            return true;
+        }
+
+        void cancel() { generation++; }
+    }
+
+    static final class ReverseProfile {
+        final boolean revMute, duck;
+        ReverseProfile(boolean revMute, boolean duck) { this.revMute = revMute; this.duck = duck; }
+    }
+
+    /** Mutually exclusive reverse choices: MCU POLICY_REV_MUTE and companion focus ducking. */
+    static ReverseProfile reverseProfile(String name) {
+        if (name == null) return null;
+        if (name.equals(REVERSE_PROFILES[0])) return new ReverseProfile(true, false);
+        if (name.equals(REVERSE_PROFILES[1])) return new ReverseProfile(false, true);
+        if (name.equals(REVERSE_PROFILES[2])) return new ReverseProfile(false, false);
+        return null;
+    }
+
+    /** Changes only the POLICY_REV_MUTE bit, preserving other flags set by another client. */
+    static int reversePolicyFlags(int current, boolean revMute) {
+        return revMute ? current | OpenFytProtocol.POLICY_REV_MUTE
+                : current & ~OpenFytProtocol.POLICY_REV_MUTE;
     }
 
     /** Field-wise policy merge: changed flags never revert a different bit set by another client. */
