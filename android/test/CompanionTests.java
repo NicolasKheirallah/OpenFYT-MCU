@@ -89,6 +89,8 @@ public final class CompanionTests {
         assert OpenFytProtocol.FEATURE_NAMES.length == 24;
         assert OpenFytProtocol.EVENT_NAMES[16].equals("BUS_LOST");
         assert OpenFytProtocol.EVENT_NAMES[17].equals("BUS_BAUD");
+        assert OpenFytProtocol.EVENT_NAMES[20].equals("DEEP");
+        assert OpenFytProtocol.EVENT_NAMES[21].equals("WAKE_REFUSED");
         assert OpenFytProtocol.decodeBusErrArg((2 << 6) | 16).equals("FE ×16");
         assert OpenFytProtocol.decodeCanFrame(new byte[]{0x2E, 0x20, 2, 1, 1, (byte) 0xDB}).contains("CRC OK");
         assert OpenFytProtocol.decodeCanFrame(new byte[]{0x5A, (byte) 0xA5, 3, 0x12, 1, 2, 3, 0x1A}).contains("CRC OK");
@@ -331,6 +333,8 @@ public final class CompanionTests {
         assert sent.size() == 1;
         health[14] = 1;
         assert a.health(OpenFytProtocol.decodeHealth(health)); // Same boot counter, uptime went backwards.
+        health[2] = 2; // Reset cause changed with the same boot counter and higher uptime.
+        assert a.health(OpenFytProtocol.decodeHealth(health));
 
         a.snapshot(OpenFytProtocol.decodeDiag(diag(70, 0, 0)));
         a.beep(true);
@@ -886,6 +890,18 @@ public final class CompanionTests {
             decoded++;
         }
         assert decoded == cmds.length : "Decoded " + decoded + " of " + cmds.length;
+
+        assert StockMcu.powerDelayAllowed(0x7F, 30, 2, 0);
+        assert !StockMcu.powerDelayAllowed(0x7F, 120, 2, 0);   // non-STOCK 7F capped at 30 min
+        assert StockMcu.powerDelayAllowed(0x7F, 120, 0, 0);    // STOCK still allows 1440 min
+        assert !StockMcu.powerDelayAllowed(0x7E, 0, 0, 1);     // active RAP
+        assert !StockMcu.powerDelayAllowed(0x7F, 0, 0, 2);     // suspend asked (incl. PWR_SUSPEND)
+        byte[] tBytes = new byte[27];
+        tBytes[0] = (byte) 0xF6; tBytes[1] = 12; tBytes[2] = 1;
+        tBytes[3] = 5;                               // IPM_SUSPEND_PENDING (PWR_SUSPEND)
+        tBytes[26] = 2;                              // F6 0C asked bit
+        Power.Timers t = (Power.Timers) Power.parse(tBytes);
+        assert t.asked() && t.suspendFinishing();
 
         // Invalid IR touch corner rejected
         boolean threw = false;

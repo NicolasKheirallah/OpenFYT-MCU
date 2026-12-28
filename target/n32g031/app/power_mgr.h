@@ -129,6 +129,8 @@ void power_account(Core *c);
 
 void power_on_acc(Core *c);                     /* c->acc has just changed. */
 void power_on_door(Core *c);                    /* The driver's door has just opened. */
+/* The single owner of the ignition-off deadline and the reason it will end. */
+void power_set_off_limit(Core *c, uint32_t limit, uint8_t reason);
 void power_reply(Core *c, uint8_t code);        /* 5F, 61, 62: the host agrees, prepares, is done. */
 
 /* F6 00..0C. Writes at most PWR_REPLY_MAX bytes to out and returns how many. */

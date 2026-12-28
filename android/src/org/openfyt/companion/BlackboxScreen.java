@@ -193,6 +193,7 @@ public final class BlackboxScreen {
 
     private OpenFytProtocol.StatusReport lastStatus;
     private OpenFytProtocol.HealthReport lastHealth;
+    private OpenFytProtocol.BlackboxLog lastRenderedBlackbox;
 
     public void updateHealth(OpenFytProtocol.HealthReport h) {
         lastHealth = h;
@@ -201,9 +202,10 @@ public final class BlackboxScreen {
 
     public void updateStatus(OpenFytProtocol.StatusReport st) {
         lastStatus = st;
-        hostStatusView.setText(String.format(Locale.US,
+        String hostText = String.format(Locale.US,
                 "Host UART1 ORE %d · FE %d · OVF %d · Reset 0x%02X · Save fails %d · ID %08X",
-                st.uartOre, st.uartFe, st.uartOvf, st.resetFlags, st.saveFailures, st.imageId));
+                st.uartOre, st.uartFe, st.uartOvf, st.resetFlags, st.saveFailures, st.imageId);
+        if (!hostText.contentEquals(hostStatusView.getText())) hostStatusView.setText(hostText);
         refreshBenchConfirm();
         if (lastBlackbox != null) updateBlackbox(lastBlackbox);
     }
@@ -243,6 +245,8 @@ public final class BlackboxScreen {
 
     public void updateBlackbox(OpenFytProtocol.BlackboxLog bb) {
         lastBlackbox = bb;
+        if (bb == null || bb == lastRenderedBlackbox) return;
+        lastRenderedBlackbox = bb;
         boolean clean = bb.faultPc == 0 && bb.faultLr == 0;
         faultChip.update(ctx,
                 clean ? R.drawable.ic_check_circle : R.drawable.ic_warning,
@@ -296,7 +300,7 @@ public final class BlackboxScreen {
         } else if ("MUTE".equals(name)) {
             badgeBg = e.arg == 0 ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.SECONDARY_CONTAINER;
             badgeFg = e.arg == 0 ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_SECONDARY_CONTAINER;
-        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "BUS_LOST".equals(name) || "BUS_BAUD".equals(name) || "BUS_DROP".equals(name) || "BUS_BAD".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name)) {
+        } else if ("LOW_VOLT".equals(name) || "BUS_ERR".equals(name) || "BUS_LOST".equals(name) || "BUS_BAUD".equals(name) || "BUS_DROP".equals(name) || "BUS_BAD".equals(name) || "CRANK_MUTE".equals(name) || "HOST_RESTART".equals(name) || "DEEP".equals(name) || "WAKE_REFUSED".equals(name)) {
             badgeBg = M3Tokens.WARNING_CONTAINER;
             badgeFg = M3Tokens.ON_WARNING_CONTAINER;
         } else if ("BOOTLOADER".equals(name) || "OVERTEMP".equals(name)) {
@@ -349,6 +353,8 @@ public final class BlackboxScreen {
         if ("AMP".equals(name)) return OpenFytProtocol.decodeAmpReason(arg);
         if ("MUTE".equals(name)) return OpenFytProtocol.decodeMuteReason(arg);
         if ("OVERTEMP".equals(name)) return arg + " °C SoC (overtemp)";
+        if ("DEEP".equals(name)) return "Supply off · " + Power.reason(false, arg);
+        if ("WAKE_REFUSED".equals(name)) return "Wake blocked · " + Power.reason(false, arg);
         return "Value " + arg;
     }
 

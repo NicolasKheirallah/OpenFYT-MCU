@@ -13,7 +13,7 @@ static inline void compiler_barrier(void) { __asm__ __volatile__("" ::: "memory"
 static inline void compiler_barrier(void) {}
 #endif
 
-enum { NONE = 0xFF, IDLE = 0xFF };
+enum { NONE = 0xFF };
 /* Milliseconds. Values marked (observed) were measured by running the original
  * firmware as a black box in the machine model. */
 enum {

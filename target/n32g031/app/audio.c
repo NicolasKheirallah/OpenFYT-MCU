@@ -40,7 +40,14 @@ uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
     }
     bool always=(p->flags&POLICY_AMP_ALWAYS_ON) && !c->amp_explicit_off;
     if(!(c->set.lines&LINE_AMP) && !always) return AMP_IS_OFF;
-    if(!audio_up(c)) return AMP_INHIBITED;
+    /* Same gates as outputs() before PB13 may go high. A bounded amp_off_at rest still
+     * means the amp is pending, with the rest time reported as remaining. */
+    if(!core_amp_start_allowed(c)) {
+        uint32_t rest=amp_rest_left(c);
+        if(rest>*remaining) *remaining=rest;
+        return c->amp_off_at && c->power==PWR_RUN && c->alive && c->ready && audio_up(c)
+            ? AMP_PENDING : AMP_INHIBITED;
+    }
     uint32_t delay=audio_amp_delay(c), gone=core_age(c,c->amp_at);
     if(c->amp_due && gone<delay) *remaining=delay-gone;
     uint32_t rest=amp_rest_left(c);

@@ -2,6 +2,8 @@ package org.openfyt.companion;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -49,8 +51,17 @@ public final class CanBusScreen {
     private final M3Components.SegmentedToggle tapToggle;
     private final EditText injectInput, filterInput, ruleInput;
     private final TextView snifferView;
-    private final Deque<String> tapLines = new ArrayDeque<>();
+    private static final class TapLine {
+        final String text;
+        TapLine(String text) { this.text = text; }
+    }
+    private final Deque<TapLine> recentLines = new ArrayDeque<>();
     private final Deque<OpenFytProtocol.CanTapFrame> tapFrames = new ArrayDeque<>();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private Runnable snifferRender;
+    private long lastSnifferRender;
+    private String lastSnifferText = "";
+    private static final long SNIFFER_MIN_INTERVAL_MS = 100L;
     private int lastRxTsMs = -1;
     private boolean paused = false;
 
@@ -222,10 +233,10 @@ public final class CanBusScreen {
         sniffBtns.addView(M3Components.outlinedButton(ctx, "Pause / Resume", 0, v -> paused = !paused));
         M3Components.addGap(ctx, sniffBtns, 8);
         sniffBtns.addView(M3Components.outlinedButton(ctx, "Clear Log", 0, v -> {
-            tapLines.clear();
+            recentLines.clear();
             tapFrames.clear();
             lastRxTsMs = -1;
-            snifferView.setText("Sniffer log cleared.");
+            clearSnifferMessage("Sniffer log cleared.");
         }));
         M3Components.addGap(ctx, sniffBtns, 8);
         sniffBtns.addView(M3Components.outlinedButton(ctx, "JSONL", 0, v -> actions.onCopyCanLog(UsbCanBridge.exportJsonl(new ArrayList<>(tapFrames)))));
@@ -481,7 +492,7 @@ public final class CanBusScreen {
                 st.stateName(), st.baud, prof));
     }
 
-    public void appendTapFrame(OpenFytProtocol.CanTapFrame f) {
+    public synchronized void appendTapFrame(OpenFytProtocol.CanTapFrame f) {
         if (paused) return;
         String ackBadge = "";
         if (!f.tx && f.data.length >= 4) {
@@ -492,17 +503,50 @@ public final class CanBusScreen {
             lastRxTsMs = -1;
         }
         String line = String.format(Locale.US, "%5dms  %s  %s%s",
-                f.tsMs, f.tx ? "TX" : "RX", OpenFytProtocol.decodeCanFrame(f.data), ackBadge);
+                f.tsMs, f.tx ? "TX" : "RX", AdbTelemetry.decodeCanFrameCached(f.data), ackBadge);
         tapFrames.addLast(f);
-        tapLines.addLast(line);
-        while (tapLines.size() > 40) tapLines.removeFirst();
+        recentLines.addLast(new TapLine(line));
+        while (recentLines.size() > 40) recentLines.removeFirst();
         while (tapFrames.size() > 200) tapFrames.removeFirst();
-        StringBuilder sb = new StringBuilder();
-        for (String s : tapLines) {
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(s);
-        }
-        snifferView.setText(sb.toString());
+        scheduleSnifferRender();
+    }
+
+    /** Coalesces tap arrivals into at most one TextView update per 100 ms (<=10 Hz). */
+    private synchronized void scheduleSnifferRender() {
+        if (snifferRender != null) return;
+        long wait = Math.max(0L, SNIFFER_MIN_INTERVAL_MS - (System.currentTimeMillis() - lastSnifferRender));
+        snifferRender = () -> {
+            StringBuilder sb = new StringBuilder();
+            synchronized (CanBusScreen.this) {
+                snifferRender = null;
+                lastSnifferRender = System.currentTimeMillis();
+                for (TapLine l : recentLines) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(l.text);
+                }
+            }
+            String text = sb.toString();
+            if (!text.equals(lastSnifferText)) {
+                lastSnifferText = text;
+                snifferView.setText(text);
+            }
+        };
+        ui.postDelayed(snifferRender, wait);
+    }
+
+    private synchronized void clearSnifferMessage(String message) {
+        ui.removeCallbacks(snifferRender);
+        snifferRender = null;
+        lastSnifferText = message;
+        snifferView.setText(message);
+    }
+
+    private static void setTextIfChanged(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
+    }
+
+    private static String decodeCached(byte[] data) {
+        return AdbTelemetry.decodeCanFrameCached(data);
     }
 
     private void refreshSummary() {
@@ -515,7 +559,7 @@ public final class CanBusScreen {
             String baudExtra = (s.reqBaud > 0 && s.reqBaud != s.hwBaud)
                     ? String.format(Locale.US, " (req %d%s)", s.reqBaud, s.baudHold ? ", hold" : "")
                     : (s.baudHold ? " (hold)" : "");
-            summaryView.setText(String.format(Locale.US,
+            setTextIfChanged(summaryView, String.format(Locale.US,
                     "Protocol 0x%02X%02X (opt %d) · HW %d bps%s (%s) · Profile %s (detected: %s)",
                     s.protoHi, s.protoLo, s.canOpt, s.hwBaud, baudExtra, um, cfgP, detP));
             String vehSummary = String.format(Locale.US, "Veh: %s%s%s%s%s",
@@ -524,14 +568,14 @@ public final class CanBusScreen {
                     s.vehNight() ? " · NIGHT" : "",
                     s.vehDoor() ? " · DOOR" : "",
                     s.baudHold ? " · BAUD-HOLD" : "");
-            statsView.setText(String.format(Locale.US,
+            setTextIfChanged(statsView, String.format(Locale.US,
                     "Frames RX %d · TX %d · Auto-ACKs %d | Dedup %d · Filtered %d\n"
                     + "Drops: RX %d B · SWD-window TX %d B | HWM: DMA %d/512 B · TX %d/512 B\n"
                     + "Last RX age: %d ms · Last valid: %d ms · Last frame (%d B): %s\n%s",
                     s.rxFrames, s.txFrames, s.autoAcks, s.dedupDropped, s.filteredDropped,
                     s.rxDroppedBytes, s.txSwdDropped, s.dmaHwm, s.txHwm,
                     s.lastRxAgeMs, s.lastValidAgeMs, s.lastFrameLen,
-                    OpenFytProtocol.decodeCanFrame(s.lastFrame), vehSummary));
+                    decodeCached(s.lastFrame), vehSummary));
         }
         // Automated root-cause diagnosis
         boolean noData = (s == null) || (s.rxFrames == 0 && (d == null || d.canRx == 0));
@@ -564,7 +608,7 @@ public final class CanBusScreen {
             diagnosis = "CHECKSUM FILTER DROPPED " + d.canDamaged + " FRAME(S): Verify CAN profile & checksum rule match your CAN-box.";
             warn = true;
         }
-        diagBanner.setText(diagnosis);
+        setTextIfChanged(diagBanner, diagnosis);
         if (warn) {
             healthChip.update(ctx, R.drawable.ic_warning, "Attention",
                     M3Tokens.WARNING_CONTAINER, M3Tokens.ON_WARNING_CONTAINER);

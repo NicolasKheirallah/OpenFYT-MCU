@@ -19,6 +19,8 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -38,11 +40,16 @@ public final class SerialLink {
     }
 
     private static SerialLink sharedInstance;
+    private static int sharedRefs;
+    private static final long INITIAL_RECONNECT_MS = 1000L;
+    private static final long MAX_RECONNECT_MS = 15000L;
 
     public static synchronized SerialLink shared(Context context) {
         if (sharedInstance == null) {
             sharedInstance = new SerialLink(context.getApplicationContext());
         }
+        sharedInstance.registerReceiver();
+        sharedRefs++;
         return sharedInstance;
     }
 
@@ -52,6 +59,11 @@ public final class SerialLink {
     private volatile boolean running;
     private boolean receiverRegistered;
     private volatile UsbDeviceConnection conn;
+    private final ExecutorService control = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "OpenFYT-Control");
+        t.setDaemon(true);
+        return t;
+    });
     private final ThreadPoolExecutor writer = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16), r -> {
                 Thread t = new Thread(r, "OpenFYT-Write");
@@ -67,6 +79,11 @@ public final class SerialLink {
     private Thread reader;
     private String lastStatus = "USB-UART: Idle";
     private boolean lastConnected = false;
+    private final boolean sharedHandle;
+    private volatile boolean closed;
+    private boolean autoReconnect;
+    private Runnable reconnectTask;
+    private int reconnectAttempts;
 
     @SuppressWarnings("deprecation")
     private static UsbDevice usbDeviceExtra(Intent intent) {
@@ -84,8 +101,11 @@ public final class SerialLink {
             UsbDevice dev = usbDeviceExtra(intent);
             UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
             if (dev == null || mgr == null || isConnected()) return;
-            if (mgr.hasPermission(dev)) runOnWorker(() -> openDevice(mgr, dev));
-            else postStatus("USB permission denied", false);
+            if (mgr.hasPermission(dev)) runOnControl(() -> openDevice(mgr, dev));
+            else {
+                postStatus("USB permission denied", false);
+                scheduleReconnect();
+            }
         }
     };
 
@@ -99,14 +119,22 @@ public final class SerialLink {
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
                 UsbDevice dev = usbDeviceExtra(intent);
                 if (dev != null && activeDevice != null && dev.getDeviceId() == activeDevice.getDeviceId()) {
-                    runOnWorker(() -> {
+                    runOnControl(() -> {
                         closeConnection();
                         postStatus("USB-UART disconnected", false);
+                        scheduleReconnect();
                     });
                 }
             }
         }
     };
+
+    private void runOnControl(Runnable task) {
+        try {
+            control.execute(task);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
 
     private void runOnWorker(Runnable task) {
         try {
@@ -119,18 +147,21 @@ public final class SerialLink {
 
     private SerialLink(Context appContext) {
         this.context = appContext;
+        this.sharedHandle = true;
         registerReceiver();
     }
 
     public SerialLink(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
+        this.sharedHandle = false;
         registerReceiver();
     }
 
     public void setListener(Listener l) {
         this.listener = l;
         if (l != null) {
+            autoReconnect = true;
             registerReceiver();
             final String st = lastStatus;
             final boolean ok = lastConnected;
@@ -166,11 +197,13 @@ public final class SerialLink {
 
     public void connectFirstUsb(boolean allowPrompt) {
         if (isConnected()) return;
-        runOnWorker(() -> connectFirstUsbBlocking(allowPrompt));
+        autoReconnect = true;
+        runOnControl(() -> connectFirstUsbBlocking(allowPrompt));
     }
 
     private synchronized void connectFirstUsbBlocking(boolean allowPrompt) {
         if (isConnected()) return;
+        cancelReconnect();
         closeConnection();
         UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
         if (mgr == null) {
@@ -194,6 +227,7 @@ public final class SerialLink {
         if (needsPerm != null) {
             if (!allowPrompt) {
                 postStatus("USB-UART awaiting permission", false);
+                scheduleReconnect();
                 return;
             }
             postStatus("Requesting USB-UART permission…", false);
@@ -206,10 +240,32 @@ public final class SerialLink {
                 mgr.requestPermission(needsPerm, pi);
             } catch (RuntimeException e) {
                 postStatus("USB permission request failed", false);
+                scheduleReconnect();
             }
             return;
         }
         postStatus("No USB-UART adapter found (FYT service mode active)", false);
+        scheduleReconnect();
+    }
+
+    /** Cancellable 1→15 s backoff; retries never prompt for USB permission. */
+    private void cancelReconnect() {
+        ui.removeCallbacks(reconnectTask);
+        reconnectTask = null;
+        reconnectAttempts = 0;
+    }
+
+    private void scheduleReconnect() {
+        if (!autoReconnect || closed || reconnectTask != null || isConnected()) return;
+        long delay = Math.min(MAX_RECONNECT_MS, INITIAL_RECONNECT_MS << Math.min(reconnectAttempts, 10));
+        reconnectAttempts++;
+        reconnectTask = () -> {
+            reconnectTask = null;
+            if (!autoReconnect || closed || isConnected()) return;
+            connectFirstUsb(false);
+            scheduleReconnect();
+        };
+        ui.postDelayed(reconnectTask, delay);
     }
 
     /** Known bridge chips and CDC-ACM only: a USB stick or phone also has a bulk pair. */
@@ -269,6 +325,7 @@ public final class SerialLink {
                     this.epOut = outEp;
                     this.activeDevice = dev;
                     this.running = true;
+                    cancelReconnect();
                     postStatus("USB-UART connected: " + chipLabel(dev.getVendorId()), true);
                     startReader();
                     return true;
@@ -423,7 +480,17 @@ public final class SerialLink {
     }
 
     public void close() {
-        synchronized (this) {
+        synchronized (SerialLink.class) {
+            if (closed) return;
+            if (sharedHandle) {
+                if (sharedInstance == this && --sharedRefs <= 0) {
+                    sharedRefs = 0;
+                    sharedInstance = null;
+                }
+            }
+            closed = true;
+            autoReconnect = false;
+            cancelReconnect();
             if (receiverRegistered) {
                 try { context.unregisterReceiver(usbReceiver); } catch (Exception ignored) {}
                 try { context.unregisterReceiver(permissionReceiver); } catch (Exception ignored) {}
@@ -431,7 +498,7 @@ public final class SerialLink {
             }
         }
         writer.getQueue().clear();
-        runOnWorker(this::closeConnection);
+        runOnControl(this::closeConnection);
     }
 
     private void postStatus(String msg, boolean ok) {

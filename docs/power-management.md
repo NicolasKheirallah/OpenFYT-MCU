@@ -35,7 +35,7 @@ stateDiagram-v2
     RUNNING --> RETAINED_ACCESSORY : ACC off (first 1 s tick after 500 ms)
     RETAINED_ACCESSORY --> RUNNING : ACC returns
     RETAINED_ACCESSORY --> SUSPEND_PENDING : RAP timeout / driver door / low_batt
-    RETAINED_ACCESSORY --> LOW_BATTERY_SHUTDOWN : Sustained undervoltage / too many starts
+    RETAINED_ACCESSORY --> LOW_BATTERY_SHUTDOWN : Sustained undervoltage (LOW_BATT_DEEP) / too many starts
     SUSPEND_PENDING --> WAKE : ACC returns (PWR_ASK/CONFIRM/SETTLE; PWR_SUSPEND finishes first)
     SUSPEND_PENDING --> FAST_SLEEP : Android suspend complete
     SUSPEND_PENDING --> DEEP_SLEEP : Immediate mode / Android timeout / low_batt
@@ -54,17 +54,19 @@ stateDiagram-v2
 ### Explicit Transition Priorities (Highest to Lowest)
 
 1. **Bootloader / Hardware Recovery**: `EB 00 01` (when stationary), hardware chord, or trial-mode handover.
-2. **Sustained Undervoltage (`IPM_LOW_BATTERY_SHUTDOWN`)**: Overrides RAP, cranking, fast sleep, and Android suspend retention.
+2. **Sustained Undervoltage (`IPM_LOW_BATTERY_SHUTDOWN`)**: When `PWR_FLAG_LOW_BATT_DEEP` (bit 5 of `PowerPolicy.flags`) is set, a sustained low supply latches `low_batt_latched` and overrides RAP, cranking, fast sleep, and Android suspend retention. In `PWR_PROF_STOCK` (`flags=0`) no latch is set: a sustained low supply raises `c->low` (muting audio, dropping the panel and sending `ev0`), increments `low_batt_events`, and can recover, but does **not** by itself force `IPM_LOW_BATTERY_SHUTDOWN` or end RAP. *Baseline fact on main `40034a8` (`power_mgr.c:187,263,564`); recheck after the backlog implementation lands.*
 3. **Engine Crank Ride-Through (`IPM_CRANKING`)**: Short dips within `crank_max_ds` mute audio without dropping host power; escalates to Priority 2 if sustained. After more than `crank_max_retries` dips within 60 s, turning the ignition off in that minute skips RAP and goes to deep sleep at once. With the ignition on nothing changes.
 4. **Ignition Return (`ACC ON`)**: Cancels RAP and `SUSPEND_PENDING`, wakes from `FAST_SLEEP`/`DEEP_SLEEP`, resets cumulative parking and wake-loop lock. The low-battery latch goes only once the supply is no longer low. From sleep the ignition always wakes the unit.
 5. **Driver Door Open during RAP**: Shortens remaining RAP countdown to `rap_door_grace_ds` (never extends an already shorter remaining time; repeated/stale door events are ignored). A door that stays open counts as one event in `F6 06`.
 6. **RAP Timeout / Host `0x7F` / Immediate Mode**: Enters `SUSPEND_PENDING`.
 7. **Android Suspend Negotiation & Bounded Fallback**: `PWR_ASK` → `PWR_CONFIRM` → `PWR_SETTLE` → `PWR_SUSPEND`, bounded by `suspend_timeout_s` for the whole exchange. Without it the original's limits hold: 120 s to agree, then 125 s to finish.
 8. **Adaptive / Timed Fast Sleep & Max Cumulative Parking**: Transitions `FAST_SLEEP` → `DEEP_SLEEP`.
-9. **Validated CAN-Box Wake & Wake-Loop Guard**: Permits CAN wake only if `CAN_FLAG_WAKE_EXTI` is enabled, battery is not latched low, and unexpected wakes stay within `wake_limit_cnt` per `wake_window_m`. A refused burst is dropped: only new traffic asks again. The lock lasts `wake_cooldown_s`, twice as long each further time while parked (up to 64 times), and ends only after the bus has been quiet for `wake_cooldown_s`.
+9. **Validated CAN-Box Wake & Wake-Loop Guard**: Permits CAN wake only if `CAN_FLAG_WAKE_EXTI` is enabled, battery is not latched low, and unexpected wakes stay within `wake_limit_cnt` per `wake_window_m`. A refused burst is dropped: only new traffic asks again. The lock lasts `wake_cooldown_s`, twice as long each further time while parked (up to 64 times). Its expiry is checked once per second in `power_account()` (`power_mgr.c:572` on main `40034a8`), and any new parked wake attempt during the lock window pushes `wake_lock_until` out by another `wake_cooldown_s` (`power_mgr.c:366-369`); the lock therefore ends only after `wake_cooldown_s` of bus silence with **no new wake attempts** (PA10 or PA15). Ignition (`ACC ON`) clears the lock immediately (`power_mgr.c:542`).
 10. **Run after a serial wake**: At most 30 s, with panel and sound off, so that the host is up when the ignition follows. Turning the ignition on makes it a normal run.
 
-During fast sleep with suspend enabled, the MCU samples PA3 every 100 ms until it stays below 114 for about 4.8 s. It then counts falling edges on PA10. Seven request a host wake (reason 5), independently of CAN configuration. Both serial inputs respect the low-battery latch and configured wake-loop guard. After ten PA10 wakes without ignition, another qualifying request cuts the supply. Deep sleep ignores PA10.
+During fast sleep with suspend enabled, the MCU samples PA3 every 100 ms until it stays below 114 for about 4.8 s (48 consecutive samples). It then counts falling edges on PA10. Seven request a host wake (reason 5), independently of CAN configuration. Both serial inputs respect the low-battery latch and configured wake-loop guard. After ten PA10 wakes without ignition, another qualifying request cuts the supply. Deep sleep ignores PA10.
+
+After a PA10 wake, `host_wake_hold` (`power_table_held()`) keeps the `0x0800C814` table commands — including `01 00 00` `announce()` — held until `ACC` is active and the panel has been up for `T_PANEL_AGAIN` (1230 ms); `01 AA 60`, silence and audio commands remain answered during the hold. *Baseline fact on main `40034a8` (`core.c:639-652,1149-1152`, `power_mgr.c:405,454-459`, `power_mgr.h:121-122`); recheck after implementation.*
 
 ---
 
@@ -75,9 +77,9 @@ During fast sleep with suspend enabled, the MCU samples PA3 every 100 ms until i
   - Opening the driver door (reported via `F1 06` bit 3 `VEH_DOOR_DRIVER` or a configured `F5 06` CAN rule targeting `CAN_SIG_DOOR_DRIVER`) triggers suspend after `rap_door_grace_ds` (default 0.2 s in profiles).
   - Repeated door open/close events cannot extend the shortened deadline.
   - Stale `F1 06` / CAN vehicle states automatically expire after 5 s of silence.
-  - Sustained undervoltage immediately overrides RAP and forces `IPM_LOW_BATTERY_SHUTDOWN`.
+  - Sustained undervoltage overrides RAP and forces `IPM_LOW_BATTERY_SHUTDOWN` **only when `PWR_FLAG_LOW_BATT_DEEP` (bit 5) is set** (`power_mgr.c:187,263` on main `40034a8`). With `PWR_PROF_STOCK` (`flags=0`), `c->low` is raised and `low_batt_events` counts the event, but RAP is not overridden and no low-battery latch is set. *Recheck against `power_mgr.c` after the backlog implementation lands.*
 - **Vehicles with CAN-box-managed RAP (e.g. Raise CAN-box on 2011 Saab 9-5 NG)**:
-  - Some Raise CAN-boxes already hold the physical ACC output wire high after key-off until the driver door opens. Set `PWR_FLAG_RAP_CAN_ACC` (`0x02`) so the MCU does not stack a second RAP delay on top of the CAN-box's retained ACC signal: `rap_s` is then not used, and the host is asked to suspend after the stock delay (30 s, or `acc_grace_s` of `F1`).
+  - Some Raise CAN-boxes already hold the physical ACC output wire high after key-off until the driver door opens. Set `PWR_FLAG_RAP_CAN_ACC` (`0x02`) so the MCU does not stack a second RAP delay on top of the CAN-box's retained ACC signal: `rap_s` is then ignored (`power_mgr.c:152-155` on main `40034a8`), and `rap_ms` is `F1 acc_grace_s × 1000` when that setting is non-zero, otherwise `T_ACC_KEPT = 1000` ms (**1 s**, not the stock 30 s `T_ACC_OFF`). A parked serial wake is additionally capped at `T_BUS_RUN` (30 s) while this flag is set (`power_mgr.c:407`). *Verify against `power_mgr.c:7,155` again after the backlog implementation, since that file is being edited concurrently by another work stream.*
   - No undocumented Saab CAN IDs or payloads are assumed; door state is consumed exclusively from the documented `F1 06` bridge or user-configured `F5 06` rules.
 
 ---

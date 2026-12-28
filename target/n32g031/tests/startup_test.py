@@ -9,6 +9,7 @@ from machine import IWDG
 class Startup(Machine):
     starts = 0
     fault = None
+    iwdg_reads = 0
 
     def _read(self, uc, offset, size, base):
         value = super()._read(uc, offset, size, base)
@@ -16,7 +17,12 @@ class Startup(Machine):
         if address == RCC and self.fault == 'pll':
             return value & ~(1 << 25)
         if address == IWDG + 12 and self.fault == 'watchdog':
+            self.iwdg_reads += 1
             return 3
+        if address == IWDG + 12 and self.fault == 'watchdog_slow':
+            self.iwdg_reads += 1
+            if self.iwdg_reads < 5000:
+                return 3
         if address == ADC + 0x54 and self.fault == 'adc':
             return value & ~0x20
         return value
@@ -35,12 +41,12 @@ class Startup(Machine):
 
 
 def main(app):
-    for fault in ('pll', 'watchdog', 'adc', 'dma', 'retry', None):
+    for fault in ('pll', 'watchdog', 'watchdog_slow', 'adc', 'dma', 'retry', None):
         m = Startup(standalone(app))
         m.fault = fault
         m.set_input('B', 12, 0)
-        # Like the original, start-up goes on without a watchdog that never reports ready.
-        success = fault in ('watchdog', 'retry', None)
+        # A watchdog that never reports ready is a retained fault with bounded retry, not a boot.
+        success = fault in ('watchdog_slow', 'retry', None)
         while len(m.resets) == 1 and m.now < (3300 if success else 500):
             m.step()
         high = {pin for _, pin, level in pins(m) if level == 1}
@@ -48,11 +54,15 @@ def main(app):
         if success:
             assert len(m.resets) == 1 and {'B14', 'C13'} <= high
             assert m.starts == (2 if fault == 'retry' else 1)
+            if fault == 'watchdog_slow':
+                assert m.iwdg_reads >= 5000
         else:
             assert m.resets[-1][1] == 'software'
             assert not {'B14', 'C13'} & high
             if fault == 'dma':
                 assert m.starts == 2
+            if fault == 'watchdog':
+                assert m.iwdg_reads >= 48000, 'not-ready watchdog was not waited out'
 
 
 if __name__ == '__main__':

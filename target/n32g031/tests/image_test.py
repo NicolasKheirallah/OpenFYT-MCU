@@ -3,6 +3,7 @@
     python3 image_test.py openfyt.bin
 """
 import sys
+import struct
 from pathlib import Path
 
 from unicorn import UC_HOOK_CODE
@@ -15,6 +16,25 @@ STORE = range(0xE000, 0xE800)
 
 def machine(flash=None):
     return Machine(flash or standalone(APP_BYTES), uart_rate=11.5, tim6_per_slice=8)
+
+
+def core_symbol(name):
+    """Address of a static symbol in the sibling ELF, for fault injection."""
+    data = Path(sys.argv[1]).with_suffix('.elf').read_bytes()
+    assert data[:4] == b'\x7fELF'
+    e_shoff, = struct.unpack_from('<I', data, 32)
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 46)
+    sections = [struct.unpack_from('<10I', data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    for sh in sections:
+        if sh[1] != 2:
+            continue
+        str_sh = sections[sh[6]]
+        strings = data[str_sh[4]:str_sh[4] + str_sh[5]]
+        for at in range(sh[4], sh[4] + sh[5], 16):
+            st_name, st_value, _, _, _, _ = struct.unpack_from('<IIIBBH', data, at)
+            if strings[st_name:strings.find(b'\0', st_name)] == name.encode():
+                return st_value
+    raise ValueError(name)
 
 
 def brightness(m):
@@ -162,6 +182,88 @@ def debug_port():
 def size_budget():
     assert len(APP_BYTES) <= BUDGET, 'app image %d B exceeds the limit of %d B' % (len(APP_BYTES), BUDGET)
     return '%d B / 48 KiB (%.1f%%)' % (len(APP_BYTES), 100.0 * len(APP_BYTES) / (48 * 1024))
+
+
+def backlight_exact():
+    """VCOM percent maps to exact level*320/100 PWM counts with the 2-count floor."""
+    m = ready(machine())
+    for level in (0, 1, 2, 33, 50, 75, 100):
+        m.send(0x0B, 3, level)
+        m.run(20)
+        assert m.regs[0x40000434] == max(2, level * 320 // 100), (level, m.regs[0x40000434])
+    return '0..100 -> exact 320-count duty'
+
+
+def pa3_adc_retry():
+    """Three consecutive PA3 failures pause arming without permanently disarming PA10."""
+    from machine import EXTI
+    m = ready(machine())
+    m.set_input('B', 12, 1)
+    m.run(4000)
+    m.send(0x7F, 0, 3)
+    m.analog[3] = 114 << 4
+    m.run(3200)
+    for code, pause in ((0x5F, 100), (0x61, 3100), (0x62, 10500)):
+        m.send(1, 0xAA, code)
+        m.run(pause)
+    assert not m.regs.get(EXTI, 0) & 1024
+    m.adc_dead = True
+    m.run(1000)                              # Three failures trip the bounded retry window.
+    assert not m.regs.get(EXTI, 0) & 1024
+    m.adc_dead = False
+    m.analog[3] = 113 << 4                       # Low PA3 again: arming should resume.
+    m.run(12000)                             # Retry window plus the 4.8 s low-PA3 arming.
+    assert m.regs.get(EXTI, 0) & 1024, 'PA10 arming did not recover after PA3 faults'
+    return '3 PA3 failures then recoverable arming'
+
+
+def out_save_guard():
+    """Forcing core.out.save during crank or sleep must never erase or program flash."""
+    save_at = core_symbol('core') + 16       # offsetof(Outputs,save), -fshort-enums
+    m = ready(machine())
+    m.analog[1] = 40 << 4
+    m.run(20)
+    ops = m.flash_ops
+    for _ in range(20):
+        m.uc.mem_write(save_at, b'\x01')
+        m.run(1)
+    assert m.flash_ops == ops, 'flash written during crank'
+    m.analog[1] = 140 << 4
+    m.send(0x0B, 3, 77)
+    m.run(50)
+    m.set_input('B', 12, 1)
+    end = m.now + 180000
+    while m.now < end and m.regs[RCC + 4] & 3:
+        m.run(100)
+    assert not m.regs[RCC + 4] & 3, 'did not enter sleep'
+    ops = m.flash_ops
+    for _ in range(20):
+        m.uc.mem_write(save_at, b'\x01')
+        m.run(1)
+    m.run(10000)
+    assert m.flash_ops == ops, 'flash written during sleep'
+    m.set_input('B', 12, 0)
+    m.run(6000)
+    assert brightness(m) == 77, 'dirty setting was lost before sleep'
+    return 'no store_save in crank or 10 s of sleep'
+
+
+def high_baud_can_rx():
+    """The CAN RX drain cap keeps up with 100 kB/s at 921600 baud."""
+    # 48 MHz CPU budget: 6000 instr/ms throttles the main loop below the wire rate.
+    m = ready(Machine(standalone(APP_BYTES), instructions_per_ms=48000, uart_rate=11.5, tim6_per_slice=8))
+    m.send(0x67, 0x0E, 0x10, 0x00)
+    m.run(60)
+    assert m.regs[USART2 + 8] == round(48000000 / 921600), hex(m.regs[USART2 + 8])
+    for step in range(100):
+        m.bus(bytes((j * 7 + step) & 0xFF for j in range(100)))
+        m.run(1)
+    m.take()
+    m.send(0xF2)
+    m.run(300)
+    st = next(p for p in m.take() if p[:2] == b'\xf2\x01')
+    assert st[1 + 25] == 0 and int.from_bytes(st[1 + 34:1 + 36], 'big') == 0, st.hex()
+    return '10 kB injected, bus_ovf=0'
 
 
 def pvd_blocks_flash():
@@ -405,7 +507,10 @@ def light_after_short_sleep():
     return 'back to %d of 320' % before
 
 
-tests = [size_budget, sleeps, host_serial_wake, battery_guard_asleep, message_in_two_reads, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
+tests = [size_budget, backlight_exact, sleeps, host_serial_wake, pa3_adc_retry, out_save_guard,
+         high_baud_can_rx, battery_guard_asleep, message_in_two_reads, light_after_short_sleep,
+         starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx,
+         power_cuts, waveforms, busy_link, handover, debug_port]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')

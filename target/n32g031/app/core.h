@@ -72,7 +72,7 @@ enum {
 };
 enum { CAN_SIG_NONE=0, CAN_SIG_REVERSE=1, CAN_SIG_ILLUM=2, CAN_SIG_HANDBRAKE=3, CAN_SIG_DOOR_DRIVER=4, CAN_SIG_SWC=5, CAN_SIG_PDC=6 };
 enum { CAN_FILT_NONE=0, CAN_FILT_PRIORITY=1, CAN_FILT_DEDUP=2, CAN_FILT_DROP=3 };
-enum { VEH_NIGHT=1, VEH_REVERSE=2, VEH_HANDBRAKE=4, VEH_DOOR_DRIVER=8, VEH_MOVING=16, VEH_ACC=32 /* Reserved. */ };
+enum { VEH_NIGHT=1, VEH_REVERSE=2, VEH_HANDBRAKE=4, VEH_DOOR_DRIVER=8, VEH_MOVING=16 };
 
 /* CAN-to-MCU signal extraction / SWC macro rule (8 bytes). target==0: free slot. */
 typedef struct { uint8_t profile, type, offset, mask, match, target, arg, flags; } CanRule;
@@ -209,7 +209,7 @@ typedef struct {
     bool primed, muted_up;
 } AudioLog;
 /* Why PA13 is silent. */
-enum { QUIET_NONE, QUIET_DEBUG, QUIET_POWER, QUIET_HOST, QUIET_START, QUIET_TEMP, QUIET_SOURCE, QUIET_PULSE, QUIET_REVERSE, QUIET_DIP };
+enum { QUIET_NONE, QUIET_DEBUG, QUIET_POWER, QUIET_HOST, QUIET_START, QUIET_TEMP, QUIET_SOURCE, QUIET_PULSE, QUIET_DIP };
 enum { AMP_IS_OFF, AMP_PENDING, AMP_WARMING, AMP_IS_ON, AMP_STOPPING, AMP_INHIBITED };
 /* Mutes that have no bit of their own in mute_reason, where they count as the unmute lag or reverse. */
 enum { MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
@@ -233,6 +233,7 @@ typedef struct {
     uint8_t adc_filt, adc_min, adc_max, crank_min_adc, trend_ref, adc_zero_streak;
     uint8_t crank_win_cnt, wake_win_cnt, park_wakes, wake_locks, host_wakes;
     uint8_t sleep_bad;                          /* Low or failed samples in a row, asleep. */
+    bool off_noticed, low_noticed, wake_key_low, wake_host_on;  /* Fired guards for one-shot timers. */
     int8_t trend;
     bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
     bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */
@@ -243,6 +244,7 @@ typedef struct {
     uint16_t ig_transitions, door_events, crank_count, crank_last_ms, crank_max_ms;
     uint16_t suspend_ack_ms, suspend_failed_cnt, unexpected_wakes, wake_loop_trips;
     uint32_t park_total_s, last_run_s, sleep_ms, ask_at;
+    uint32_t event_limit;                       /* Door-shortened deadline, independent of policy edits. */
     uint32_t sec_at, run_start_at, trend_at, crank_start_at, crank_win_at;
     uint32_t wake_win_at, wake_lock_until, cal_arm_at;                          /* wake_lock_until 0: not locked. */
     uint32_t state_sec[IPM_STATES];
@@ -355,6 +357,8 @@ void core_host_reset(Core *core);
 void core_saved(Core *core, bool ok);
 /* The supply is good enough to write flash. */
 bool core_can_save(const Core *core);
+/* All gates that outputs() applies before PB13 may go high. */
+bool core_amp_start_allowed(const Core *core);
 /* The answer to F4 04. */
 void core_confirmed(Core *core, bool ok);
 void core_tick(Core *core, const Inputs *in);

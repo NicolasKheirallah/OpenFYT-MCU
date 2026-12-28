@@ -20,6 +20,8 @@ public final class StockMcuScreen {
         /** False if the frame could not be sent. */
         boolean onSendRaw(byte[] frame, String feedback);
         boolean onSendRawBatch(byte[][] frames, String feedback);
+        /** False while an F6 RAP/suspend deadline or the non-STOCK 7F cap forbids the write. */
+        default boolean allowPowerDelay(int opcode, int value) { return true; }
     }
 
     private static final String[] CAT_LABELS = {
@@ -467,6 +469,10 @@ public final class StockMcuScreen {
                 return;
             }
             int sec = sShutDelay.getValue();
+            if (!actions.allowPowerDelay(0x7E, sec)) {
+                statusBanner.setText("Power transition active — retry after the current RAP/suspend window.");
+                return;
+            }
             actions.onSendRaw(StockMcu.cmdShutdownDelay(sec), "Set shutdown delay to " + sec + " s (7E)");
         }));
         M3Components.addGap(ctx, card, 10);
@@ -478,6 +484,10 @@ public final class StockMcuScreen {
         M3Components.addGap(ctx, card, 6);
         card.addView(M3Components.tonalButton(ctx, "Send One-Shot Suspend Delay (7F)", 0, v -> {
             int min = sSuspDelay.getValue();
+            if (!actions.allowPowerDelay(0x7F, min)) {
+                statusBanner.setText("Blocked: active suspend deadline or non-STOCK profile caps 7F at 30 min.");
+                return;
+            }
             actions.onSendRaw(StockMcu.cmdSuspendDelay(min), "Sent one-shot suspend delay " + min + " min (7F)");
         }));
         return card;

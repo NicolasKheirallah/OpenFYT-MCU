@@ -64,6 +64,8 @@ _Static_assert(RX_SIZE+BUS_RING==sizeof image_scratch,"The receive buffers must 
 static volatile uint8_t *const rx=(volatile uint8_t *)image_scratch;
 static volatile uint8_t *const bus=(volatile uint8_t *)image_scratch+RX_SIZE;
 static Core core;
+static bool apply_valid;
+static Outputs apply_shadow;
 
 __attribute__((noinline)) static void pin(uint8_t id, Pin level) {
     unsigned port=id>>4, number=id&15u, at=number*2;
@@ -197,7 +199,12 @@ static void count_fault(void) {
     retained.faults=(uint16_t)(retained.faults+1); retained.streak=(uint16_t)(retained.streak+1); retained.running=0; retained_seal();
 }
 static void set_boot_flag(void) {
-    if(REG(boot_flag)!=1 && flash_erase(boot_flag)) (void)flash_program(boot_flag,1);
+    if(REG(boot_flag)==1) return;
+    /* A blank page needs no erase before writing the one-word flag. */
+    bool blank=true;
+    for(uint32_t addr=boot_flag&~511u; addr<(boot_flag&~511u)+512u; addr+=4u)
+        if(REG(addr)!=0xFFFFFFFFu) { blank=false; break; }
+    if(blank || flash_erase(boot_flag)) (void)flash_program(boot_flag,1);
 }
 void fault_capture(uint32_t lr, uint32_t pc, uint32_t ipsr, uint32_t sp) {
     count_fault();
@@ -217,14 +224,18 @@ void fault_capture(uint32_t lr, uint32_t pc, uint32_t ipsr, uint32_t sp) {
 /* -- Flash ------------------------------------------------------------ */
 /* Far longer than a page erase (about 40 ms), so that only a stuck controller runs out. */
 static bool flash_idle(void) {
-    for(uint32_t n=0;n<4000000u;++n) if(!(FLASHC(0xC)&1)) return true;
+    for(uint32_t n=0;n<4000000u;++n) {
+        if(!(n&0xFFFFu)) IWDG(0)=0xAAAA;       /* Feed while a slow erase or program finishes. */
+        if(!(FLASHC(0xC)&1)) return true;
+    }
     return false;
 }
 static bool flash_wait(void) {
     volatile uint32_t *sts=&FLASHC(0xC);
-    bool ok=flash_idle() && !(*sts&0x14);
+    bool ok=flash_idle();
+    bool clean=!(*sts&0x14);                   /* PGERR | WRPRTERR. */
     *sts=0x34;
-    return ok;
+    return ok && clean;
 }
 static void flash_unlock(void) {
     volatile uint32_t *fc=mmio(0x40022000u);
@@ -305,7 +316,7 @@ static _Noreturn void enter_bootloader(void) {
     ga[9]=0x10000440u;
     ga[0]=(ga[0]&~0x3C000000u)|0x28000000u;
     clock_to_hsi();
-    NVIC_CLEAR=~0u; REG(0xE000ED04u)=1u<<27|1u<<25;
+    NVIC_CLEAR=~0u;                            /* Do not pend PendSV/SysTick into the bootloader. */
     /* No reset here: pins keep their levels, so the host stays powered to send the update. */
     remap_to(bootloader);
     uint32_t stack=REG(bootloader), entry=REG(bootloader+4);
@@ -320,7 +331,7 @@ static _Noreturn void handover(bool save_pending, bool restore_host) {
     stop_wave();
     pin(P(B,13),PIN_LOW);
     if(restore_host) { pin(P(B,14),PIN_HIGH); pin(P(B,3),PIN_HIGH); }
-    if((core.dirty || save_pending) && core_can_save(&core)) (void)store_save(&core.set);
+    if(!brd.slow && (core.dirty || save_pending) && core_can_save(&core)) (void)store_save(&core.set);
     enter_bootloader();
 }
 
@@ -345,8 +356,8 @@ __attribute__((noinline)) static void tick_setup(uint32_t cycles) {
 __attribute__((noinline)) static void pins_setup(void) {
     static const struct { uint32_t pupd, mode; uint16_t ds; uint8_t port, odr15; } init[4]={
         {0x64140000u, 0xA969FFFFu, 0x9FFFu, A, 0},
-        {0x01550510u, 0x540A5A4Fu, 0xFFFFu, B, 1},
-        {0u,          0x57FFFFFFu, 0xE000u, C, 1},
+        {0x01550510u, 0x540A5A4Fu, 0xFFFFu, B, 0},
+        {0u,          0x57FFFFFFu, 0xE000u, C, 0},
         {0x00005000u, 0xFFFF0FF5u, 0x00C3u, F, 0},
     };
     /* PA13 stays on the debug port for the first 10 s, so a bad image can be replaced. */
@@ -362,6 +373,7 @@ __attribute__((noinline)) static void pins_setup(void) {
 }
 static void pwm_setup(uint32_t base, bool advanced) {
     volatile uint32_t *t=mmio(base);
+    t[3]=0;                                    /* No UIE: these timers have no NVIC interrupt. */
     t[10]=0; t[11]=319;
     t[6]=0x6868; t[13]=2; t[14]=2;
     t[8]=0x11;
@@ -437,19 +449,20 @@ __attribute__((noinline)) static void exti_fall(unsigned line) {
 }
 
 static uint32_t sleep_adc_at, host_sample_at;
-enum { HOST_ARM_SAMPLES=48, HOST_ADC_FAILED=255 };
-static uint8_t host_low_samples;
+enum { HOST_ARM_SAMPLES=48, HOST_ADC_FAILS=3, HOST_ARM_RETRY=50 };
+static uint8_t host_low_samples, host_adc_fails, host_arm_retry;
 
 /* Asleep: internal 8 MHz clock, converter and serial ports off.
  * The tick keeps running, and the core halts between ticks. */
 __attribute__((noinline)) static void slow_down(void) {
+    apply_valid=false;
     stop_wave();
     analog(P(A,6)); analog(P(B,1)); analog(P(A,7)); analog(P(B,0));
     brd.scan_time=0; brd.scan_phase=0;
     brd.bus_out=0; brd.bus_dma_wraps=0; brd.bus_consumed=0; brd.bus_idle=false; brd.host_idle=false;
     brd.bus_wake_edges=0;
     sleep_adc_at=host_sample_at=core.now;
-    host_low_samples=brd.host_edges=0;
+    host_low_samples=host_adc_fails=host_arm_retry=brd.host_edges=0;
     core_bus_reset(&core);
     peripherals_off();
     if(core.out.bus_wake_exti) exti_fall(15);     /* Route PA15 to EXTI15 falling edge for opt-in Wake-on-CAN. */
@@ -460,6 +473,7 @@ __attribute__((noinline)) static void slow_down(void) {
     tick_setup(8000);
 }
 static void speed_up(void) {
+    apply_valid=false;
     volatile uint32_t *ex=mmio(0x40010400u);
     uint32_t bits=(1u<<15)|(1u<<10);
     ex[0]&=~bits; ex[5]=bits;
@@ -514,18 +528,28 @@ static bool sleep_adc_sample(unsigned channel, uint8_t *out) {
 static bool host_activity(void) {
     if(core.power!=PWR_SLEEP || !(core.set.mask&0x40)) {
         if(host_low_samples==HOST_ARM_SAMPLES) EXTI(0)&=~(1u<<10);
-        host_low_samples=0;
+        host_low_samples=host_adc_fails=host_arm_retry=0;
         return false;
     }
-    if(host_low_samples<HOST_ARM_SAMPLES && core.now-host_sample_at>=100) {
+    if(core.now-host_sample_at>=100) {
         uint8_t level;
         host_sample_at=core.now;
-        /* A dead converter must not consume the next tick budget in retries. */
-        if(!sleep_adc_sample(3,&level)) host_low_samples=HOST_ADC_FAILED;
-        else if(level>=114) host_low_samples=0;
-        else if(++host_low_samples==HOST_ARM_SAMPLES) {
-            pin(P(A,10),PIN_RELEASED);
-            exti_fall(10);
+        if(host_arm_retry) --host_arm_retry;    /* Bounded pause after three failures in a row. */
+        else if(host_low_samples<HOST_ARM_SAMPLES) {
+            if(!sleep_adc_sample(3,&level)) {
+                host_low_samples=0;
+                if(++host_adc_fails>=HOST_ADC_FAILS) {
+                    host_adc_fails=0;
+                    host_arm_retry=HOST_ARM_RETRY;
+                }
+            } else {
+                host_adc_fails=0;
+                if(level>=114) host_low_samples=0;
+                else if(++host_low_samples==HOST_ARM_SAMPLES) {
+                    pin(P(A,10),PIN_RELEASED);
+                    exti_fall(10);
+                }
+            }
         }
     }
     if(brd.host_edges<7) return false;
@@ -536,14 +560,21 @@ _Static_assert(offsetof(Inputs,light)==offsetof(Inputs,supply)+1 && offsetof(Inp
                offsetof(Inputs,knob)==offsetof(Inputs,supply)+4,"sample() fills these in this order");
 __attribute__((noinline)) static void sample(Inputs *in) {
     static const uint8_t adc_ch[5]={1,3,0,2,4};
+    uint8_t host_edges, bus_edges;
+    /* Take-or-zero the ISR edge counters atomically so no edge is lost between read and clear. */
+    IRQ_DISABLE();
+    host_edges=brd.host_edges;
+    if(host_edges>=7) brd.host_edges=0;
+    bus_edges=brd.bus_wake_edges;
+    if(bus_edges>=3) brd.bus_wake_edges=0;
+    IRQ_ENABLE();
     uint32_t b=GPIO(B,0x10), nb=~b;
     in->illumination=nb>>11&1;
     in->indicators=(uint8_t)(~GPIO(F,0x10)>>6&3u);
     in->acc=nb>>12&1; in->reverse=nb>>2&1; in->handbrake=b>>10&1;
     /* A burst asks once. If the core refuses it, only new traffic may ask again. */
-    in->host_wake=brd.slow && host_activity();
-    in->bus_wake=brd.slow && brd.bus_wake_edges>=3;
-    if(in->bus_wake) brd.bus_wake_edges=0;
+    in->host_wake=brd.slow && ((host_edges>=7) || host_activity());
+    in->bus_wake=brd.slow && bus_edges>=3;
     in->supply_sampled=in->supply_failed=false;
     if(brd.slow) {
         if(core.power==PWR_SLEEP && core.out.sleep_adc_s &&
@@ -560,6 +591,11 @@ __attribute__((noinline)) static void sample(Inputs *in) {
 /* Compare value for a level out of 256. The original never goes below 2 of 320 counts. */
 __attribute__((noinline)) static uint32_t duty_of(uint32_t level) {
     uint32_t duty=(level*5u)>>2;
+    return duty<2 ? 2 : duty;
+}
+/* VCOM percent (0..100) as exact 320-count duty, with the same 2-count floor. */
+__attribute__((noinline)) static uint32_t duty_vcom(uint32_t percent) {
+    uint32_t duty=percent*320u/100u;
     return duty<2 ? 2 : duty;
 }
 static void bus_tx_pin_enable(void) {
@@ -582,10 +618,15 @@ __attribute__((noinline)) static void apply(Outputs *out) {
         {P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)}
     };
     static bool asleep, quiet;
-    for(unsigned i=0;i<sizeof map/sizeof *map;++i)
-        pin(map[i].pin,*(const Pin *)((const uint8_t *)out+map[i].off));
-    avdd_pins(out->avdd0,out->avdd1);
-    if(out->mute!=PIN_RELEASED) {
+    bool full=!apply_valid;                    /* speed_up()/slow_down() invalidate the shadow. */
+    for(unsigned i=0;i<sizeof map/sizeof *map;++i) {
+        unsigned off=map[i].off;
+        if(full || *(const Pin *)((const uint8_t *)out+off)!=*(const Pin *)((const uint8_t *)&apply_shadow+off))
+            pin(map[i].pin,*(const Pin *)((const uint8_t *)out+off));
+    }
+    if(full || out->avdd0!=apply_shadow.avdd0 || out->avdd1!=apply_shadow.avdd1)
+        avdd_pins(out->avdd0,out->avdd1);
+    if(out->mute!=PIN_RELEASED && (full || out->mute!=apply_shadow.mute)) {
         pin(P(A,13),out->mute);
         bus_tx_pin_enable();
     }
@@ -601,23 +642,31 @@ __attribute__((noinline)) static void apply(Outputs *out) {
     if(quiet!=dark) {
         quiet=dark;
         gpioa_bits(0xC,30,!dark);
-        if(dark) pin(P(A,9),PIN_LOW);
-        else gpioa_bits(0,18,MODE_AF);
+        if(dark) {
+            pin(P(A,9),PIN_LOW);
+            GPIO(A,0xC)&=~(3u<<20);            /* No PA10 pull-up into an unpowered SoC. */
+        } else {
+            gpioa_bits(0,18,MODE_AF);
+            gpioa_bits(0xC,20,1);              /* Restore PA10 pull-up for host-wake input. */
+        }
         if(brd.pa14_tx) {
             gpioa_bits(0xC,28,!dark);
             if(dark) pin(P(A,14),out->bus_pa14_low_sleep ? PIN_LOW : PIN_RELEASED);
             else gpioa_bits(0,28,MODE_AF);
         }
     }
-    if(brd.slow) return;
+    if(brd.slow) { apply_shadow=*out; apply_valid=true; return; }
     volatile uint32_t *t3=mmio(0x40000434u), *t8=mmio(0x40013434u);
     if(out->sleep) {
-        /* No light and no leakage through the drivers while everything is off. */
-        t3[0]=0; t3[1]=0; t8[0]=0; t8[1]=0;
+        if(full || !apply_shadow.sleep) {      /* No light or driver leakage while everything is off. */
+            t3[0]=0; t3[1]=0; t8[0]=0; t8[1]=0;
+        }
     } else {
-        /* Exact for 0..100: avoids software division on Cortex-M0 every 1 ms tick. */
-        t3[0]=duty_of(((uint32_t)out->vcom*166112u)>>16);  /* Each time: speed_up() resets it. */
-        t3[1]=duty_of(out->color[0]); t8[0]=duty_of(out->color[1]); t8[1]=duty_of(out->color[2]);
+        /* Each time: speed_up() resets the timers. */
+        if(full || apply_shadow.sleep || out->vcom!=apply_shadow.vcom) t3[0]=duty_vcom(out->vcom);
+        if(full || apply_shadow.sleep || out->color[0]!=apply_shadow.color[0]) t3[1]=duty_of(out->color[0]);
+        if(full || apply_shadow.sleep || out->color[1]!=apply_shadow.color[1]) t8[0]=duty_of(out->color[1]);
+        if(full || apply_shadow.sleep || out->color[2]!=apply_shadow.color[2]) t8[1]=duty_of(out->color[2]);
     }
     if(core_baud_due(&core) && !(UART2(0xC)&0x80u) && (UART2(0)&0x40u)) {
         if(brd.baud!=out->baud || brd.bus_uart_mode!=out->bus_uart_mode) {
@@ -635,22 +684,26 @@ __attribute__((noinline)) static void apply(Outputs *out) {
         }
         core_baud_applied(&core);
     }
-    /* The line rests low until its first use, so raise it to give the first mark an edge. */
-    if(out->sleep) return;
-    if(out->infrared && !brd.wave_active) {
-        /* IR owns TIM6. Silence the buzzer even if preempted in its high half-cycle.
-         * A beep resumes only for time left on the core's original deadline. */
-        brd.wave_beep=false;
-        GPIO(A,0x18)=(1u<<11)|(1u<<28);
-        brd.wave_word=out->infrared; brd.wave_step=0; brd.wave_active=true; out->infrared=0;
+    if(!out->sleep) {
+        /* The line rests low until its first use, so raise it to give the first mark an edge. */
+        if(out->infrared && !brd.wave_active) {
+            /* IR owns TIM6. Silence the buzzer even if preempted in its high half-cycle.
+             * A beep resumes only for time left on the core's original deadline. */
+            brd.wave_beep=false;
+            GPIO(A,0x18)=(1u<<11)|(1u<<28);
+            brd.wave_word=out->infrared; brd.wave_step=0; brd.wave_active=true; out->infrared=0;
+        }
+        bool beep=out->beep;
+        brd.wave_beep=beep;
+        if(full || beep!=apply_shadow.beep) {
+            if(!beep) GPIO(A,0x18)=1u<<28;
+        }
+        volatile uint32_t *t6=mmio(0x40001000u);
+        if((brd.wave_active || beep) && !(t6[0]&1)) {
+            t6[10]=47; t6[11]=250; t6[9]=0; t6[5]=1; t6[4]=0; t6[3]=1; t6[0]=1;
+        }
     }
-    bool beep=out->beep;
-    brd.wave_beep=beep;
-    if(!beep) GPIO(A,0x18)=1u<<28;
-    volatile uint32_t *t6=mmio(0x40001000u);
-    if((brd.wave_active || beep) && !(t6[0]&1)) {
-        t6[10]=47; t6[11]=250; t6[9]=0; t6[5]=1; t6[4]=0; t6[3]=1; t6[0]=1;
-    }
+    apply_shadow=*out; apply_valid=true;
 }
 static uint16_t stack_free(void) {
     uint32_t words=0;
@@ -691,6 +744,17 @@ static uint8_t init_core_settings(void) {
     core_init(&core,&core.set,image_version);
     return storage;
 }
+/* LSI or IWDG never confirmed ready. Record the fault, retry a bounded number of boots,
+ * then hand over to the bootloader instead of looping forever in the application. */
+static _Noreturn void iwdg_not_ready(void) {
+    count_fault();
+    if(retained.streak>=CRASH_LIMIT) {
+        retained.streak=0; retained_seal();
+        RCC(0x18)|=0x9D;
+        enter_bootloader();
+    }
+    reboot();
+}
 __attribute__((noinline)) static void board_boot(void) {
     static const uint16_t wd_seq[3]={0x5555,4,2500};
     remap_to(application);
@@ -698,8 +762,11 @@ __attribute__((noinline)) static void board_boot(void) {
     if(retained.streak>=CRASH_LIMIT) { retained.streak=0; RCC(0x18)|=0x9D; enter_bootloader(); }
     volatile uint32_t *rcc=mmio(0x40021000u), *wd=mmio(0x40003000u);
     rcc[8]|=1u;                                  /* Ensure LSI is enabled for IWDG. */
-    (void)ready_bits(&rcc[8],2u,2u);
-    for(unsigned i=0;i<3;++i) { wd[i]=wd_seq[i]; (void)ready_bits(&wd[3],i+1u,0); }
+    if(!ready_bits(&rcc[8],2u,2u)) iwdg_not_ready();
+    for(unsigned i=0;i<3;++i) {
+        wd[i]=wd_seq[i];                         /* KR, PR, RLR. */
+        if(!ready_bits(&wd[3],i+1u,0)) iwdg_not_ready();   /* PVU, RVU, OVU. */
+    }
     wd[0]=0xAAAA;                                /* About 5 s. */
     wd[0]=0xCCCC;
     clock_setup();
@@ -731,9 +798,10 @@ __attribute__((noinline)) static void board_boot(void) {
     h->fault_sp=retained.fault_sp; h->fault_ipsr=(uint8_t)retained.fault_ipsr;
     h->reset_flags=brd.reset_flags; h->image_id=id;
     trial_init(&trial,id);
-    REG(0xE000ED20u)=0xC0000000u;                /* SysTick lowest (3); TIM6 (2); USART2 highest (0). */
+    REG(0xE000ED20u)=0xC0000000u;                /* PendSV/SysTick lowest (3); TIM6 (2); UARTs highest (0). */
     volatile uint32_t *ipr=mmio(0xE000E408u);    /* The bootloader may have left other priorities. */
-    ipr[0]=0; ipr[2]=0; ipr[3]=0x80u;
+    ipr[0]=0x00800080u;                          /* IRQ8 EXTI4_15, IRQ10 DMA_CH3_4 at 2, below TIM6/UART. */
+    ipr[2]=0; ipr[3]=0x80u;
     NVIC_ENABLE=1u<<8|1u<<10|1u<<16|1u<<17|1u<<20;
     brd.storage=storage;
     brd.done=brd.ticks; core.now=brd.done; brd.host=-1;
@@ -801,7 +869,11 @@ __attribute__((noinline)) static void poll_rx(void) {
     } else {
         if(unread>brd.bus_dma_hwm) brd.bus_dma_hwm=(uint16_t)unread;
         if(!core.out.sleep && core.power>=PWR_RUN && core.power<=PWR_SUSPEND) {
-            for(unsigned n=0;n<64 && brd.bus_consumed!=produced;++n) {
+            /* At 921600 baud 92 kB/s arrives: 64 B/tick capped it below the wire rate. */
+            unsigned cap=brd.baud/800u;
+            if(cap<8u) cap=8u;
+            if(cap>256u) cap=256u;
+            for(unsigned n=0;n<cap && brd.bus_consumed!=produced;++n) {
                 core_bus(&core,bus[brd.bus_out]);
                 brd.bus_out=(uint16_t)((brd.bus_out+1)&(BUS_RING-1));
                 ++brd.bus_consumed;
@@ -812,6 +884,18 @@ __attribute__((noinline)) static void poll_rx(void) {
             core_bus_reset(&core);
         }
     }
+}
+/* Flash only while the fast clock, converter and supply reading are live: never in slow sleep. */
+static void flush_settings(uint32_t done, uint32_t writes) {
+    if(brd.slow || !brd.save_pending || brd.wave_active || writes!=brd.flash_writes || !core_can_save(&core)) return;
+    /* Repeated beeps cannot hold a save indefinitely. At the limit or on shutdown cut the tone. */
+    if(brd.wave_beep && done-brd.save_since<MAX_BEEP_WAIT_MS && core.power==PWR_RUN) return;
+    cut_beep();
+    brd.save_pending=false;
+    StoreStatus saved=store_save(&core.set);
+    core_saved(&core,saved==STORE_OK);
+    /* The report keeps saying where this start's settings came from. */
+    if(saved!=STORE_OK || core.health.storage<STORE_IMPORTED) core.health.storage=(uint8_t)saved;
 }
 __attribute__((noinline)) static void service_tick(Inputs *in) {
     uint32_t done=++brd.done;
@@ -848,17 +932,7 @@ __attribute__((noinline)) static void service_tick(Inputs *in) {
     }
     /* A page erase stops the core for tens of milliseconds. It waits while an infrared
      * frame is being timed, and it does not share a tick with the trial's own writes. */
-    /* Repeated beeps cannot hold a save indefinitely. At the limit or on
-     * shutdown truncate the tone before flash can stretch a high pulse. */
-    if(brd.save_pending && !brd.wave_active && writes==brd.flash_writes && core_can_save(&core) &&
-       (!brd.wave_beep || done-brd.save_since>=MAX_BEEP_WAIT_MS || core.power!=PWR_RUN)) {
-        cut_beep();
-        brd.save_pending=false;
-        StoreStatus saved=store_save(&core.set);
-        core_saved(&core,saved==STORE_OK);
-        /* The report keeps saying where this start's settings came from. */
-        if(saved!=STORE_OK || core.health.storage<STORE_IMPORTED) core.health.storage=(uint8_t)saved;
-    }
+    flush_settings(done,writes);
 }
 __attribute__((noinline)) static bool bus_tx_ready(void) {
     return core.bus_head!=core.bus_tail && !(core.baud_hold && core_baud_due(&core));
@@ -872,6 +946,9 @@ _Noreturn void board_main(void) {
         volatile uint32_t *u1=mmio(0x40013800u), *u2=mmio(0x40004400u), *dma=mmio(0x40020000u);
         bool idle=brd.host<0 && !(u2[3]&0x80u) && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail;
         if(core.out.sleep!=brd.slow && (brd.slow || (idle && u1[0]&0x40 && u2[0]&0x40))) {
+            /* Dirty settings must reach flash before the clock and supply sample go away. */
+            if(brd.slow && core.dirty) brd.save_pending=true;
+            flush_settings(brd.done,brd.flash_writes);
             brd.slow=!brd.slow;
             if(brd.slow) slow_down(); else { speed_up(); brd.rx_at=0; }
         }

@@ -62,6 +62,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean autoPoll;
     private boolean benchKeepAlive;
+    private boolean logcatTap;
     private int activeTab = 0;
     private volatile String currentMcuVersion;
     private long pendingBenchConfirmId = -1;
@@ -89,6 +90,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private boolean updating, foreground;
     private long nextHealth, discoveryAt, lastHealth;
     private int featureAttempts;
+    private static final long POLL_MIN_INTERVAL_MS = 750L;
+    private final android.util.SparseLongArray lastPolled = new android.util.SparseLongArray();
 
     void powerTop() { contentScroll.scrollTo(0, 0); }
     void legacyPower() { policyScreen.selectCategory(0); selectDestination(1, true); }
@@ -103,9 +106,20 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         else powerLink(true);
     }
     private void powerLink(boolean connected) {
-        power.link(connected && !updating);
+        if (!connected) lastHealth = 0;
+        power.link(connected && !updating && serial.isConnected());
         featureAttempts = 0;
         discoveryAt = nextHealth = 0;
+    }
+
+    /** Single-flight coalescing for overlapping poll sources; safety writes call serial.send directly. */
+    private boolean sendPolled(byte[] frame, long now) {
+        int key = frame.length >= 5
+                ? (frame[4] & 0xFF) << 8 | (frame.length >= 7 ? frame[5] & 0xFF : 0) : -1;
+        long prev = key >= 0 ? lastPolled.get(key, Long.MIN_VALUE) : Long.MIN_VALUE;
+        if (prev != Long.MIN_VALUE && now - prev < POLL_MIN_INTERVAL_MS) return true;
+        if (key >= 0) lastPolled.put(key, now);
+        return serial.send(frame);
     }
 
     private final Runnable livePoll = new Runnable() {
@@ -120,11 +134,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     discoveryAt = now + 1500;
                 }
                 if (!power.busy() && now >= nextHealth && (autoPoll || visible)) {
-                    serial.send(OpenFytProtocol.cmdHealth());
-                    serial.send(OpenFytProtocol.cmdCanStatus());
+                    sendPolled(OpenFytProtocol.cmdHealth(), now);
+                    sendPolled(OpenFytProtocol.cmdCanStatus(), now);
                     if (autoPoll) {
-                        serial.send(OpenFytProtocol.cmdDiag());
-                        serial.send(OpenFytProtocol.cmdStatus());
+                        sendPolled(OpenFytProtocol.cmdDiag(), now);
+                        sendPolled(OpenFytProtocol.cmdStatus(), now);
                     }
                     nextHealth = now + 2000;
                 }
@@ -160,7 +174,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         fyt = new FytServiceClient(this, this);
         serial = SerialLink.shared(this);
-        power = new PowerSession(serial::send, android.os.SystemClock::elapsedRealtime);
+        power = new PowerSession((frame, valid, failed) ->
+                serial.send(frame, valid, () -> { if (alive) failed.run(); }),
+                android.os.SystemClock::elapsedRealtime);
         serial.setListener(this);
 
         FrameLayout windowRoot = new FrameLayout(this);
@@ -249,7 +265,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         if (savedInstanceState != null) powerScreen.open(powerScreen.page);
         autoPoll = saved.getBoolean("autoPoll", false);
         benchKeepAlive = savedInstanceState != null && savedInstanceState.getBoolean("keepAlive");
-        dashboardScreen.restoreSwitches(autoPoll, benchKeepAlive);
+        logcatTap = saved.getBoolean("logcatTap", false);
+        dashboardScreen.restoreSwitches(autoPoll, benchKeepAlive, logcatTap);
 
         if (benchKeepAlive) ui.post(keepAliveTask);
         if (saved.getBoolean("tempFeed", false) && BootReceiver.enabled(this)) ThermalFeedService.start(this);
@@ -351,11 +368,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private void pollTelemetry() {
         power.at[4] = power.due[4] = power.due[1] = 0;
         if (!serial.isConnected()) serial.connectFirstUsb();
-        boolean ok = serial.send(OpenFytProtocol.cmdHealth());
-        serial.send(OpenFytProtocol.cmdDiag());
-        serial.send(OpenFytProtocol.cmdFeatures());
-        serial.send(OpenFytProtocol.cmdStatus());
-        serial.send(OpenFytProtocol.cmdCanStatus());
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean ok = sendPolled(OpenFytProtocol.cmdHealth(), now);
+        sendPolled(OpenFytProtocol.cmdDiag(), now);
+        sendPolled(OpenFytProtocol.cmdFeatures(), now);
+        sendPolled(OpenFytProtocol.cmdStatus(), now);
+        sendPolled(OpenFytProtocol.cmdCanStatus(), now);
         snackbar.show(ok ? "Refreshed MCU health, diagnostics, and firmware info"
                 : "No USB-UART adapter connected — operating in FYT service mode", null, null);
     }
@@ -387,7 +405,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     if (!serial.isConnected()) serial.connectFirstUsb();
                     ui.post(keepAliveTask);
                 }
-                snackbar.show("Bench keep-alive " + (benchKeepAlive ? "enabled (2s)" : "disabled"), null, null);
+                snackbar.show("Bench keep-alive (session only) " + (benchKeepAlive ? "enabled (2s)" : "disabled"), null, null);
             }
 
             @Override
@@ -400,15 +418,28 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                         requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY);
                         return;   // Started from onRequestPermissionsResult.
                     }
-                    boolean started = ThermalFeedService.start(MainActivity.this);
-                    if (!started) dashboardScreen.setTempFeedChecked(false);
-                    snackbar.show(started ? "Background SoC thermal feed started (5s interval)"
-                            : "Android blocked starting background thermal feed", null, null);
+                    ThermalFeedService.start(MainActivity.this, started -> {
+                        if (!alive) return;
+                        if (!started) {
+                            dashboardScreen.setTempFeedChecked(false);
+                            getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
+                            BootReceiver.setEnabled(MainActivity.this, false);
+                        }
+                        snackbar.show(started ? "Background SoC thermal feed started (5s interval)"
+                                : "Android blocked starting background thermal feed", null, null);
+                    });
                 } else {
                     BootReceiver.setEnabled(MainActivity.this, false);
                     ThermalFeedService.stop(MainActivity.this);
                     snackbar.show("Background SoC thermal feed stopped", null, null);
                 }
+            }
+
+            @Override
+            public void onToggleLogcatTap(boolean enabled) {
+                logcatTap = enabled;
+                getPreferences(MODE_PRIVATE).edit().putBoolean("logcatTap", enabled).apply();
+                snackbar.show("Logcat diag & CAN tap lines " + (enabled ? "enabled" : "disabled"), null, null);
             }
 
             @Override
@@ -726,11 +757,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onRefreshCan() {
                 if (!serial.isConnected()) serial.connectFirstUsb();
-                boolean ok = serial.send(OpenFytProtocol.cmdDiag());
-                serial.send(OpenFytProtocol.cmdCanStatus());
-                serial.send(OpenFytProtocol.cmdCanConfigGet());
-                serial.send(OpenFytProtocol.cmdCanRulesGet());
-                serial.send(OpenFytProtocol.cmdCanFiltersGet());
+                long now = android.os.SystemClock.elapsedRealtime();
+                boolean ok = sendPolled(OpenFytProtocol.cmdDiag(), now);
+                sendPolled(OpenFytProtocol.cmdCanStatus(), now);
+                sendPolled(OpenFytProtocol.cmdCanConfigGet(), now);
+                sendPolled(OpenFytProtocol.cmdCanRulesGet(), now);
+                sendPolled(OpenFytProtocol.cmdCanFiltersGet(), now);
                 snackbar.show(ok ? "Refreshed CAN-box telemetry (F2 + F5 00/03)" : "Connect USB-UART for live CAN telemetry", null, null);
             }
 
@@ -815,6 +847,14 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 snackbar.show(ok ? feedback : "USB-UART not connected", null, null);
                 return ok;
             }
+
+            @Override
+            public boolean allowPowerDelay(int opcode, int value) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                int flags = power.fresh(12, now) && power.timers != null ? power.timers.flags : 0;
+                int profile = power.current != null ? power.current.b[1] : 0;
+                return StockMcu.powerDelayAllowed(opcode, value, profile, flags);
+            }
         });
         panels[7] = stockMcuScreen.root;
         dashboardScreen.intelligent.setOnClickListener(v -> selectDestination(6, true));
@@ -831,8 +871,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     }
 
     private final Runnable liveRefresh = () -> {
-        serial.send(OpenFytProtocol.cmdDiag());
-        serial.send(OpenFytProtocol.cmdStatus());
+        long now = android.os.SystemClock.elapsedRealtime();
+        sendPolled(OpenFytProtocol.cmdDiag(), now);
+        sendPolled(OpenFytProtocol.cmdStatus(), now);
     };
 
     private void readAudio() {
@@ -1032,6 +1073,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         ui.removeCallbacks(livePoll);
         ui.removeCallbacks(keepAliveTask);
         ui.removeCallbacks(liveRefresh);
+        getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
+        BootReceiver.setEnabled(this, false);
         ThermalFeedService.stop(this);
         dashboardScreen.stopSwitches();
         updaterScreen.lockAfterDispatch();
@@ -1040,11 +1083,18 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         if (request != REQ_NOTIFY) return;
-        boolean started = ThermalFeedService.start(this);
-        if (!started && dashboardScreen != null) dashboardScreen.setTempFeedChecked(false);
-        snackbar.show(!started ? "Android blocked starting background thermal feed"
-                : results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
-                ? "Background SoC thermal feed started" : "Thermal feed started without a visible notification", null, null);
+        boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        ThermalFeedService.start(this, started -> {
+            if (!alive) return;
+            if (!started) {
+                if (dashboardScreen != null) dashboardScreen.setTempFeedChecked(false);
+                getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
+                BootReceiver.setEnabled(MainActivity.this, false);
+            }
+            snackbar.show(!started ? "Android blocked starting background thermal feed"
+                    : granted ? "Background SoC thermal feed started"
+                    : "Thermal feed started without a visible notification", null, null);
+        });
     }
 
     @Override
@@ -1164,15 +1214,16 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         if (a == null || !alive) return "{\"ok\":false,\"cmd\":\"refresh\",\"error\":\"activity_not_running\"}";
         if (a.updating) return "{\"ok\":false,\"cmd\":\"refresh\",\"error\":\"update_in_progress\"}";
         if (a.serial == null || !a.serial.isConnected()) return "{\"ok\":false,\"cmd\":\"refresh\",\"error\":\"serial_disconnected\"}";
-        a.serial.send(OpenFytProtocol.cmdHealth());
-        a.serial.send(OpenFytProtocol.cmdDiag());
-        a.serial.send(OpenFytProtocol.cmdBlackbox());
-        a.serial.send(OpenFytProtocol.cmdFeatures());
-        a.serial.send(OpenFytProtocol.cmdStatus());
-        a.serial.send(OpenFytProtocol.cmdCanStatus());
-        a.serial.send(OpenFytProtocol.cmdCanConfigGet());
-        a.serial.send(OpenFytProtocol.cmdCanRulesGet());
-        a.serial.send(OpenFytProtocol.cmdCanFiltersGet());
+        long now = android.os.SystemClock.elapsedRealtime();
+        a.sendPolled(OpenFytProtocol.cmdHealth(), now);
+        a.sendPolled(OpenFytProtocol.cmdDiag(), now);
+        a.sendPolled(OpenFytProtocol.cmdBlackbox(), now);
+        a.sendPolled(OpenFytProtocol.cmdFeatures(), now);
+        a.sendPolled(OpenFytProtocol.cmdStatus(), now);
+        a.sendPolled(OpenFytProtocol.cmdCanStatus(), now);
+        a.sendPolled(OpenFytProtocol.cmdCanConfigGet(), now);
+        a.sendPolled(OpenFytProtocol.cmdCanRulesGet(), now);
+        a.sendPolled(OpenFytProtocol.cmdCanFiltersGet(), now);
         return "{\"ok\":true,\"cmd\":\"refresh\"}";
     }
 
@@ -1268,6 +1319,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onSerialStatus(String status, boolean connected) {
         AdbTelemetry.SHARED.setSerialStatus(status, connected);
+        if (connected != power.connected) lastPolled.clear();
         if (connected != power.connected) powerLink(connected);
         if (!connected) {
             updaterScreen.updateDiag(null);
@@ -1289,7 +1341,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     public void onFrame(byte[] payload) {
         if (payload.length > 0 && payload[0] == (byte) 0xF6) {
             long wall = System.currentTimeMillis();
-            power.receive(payload, android.os.SystemClock.elapsedRealtime(), wall);
+            long now = android.os.SystemClock.elapsedRealtime();
+            power.receive(payload, now, wall);
+            power.refreshVehicle(now);
             if (power.live != null) AdbTelemetry.SHARED.recordPowerLive(power.live, wall);
             policyScreen.setPowerLowHystAdc(power.current != null ? power.current.b[20] : 0);
             return;
@@ -1314,6 +1368,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             return;
         }
         if (payload.length == 5 && (payload[0] & 0xFF) == 0xF1 && (payload[1] & 0xFF) == 6) {
+            power.vehicleState((payload[2] & 16) != 0 || (payload[3] & 0xFF) != 0,
+                    android.os.SystemClock.elapsedRealtime());
             snackbar.show(String.format(java.util.Locale.US,
                     "MCU accepted vehicle state: flags=0x%02X speed=%d km/h illum=%d%%",
                     payload[2] & 0xFF, payload[3] & 0xFF, payload[4] & 0xFF), null, null);
@@ -1367,6 +1423,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             lastHealth = now;
             if (audio.health(h)) {
                 powerLink(true);
+                serial.send(OpenFytProtocol.cmdBlackbox());
+                power.due[7] = 0;
                 if (write != null) finishWrite("MCU restarted. Refresh before retrying.");
                 audioScreen.disconnected();
                 policyScreen.disconnected();
@@ -1378,7 +1436,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.DiagSnapshot d = OpenFytProtocol.decodeDiag(payload);
         if (d != null) {
-            String diagLine = AdbTelemetry.SHARED.recordDiag(d, System.currentTimeMillis());
+            String diagLine = AdbTelemetry.SHARED.recordDiag(d, System.currentTimeMillis(), logcatTap);
             if (diagLine != null) Log.i("OpenFYT.DIAG", diagLine);
             audio.snapshot(d);
             dashboardScreen.updateDiag(d);
@@ -1390,9 +1448,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         OpenFytProtocol.CanStatus cs = OpenFytProtocol.decodeCanStatus(payload);
         if (cs != null) {
             AdbTelemetry.SHARED.recordCanStatus(cs, System.currentTimeMillis());
-            power.vehicle = cs.vehValid();
-            power.moving = cs.vehMoving();
-            power.vehicleAt = android.os.SystemClock.elapsedRealtime();
+            power.canStatus(cs.vehValid(), cs.vehMoving(), android.os.SystemClock.elapsedRealtime());
             dashboardScreen.updateCanStatus(cs);
             canBusScreen.updateCanStatus(cs);
             return;
@@ -1417,7 +1473,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.CanTapFrame tap = OpenFytProtocol.decodeCanTap(payload);
         if (tap != null) {
-            String tapLine = AdbTelemetry.SHARED.recordCanTap(tap, System.currentTimeMillis());
+            String tapLine = AdbTelemetry.SHARED.recordCanTap(tap, System.currentTimeMillis(), logcatTap);
             if (tapLine != null) Log.i("OpenFYT.CAN", tapLine);
             canBusScreen.appendTapFrame(tap);
             return;

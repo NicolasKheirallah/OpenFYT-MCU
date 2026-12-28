@@ -25,6 +25,7 @@ public final class DashboardScreen {
         void onToggleAutoPoll(boolean enabled);
         void onToggleBenchKeepAlive(boolean enabled);
         void onToggleTempFeed(boolean enabled);
+        void onToggleLogcatTap(boolean enabled);
         void onAudioMuteChanged(boolean muted);
         void onLegacyMuteToggle();
         void onAmpChanged(boolean on);
@@ -40,6 +41,11 @@ public final class DashboardScreen {
     public void restoreSwitches(boolean autoPoll, boolean keepAlive) {
         autoPollSwitch.setCheckedQuiet(autoPoll);
         benchKeepAliveSwitch.setCheckedQuiet(keepAlive);
+    }
+
+    public void restoreSwitches(boolean autoPoll, boolean keepAlive, boolean logcatTap) {
+        restoreSwitches(autoPoll, keepAlive);
+        logcatTapSwitch.setCheckedQuiet(logcatTap);
     }
 
     public void stopSwitches() {
@@ -63,6 +69,7 @@ public final class DashboardScreen {
     private final TextView ampStateView;
     private boolean audioBusy;
     private final M3Components.SwitchRow tempFeedSwitch;
+    private final M3Components.SwitchRow logcatTapSwitch;
 
     // Tile 3: Supply & Display
     private final TextView supplyValue, supplySub;
@@ -254,7 +261,7 @@ public final class DashboardScreen {
         benchKeepAliveSwitch = new M3Components.SwitchRow(
                 ctx,
                 "Bench Keep-Alive Heartbeat (01 AA 60)",
-                "Sends host heartbeat every 2s over USB-UART to prevent MCU host-timeout restarts on a bench",
+                "Session only: sends host heartbeat every 2s over USB-UART to prevent MCU host-timeout restarts on a bench",
                 false,
                 actions::onToggleBenchKeepAlive);
         controlCard.addView(benchKeepAliveSwitch.root);
@@ -273,6 +280,15 @@ public final class DashboardScreen {
                 ThermalFeedService.isRunning(),
                 actions::onToggleTempFeed);
         controlCard.addView(tempFeedSwitch.root);
+        M3Components.addGap(ctx, controlCard, 10);
+
+        logcatTapSwitch = new M3Components.SwitchRow(
+                ctx,
+                "Logcat Diag & CAN Tap Lines",
+                "Opt-in: mirror decoded F2 diagnostics and F5 01 CAN taps to logcat (extra CPU when enabled)",
+                false,
+                actions::onToggleLogcatTap);
+        controlCard.addView(logcatTapSwitch.root);
         root.addView(controlCard);
 
         M3Components.addGap(ctx, root, 12);

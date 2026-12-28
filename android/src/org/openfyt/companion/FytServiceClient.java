@@ -48,6 +48,12 @@ public final class FytServiceClient implements ServiceConnection {
     private boolean bound;
     private volatile int generation;
     private volatile IBinder mainModule;
+    private boolean rebindActive;
+    private int rebindAttempts;
+    private int rebindGeneration;
+    private static final int MAX_REBIND_ATTEMPTS = 6;
+    private static final long INITIAL_REBIND_MS = 1000L;
+    private static final long MAX_REBIND_MS = 15000L;
 
     public FytServiceClient(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -57,19 +63,27 @@ public final class FytServiceClient implements ServiceConnection {
     private final Runnable reopen = () -> open();
 
     public void open() {
+        rebindActive = true;
         if (bound) return;
         try {
             Intent intent = new Intent().setClassName("com.syu.ms", "app.ToolkitService");
             bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
-            if (!bound) postStatus("FYT service unavailable (com.syu.ms not found)", false);
+            if (!bound) {
+                postStatus("FYT service unavailable (com.syu.ms not found)", false);
+                scheduleRebind();
+            }
         } catch (SecurityException | IllegalArgumentException e) {
             postStatus("FYT service permission denied", false);
+            scheduleRebind();
         }
     }
 
     public void close() {
         ui.removeCallbacks(reopen);
         invalidate();
+        rebindActive = false;
+        rebindAttempts = 0;
+        rebindGeneration++;
         if (bound) {
             try {
                 context.unbindService(this);
@@ -77,6 +91,23 @@ public final class FytServiceClient implements ServiceConnection {
             }
             bound = false;
         }
+    }
+
+    /** Bounded exponential backoff with a generation guard so a stale retry never rebinds a closed client. */
+    private void scheduleRebind() {
+        if (!rebindActive) return;
+        if (rebindAttempts >= MAX_REBIND_ATTEMPTS) {
+            rebindActive = false;
+            postStatus("FYT service unavailable · relaunch Companion to retry", false);
+            return;
+        }
+        long delay = Math.min(MAX_REBIND_MS, INITIAL_REBIND_MS << rebindAttempts);
+        rebindAttempts++;
+        int g = rebindGeneration;
+        ui.removeCallbacks(reopen);
+        ui.postDelayed(() -> {
+            if (g == rebindGeneration && rebindActive) open();
+        }, delay);
     }
 
     public boolean isConnected() {
@@ -129,6 +160,7 @@ public final class FytServiceClient implements ServiceConnection {
     public void onServiceConnected(ComponentName name, IBinder kit) {
         if (!bound) return;
         invalidate();
+        rebindAttempts = 0;
         int g = generation;
         postStatus("Connected to com.syu.ms · subscribing", true);
         IO.execute(() -> {
@@ -151,21 +183,23 @@ public final class FytServiceClient implements ServiceConnection {
 
     @Override
     public void onServiceDisconnected(ComponentName name) {
-        invalidate();
+        close();
         postStatus("Disconnected · waiting for com.syu.ms", false);
+        scheduleRebind();
     }
 
     @Override
     public void onBindingDied(ComponentName name) {
         close();
         postStatus("FYT service stopped · retrying", false);
-        ui.postDelayed(reopen, 5000);
+        scheduleRebind();
     }
 
     @Override
     public void onNullBinding(ComponentName name) {
         close();
         postStatus("FYT service rejected binding", false);
+        scheduleRebind();
     }
 
     private IBinder subscribeMain(IBinder kit, int g) throws RemoteException {
