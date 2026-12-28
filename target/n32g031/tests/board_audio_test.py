@@ -78,12 +78,15 @@ def gains():
         for target in range(4):
             m.send(0x0B, 5, source)
             m.run(5)
-            assert m.gains[-1] == (5, source)
             m.gains.clear()
             m.send(0x0B, 5, target)
             m.run(5)
-            assert all(mode == 5 and value in (source, target) for mode, value in m.gains), m.gains
-            assert m.gains[-1] == (5, target)
+            # apply() caches Outputs, so an unchanged AVDD step writes nothing.
+            if source == target:
+                assert not m.gains, m.gains
+            else:
+                assert all(mode == 5 and value in (source, target) for mode, value in m.gains), m.gains
+                assert m.gains[-1] == (5, target), m.gains
     m.send(0xF1, 1, 3, 2)
     m.send(0x0A, 0x40)
     m.run(20)

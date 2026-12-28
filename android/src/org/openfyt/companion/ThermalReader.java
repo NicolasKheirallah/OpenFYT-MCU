@@ -3,18 +3,31 @@ package org.openfyt.companion;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Reads Android SoC thermal zone temperature in degrees Celsius (or -1 if unavailable). */
 public final class ThermalReader {
     private ThermalReader() {}
+    private static volatile File[] cachedZones;
 
     public static int readSocTempC() {
-        File dir = new File("/sys/class/thermal");
-        File[] zones = dir.listFiles();
-        if (zones == null) return -1;
+        File[] zones = cachedZones;
+        if (zones == null) {
+            File[] listed = new File("/sys/class/thermal").listFiles();
+            if (listed == null) return -1;
+            List<File> found = new ArrayList<>();
+            for (File z : listed)
+                if (z.getName().startsWith("thermal_zone")) found.add(z);
+            zones = found.toArray(new File[0]);
+            cachedZones = zones;
+        }
         int best = -1, other = -1;
         for (File z : zones) {
-            if (!z.getName().startsWith("thermal_zone")) continue;
+            // Read type first so irrelevant zones never open their temp node.
+            String type = type(z);
+            boolean soc = type.matches(".*(cpu|soc|gpu|tsens|apss|cluster).*");
+            if (!soc && type.matches(".*(batt|bms|pmic|modem|charg|usb|skin).*")) continue;
             File tf = new File(z, "temp");
             if (!tf.canRead()) continue;
             try (BufferedReader br = new BufferedReader(new FileReader(tf))) {
@@ -23,9 +36,8 @@ public final class ThermalReader {
                 int raw = Integer.parseInt(line.trim());
                 int c = raw > 1000 ? raw / 1000 : raw;
                 if (c < 10 || c > 130) continue;
-                String type = type(z);
-                if (type.matches(".*(cpu|soc|gpu|tsens|apss|cluster).*")) best = Math.max(best, c);
-                else if (!type.matches(".*(batt|bms|pmic|modem|charg|usb|skin).*")) other = Math.max(other, c);
+                if (soc) best = Math.max(best, c);
+                else other = Math.max(other, c);
             } catch (Exception ignored) {
             }
         }

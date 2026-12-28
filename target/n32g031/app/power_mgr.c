@@ -17,10 +17,7 @@ enum {
     SLEEP_WEAK = 5,                             /* This close above the limit, about 0.4 V, sleep is cut short. */
     SLEEP_DEFAULT_M = 30, WAKE_LOCK_DOUBLINGS = 6
 };
-/* One-shot fired guards for >= timestamp edges (AIP-018) and strict suspend replies (AIP-019). */
-enum { FIRED_LOW_NOTICE=1, FIRED_OFF_NOTICE=2, FIRED_WAKE_KEY=4, FIRED_WAKE_SUPPLY=8 };
-static uint8_t edge_fired;
-static uint32_t low_notice_at, off_notice_at;
+/* Strict suspend reply phases (AIP-019). One-shot edge guards live in PowerState. */
 static uint8_t suspend_reply_phase;
 
 /* -- Settings --------------------------------------------------------- */
@@ -130,6 +127,8 @@ bool power_policy_valid(const PowerPolicy *p, const Policy *legacy) {
         uint32_t low=mv_to_adc(p,low_mv), ok=mv_to_adc(p,ok_mv);
         if(low<40 || ok<=low || ok>250) return false;
     }
+    /* Calibrated mV limits carry their own hysteresis; the legacy byte is then ignored. */
+    if(has_mv_limits(p)) return true;
     return !legacy || !p->low_hyst_adc || (legacy->low_off ? legacy->low_off : SUPPLY_LOW)+p->low_hyst_adc<=140;
 }
 
@@ -149,8 +148,9 @@ void power_refresh(Core *c) {
         if(wide>l->low_on) l->low_on=wide>SUPPLY_OK_MAX ? SUPPLY_OK_MAX : (uint8_t)wide;
     }
     uint32_t rest_low=calibrated(pp) ? mv_to_adc(pp,SLEEP_LOW_MV) : SLEEP_LOW;
-    l->sleep_low=rest_low>l->low_off && rest_low<=250 ? (uint8_t)rest_low : l->low_off;
-    if(pp->low_sleep_adc) l->sleep_low=pp->low_sleep_adc;
+    uint32_t floor_low=l->low_off<250u ? (uint32_t)l->low_off+1u : 250u;
+    l->sleep_low=(uint8_t)(rest_low>l->low_off && rest_low<=250u ? rest_low : floor_low);
+    if(pp->low_sleep_adc && pp->low_sleep_adc>l->low_off) l->sleep_low=pp->low_sleep_adc;
     l->sample_s=!(pp->flags&PWR_FLAG_SLEEP_ADC) ? 0 : pp->sleep_adc_s ? pp->sleep_adc_s : 15;
     /* One timer for a dip. The two older settings still count where the newest is not set. */
     uint8_t low_ds=pp->crank_max_ds ? pp->crank_max_ds : pp->low_debounce_ds ? pp->low_debounce_ds : old->crank_ds;
@@ -273,20 +273,18 @@ void power_supply(Core *c) {
     if(PLATFORM_L6315 && v<=low_off) pm->supply_high=false;
     if(!c->low && age(c,c->low_since)>=pm->lim.low_ms) {
         if(c->panel_on && c->ready && !c->panel_ending) { c->panel_ending=c->panel_low=true; c->panel_end=c->now; }
-        c->low=true; c->low_at=c->now; c->ready=false; c->lost_at=c->now|1u; drop_user_mute(c); log_event(c,EVT_LOW_VOLT,v);
+        c->low=true; c->low_at=c->now; pm->low_noticed=false; c->lost_at=c->now|1u; power_clear_ready(c); drop_user_mute(c); log_event(c,EVT_LOW_VOLT,v);
         /* Handled alike, but a high supply says nothing about the battery. */
         if(PLATFORM_L6315) pm->supply_high=too_high(v);
         if(!high_not_low(c)) {
             if(power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP) latch_low(pm); else core_sat_inc16(&pm->low_batt_events);
         }
     }
-    if(c->low && bad && age(c,c->low_at)>=T_OFF_NOTICE && !(edge_fired&FIRED_LOW_NOTICE) &&
-       low_notice_at!=c->low_at && power_running(c)) {
-        edge_fired|=FIRED_LOW_NOTICE; low_notice_at=c->low_at;
-        antenna(c,false); ev0(c,0);
+    if(c->low && bad && age(c,c->low_at)>=T_OFF_NOTICE && power_running(c) && !pm->low_noticed) {
+        pm->low_noticed=true; antenna(c,false); ev0(c,0);
     }
     if(c->low && age(c,c->ok_since)>=pm->lim.ok_ms && age(c,c->low_at)>=T_LOW_LEAST+pm->lim.ok_ms) {
-        c->low=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
+        c->low=false; pm->low_noticed=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
     }
     crank_watch(c);
     if(pm->low_batt_latched && c->power==PWR_RUN && !c->low && age(c,c->ok_since)>=pm->lim.ok_ms && !crank_weak(c)) pm->low_batt_latched=false;
@@ -299,10 +297,32 @@ bool power_rap_applies(const Core *c) {
 bool power_rap_keep_on(const Core *c) { return !c->acc && power_rap_applies(c); }
 
 /* -- States ----------------------------------------------------------- */
+/* One authority for the host lifecycle: power state, PA10 hold, RAP closing and the one-shot
+ * announce intent decide the phase. c->ready is only a mirror of HOST_READY. */
+void power_host_phase(Core *c) {
+    uint8_t phase;
+    if(c->power<=PWR_HOST || c->power>=PWR_SLEEP) phase=HOST_OFF;
+    else if(c->power>=PWR_ASK || c->pm.rap_closing) phase=HOST_SUSPENDING;
+    else if(c->pm.host_wake_hold) phase=HOST_PARKED_PA10;
+    else if(c->ready_intent && !c->low) phase=HOST_READY;
+    else phase=HOST_BOOTING;
+    c->host_phase=phase;
+    c->ready=(phase==HOST_READY);
+}
+void power_set_ready(Core *c) {
+    c->ready_intent=true;
+    c->pm.ready_prompts=0; c->pm.ready_prompt_at=0;
+    power_host_phase(c);
+}
+void power_clear_ready(Core *c) {
+    c->ready_intent=false;
+    power_host_phase(c);
+}
 /* Everything that belongs to a running host ends here, before a power cut and before sleep. */
 static void rest(Core *c) {
-    c->alive=c->ready=c->soft=c->reboot=c->learning=c->panel_learning=false;
-    c->pm.host_wake_hold=false;
+    c->alive=c->soft=c->reboot=c->learning=c->panel_learning=false;
+    c->pm.host_wake_hold=false; c->pm.ready_prompts=0; c->pm.ready_prompt_at=0;
+    power_clear_ready(c);
     c->camera_ticks=0; c->camera_power_off=false;
     c->panel_host=c->cam_host=c->camera=c->crank_mute_logged=c->host_back=false;
     c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
@@ -316,7 +336,25 @@ static void rest(Core *c) {
 static void enter(Core *c, Power power) {
     c->power=power; c->since=c->now;
     compiler_barrier();
-    edge_fired=0; suspend_reply_phase=0;
+    power_host_phase(c);
+    suspend_reply_phase=0;
+}
+/* One owner of the ignition-off deadline and the reason it will end. A door event limit
+ * survives unrelated settings edits until the next run begins. */
+void power_set_off_limit(Core *c, uint32_t limit, uint8_t reason) {
+    if(c->pm.host_grace && reason==SHUT_ACC_TIMEOUT) return;
+    c->off_limit=limit;
+    c->pm.host_grace=false;
+    if(limit<=c->pm.event_limit) c->pm.shut_reason=reason;
+}
+void power_set_host_grace(Core *c, uint32_t limit) {
+    c->off_limit=limit;
+    c->pm.host_grace=true;
+    c->pm.shut_reason=SHUT_ACC_TIMEOUT;
+}
+void power_set_event_limit(Core *c, uint32_t limit, uint8_t reason) {
+    c->pm.event_limit=limit;
+    if(limit<=c->off_limit) c->pm.shut_reason=reason;
 }
 static void cut(Core *c, uint16_t wait) {
     rest(c);
@@ -357,9 +395,10 @@ static void went_down(Core *c, uint8_t event_code, uint8_t reason) {
     c->pm.last_shutdown_reason=reason;
     log_event(c,event_code,reason);
 }
-/* The host loses its supply as well. */
+/* The host loses its supply as well. Safe from PWR_SLEEP: rest() is already in effect there. */
 static void power_off(Core *c) {
-    c->clock_due=true; c->out.supply=c->out.power_key=PIN_LOW;
+    c->clock_due=true; rest(c);
+    c->out.supply=c->out.power_key=PIN_LOW;
     enter(c,PWR_DEEP);
 }
 /* The host is off or suspended. `off` also takes its supply away at once. */
@@ -376,14 +415,15 @@ static void fall_asleep(Core *c, uint8_t reason, bool off) {
 }
 static void run(Core *c) {
     c->panel_wait=c->power==PWR_HOST && c->started ? T_PANEL_AGAIN : T_PANEL;
-    enter(c,PWR_RUN); c->alive_since=c->off_since=c->panel_at=c->now; c->alive=c->host_back=false;
+    enter(c,PWR_RUN); c->alive_since=c->off_since=c->panel_at=c->now; c->alive=c->host_back=false; c->reboot=false;
+    c->pm.ready_prompts=0; c->pm.ready_prompt_at=0;
     c->out.power_key=PIN_RELEASED; c->second_at=c->now;
 }
 /* The host resumes on a low pulse on its power key. */
 static void resume(Core *c, uint16_t lead) {
     c->started=true;
     c->out.power_key=PIN_HIGH; enter(c,PWR_WAKE); c->wait=lead;
-    edge_fired=0;
+    c->pm.wake_key_low=c->pm.wake_host_on=false;
 }
 /* Shared battery and loop protection for both serial inputs. Asked once for each burst of traffic. */
 static bool parked_wake_allowed(Core *c) {
@@ -409,18 +449,28 @@ static bool parked_wake_allowed(Core *c) {
     went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
     return false;
 }
+static bool wake_authorize(Core *c, uint8_t source) {
+    /* A settled ignition starts without the parked guard; an unsettled one waits for the debounce. */
+    if(!c->acc) {
+        if(c->in.acc) return false;
+        if(!parked_wake_allowed(c)) return false;
+    }
+    c->pm.last_wake_reason=source;
+    return true;
+}
 /* Ignition has priority over either serial wake. */
 static bool woken(Core *c, uint16_t lead) {
     PowerState *pm=&c->pm;
     bool parked=!c->acc;
     bool host=parked && c->in.host_wake && c->power==PWR_SLEEP && suspends(c);
-    /* An ignition that is on and only not settled yet starts it by itself. */
-    if(parked && c->in.acc) return false;
+    if(parked && !host && !(c->in.bus_wake && (can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI))) return false;
+    if(!wake_authorize(c,host ? WAKE_HOST_SERIAL : parked ? WAKE_CAN_VALID : WAKE_IGNITION)) return false;
     if(parked) {
-        if(!host && !(c->in.bus_wake && (can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI))) return false;
-        if(!parked_wake_allowed(c)) return false;
         if(host && ++pm->host_wakes>10) {
-            power_off(c); went_down(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP); log_event(c,EVT_DEEP,SHUT_WAKE_LOOP);
+            pm->sleep_end=SHUT_WAKE_LOOP;
+            power_off(c);
+            went_down(c,EVT_DEEP,SHUT_WAKE_LOOP);
+            log_event(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
             return false;
         }
     }
@@ -428,15 +478,14 @@ static bool woken(Core *c, uint16_t lead) {
     c->temp_seen=false; c->fan_auto=true;
     /* Nobody turned the ignition: long enough for the host to be up when they do, and no longer.
      * A door opened before sleep must not shorten it. */
-    c->off_limit=pm->lim.rap_ms;
-    pm->shut_reason=SHUT_ACC_TIMEOUT;
+    pm->event_limit=UINT32_MAX; pm->off_noticed=false; pm->host_grace=false;
+    power_set_off_limit(c,pm->lim.rap_ms,SHUT_ACC_TIMEOUT);
     pm->bus_run=parked;
     pm->host_wake_hold=host;
     if(parked) {
-        if(c->off_limit>T_BUS_RUN || power_cfg(c)->flags&PWR_FLAG_RAP_CAN_ACC) c->off_limit=T_BUS_RUN;
+        if(c->off_limit>T_BUS_RUN || power_cfg(c)->flags&PWR_FLAG_RAP_CAN_ACC) power_set_off_limit(c,T_BUS_RUN,SHUT_ACC_TIMEOUT);
         if(pm->park_wakes<UINT8_MAX) ++pm->park_wakes;
     }
-    pm->last_wake_reason=host ? WAKE_HOST_SERIAL : parked ? WAKE_CAN_VALID : WAKE_IGNITION;
     bus_rearm(c);
     c->out.antenna=c->out.amp=PIN_LOW;
     resume(c,lead);
@@ -450,7 +499,7 @@ static void ask_suspend(Core *c) {
     if(pm->rap_closing && c->out.amp==PIN_HIGH) return;
     pm->rap_closing=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER);
-    c->out.panel=PIN_LOW; c->panel_on=c->ready=false; c->heartbeat=NONE;
+    c->out.panel=PIN_LOW; c->panel_on=false; power_clear_ready(c); c->heartbeat=NONE;
     c->out.acc_out=PIN_LOW; ev0(c,0); ev(c,0x89,0x53);
     core_amp_off_hold(c); antenna(c,false);                        /* No longer updated from here. */
     enter(c,PWR_ASK); pm->ask_at=c->learn_at=c->now; c->learning=false;
@@ -467,11 +516,7 @@ static uint32_t suspend_left(const Core *c) {
     return left_of(c,c->since,c->power==PWR_ASK ? T_ASK_LIMIT : T_CONFIRM_LIMIT);
 }
 static void running(Core *c) {
-    if(age(c,c->off_since)>=T_OFF_NOTICE && !(edge_fired&FIRED_OFF_NOTICE) &&
-       off_notice_at!=c->off_since && !power_rap_keep_on(c)) {
-        edge_fired|=FIRED_OFF_NOTICE; off_notice_at=c->off_since;
-        antenna(c,false); ev0(c,0);
-    }
+    PowerState *pm=&c->pm;
     if(!c->started && age(c,c->since)>=T_FIRST) {
         c->started=true; c->out.power_key=PIN_HIGH; ev0(c,0x61);
     }
@@ -497,16 +542,26 @@ static void running(Core *c) {
         if(!c->alive && !c->low && age(c,c->alive_since)>=T_ALIVE && c->cycles<CYCLE_LIMIT && !c->steady) {
             ++c->cycles; log_event(c,EVT_HOST_RESTART,c->cycles); cut(c,T_SUPPLY_CUT);
         }
+        /* Opt-in bounded prompt while Android has not announced 01 00 00 (arg 0: prompt, not a restart). */
+        if((c->set.policy.flags&POLICY_HOST_PROMPT) && !c->ready && pm->ready_prompts<3 &&
+           age(c,c->alive_since)>=T_ALIVE+2000u && age(c,pm->ready_prompt_at)>=5000u) {
+            core_prompt(c); log_event(c,EVT_HOST_RESTART,0);
+            pm->ready_prompt_at=c->now; ++pm->ready_prompts;
+        }
         return;
     }
-    if(age(c,c->off_since)>=c->off_limit || low_ends_run(c)) ask_suspend(c);
+    uint32_t limit=c->off_limit<c->pm.event_limit ? c->off_limit : c->pm.event_limit;
+    if(age(c,c->off_since)>=T_OFF_NOTICE && !power_rap_keep_on(c) && !c->pm.off_noticed) {
+        c->pm.off_noticed=true; antenna(c,false); ev0(c,0);
+    }
+    if(age(c,c->off_since)>=limit || low_ends_run(c)) ask_suspend(c);
 }
 /* The host has been asked to suspend: waiting for it to agree, then to finish. */
 static void suspending(Core *c) {
     bool asked=c->power==PWR_ASK;
     if(c->acc && !(c->low && c->pm.low_batt_latched)) {
         if(asked) { event(c,0xFC,0xCF,1); ev(c,0x89,0x54); }
-        resume(c,T_KEY_WARM);
+        if(wake_authorize(c,WAKE_IGNITION)) resume(c,T_KEY_WARM);
     } else if(!suspend_left(c)) {
         /* A host that never answers must not keep the vehicle battery loaded. */
         core_sat_inc16(&c->pm.suspend_failed_cnt);
@@ -533,15 +588,18 @@ void power_step(Core *c) {
             fall_asleep(c,pm->shut_reason,!c->acc && (power_cfg(c)->sleep_mode==SLEEP_MODE_IMMEDIATE || pm->low_batt_latched));
         break;
     case PWR_SLEEP:
-        if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) { power_off(c); went_down(c,EVT_DEEP,pm->sleep_end); }
+        if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) {
+            power_off(c);
+            went_down(c,EVT_DEEP,pm->sleep_end);
+        }
         break;
     case PWR_DEEP: (void)woken(c,100); break;
     case PWR_WAKE:
-        if(!(edge_fired&FIRED_WAKE_KEY) && age(c,c->since)>=c->wait && c->out.supply==PIN_HIGH) {
-            edge_fired|=FIRED_WAKE_KEY; c->out.power_key=PIN_LOW;
+        if(!pm->wake_key_low && age(c,c->since)>=c->wait && c->out.supply==PIN_HIGH) {
+            c->out.power_key=PIN_LOW; pm->wake_key_low=true;
         }
-        if(!(edge_fired&FIRED_WAKE_SUPPLY) && age(c,c->since)>=c->wait+100u) {
-            edge_fired|=FIRED_WAKE_SUPPLY; c->out.host_power=c->out.supply=PIN_HIGH;
+        if(!pm->wake_host_on && age(c,c->since)>=c->wait+100u) {
+            c->out.host_power=c->out.supply=PIN_HIGH; pm->wake_host_on=true;
         }
         if(age(c,c->since)>=c->wait+(uint32_t)T_KEY_LOW) { run(c); c->out.power_key=PIN_HIGH; }
         break;
@@ -557,15 +615,16 @@ void power_reply(Core *c, uint8_t code) {
         enter(c,PWR_SETTLE); suspend_reply_phase=2;
     } else if(code==0x62 && c->power==PWR_SETTLE && suspend_reply_phase==2) {
         enter(c,PWR_SUSPEND); suspend_reply_phase=3;
-    }
+    } else { core_sat_inc16(&c->pm.clock_gaps); log_event(c,EVT_CLOCK_GAP,code); }
 }
 void power_init(Core *c) {
     PowerState *pm=&c->pm;
-    low_notice_at=off_notice_at=0; edge_fired=0; suspend_reply_phase=0;
+    suspend_reply_phase=0;
     pm->adc_min=pm->crank_min_adc=NONE;
     pm->shut_reason=SHUT_ACC_TIMEOUT;
     power_refresh(c);
-    c->off_limit=pm->lim.rap_ms;
+    pm->event_limit=UINT32_MAX;
+    power_set_off_limit(c,pm->lim.rap_ms,SHUT_ACC_TIMEOUT);
     cut(c,T_SUPPLY_COLD);
 }
 
@@ -577,6 +636,7 @@ void power_on_acc(Core *c) {
     pm->rap_closing=false;
     if(!c->acc) { pm->last_run_s=age(c,pm->run_start_at)/1000u; return; }
     pm->run_start_at=c->now;
+    pm->event_limit=UINT32_MAX; pm->off_noticed=false; pm->host_grace=false;
     pm->adc_min=NONE;
     pm->bus_run=false;
     pm->park_total_s=0; pm->park_wakes=pm->host_wakes=0;
@@ -590,7 +650,8 @@ void power_on_door(Core *c) {
     if(c->acc || c->power!=PWR_RUN || (pp->profile!=PWR_PROF_STOCK && !(pp->flags&PWR_FLAG_RAP_DOOR))) return;
     /* It only ever shortens, so a door that opens again adds nothing. */
     uint32_t soon=age(c,c->off_since)+pm->lim.door_ms;
-    if(soon<c->off_limit) { c->off_limit=soon; pm->shut_reason=SHUT_RAP_DOOR; }
+    uint32_t limit=pm->event_limit<c->off_limit ? pm->event_limit : c->off_limit;
+    if(soon<limit) power_set_event_limit(c,soon,SHUT_RAP_DOOR);
 }
 
 /* -- Accounting ------------------------------------------------------- */
@@ -608,6 +669,7 @@ static uint8_t logical_state(const Core *c) {
     return up && !c->acc ? IPM_RETAINED_ACCESSORY : names[c->power];
 }
 void power_account(Core *c) {
+    power_host_phase(c);
     if(!FEATURE_POWER) return;
     PowerState *pm=&c->pm;
     if(pm->wake_lock_until && (int32_t)(c->now-pm->wake_lock_until)>=0) pm->wake_lock_until=0;
@@ -663,6 +725,7 @@ APART static int change(Core *c, const uint8_t *p, unsigned n, uint8_t *out, boo
         if(at>=offsetof(PowerPolicy,low_shut_mv_lo) && at<=offsetof(PowerPolicy,low_rec_mv_hi) && value && !calibrated(&trial))
             return -F6_ERR_UNCAL;
         /* A preset's name alone would claim settings that are not in force. F6 08 selects one. */
+        if(!at && value) return -F6_ERR_RANGE;    /* The version follows the policy, never a direct write. */
         if(at==offsetof(PowerPolicy,profile) && value!=trial.profile && value!=PWR_PROF_CUSTOM) return -F6_ERR_RANGE;
         if(at) trial.version=PWR_POLICY_VER;
         raw[at]=value;
@@ -742,7 +805,8 @@ static uint8_t *put_statistics(const Core *c, uint8_t *to) {
     return to;
 }
 static uint8_t history_kind(uint8_t code) {
-    return code==EVT_WAKE ? PWR_HIST_WAKE : code==EVT_SLEEP || code==EVT_DEEP || code==EVT_WAKE_REFUSED ? PWR_HIST_SHUT : 0;
+    /* EVT_WAKE_REFUSED is a refused wake, not a shutdown: it stays in the F3 event log only. */
+    return code==EVT_WAKE ? PWR_HIST_WAKE : code==EVT_SLEEP || code==EVT_DEEP ? PWR_HIST_SHUT : 0;
 }
 /* The latest entries of the event log that are about power, oldest first. */
 static uint8_t *put_history(const Core *c, uint8_t *to) {
@@ -774,16 +838,18 @@ static uint8_t *put_calibration(const Core *c, uint8_t *to) {
 }
 static uint8_t *put_timers(const Core *c, uint8_t *to) {
     const PowerState *pm=&c->pm;
-    bool off=c->power==PWR_RUN && !c->acc, asked=c->power>=PWR_ASK && c->power<=PWR_SETTLE, asleep=c->power==PWR_SLEEP;
+    bool off=c->power==PWR_RUN && !c->acc, asked=c->power>=PWR_ASK && c->power<=PWR_SUSPEND, asleep=c->power==PWR_SLEEP;
     uint32_t most_s=c->set.power_cfg.max_park_h*3600u, crank=pm->crank_active ? age(c,pm->crank_start_at) : 0;
+    uint32_t limit=c->off_limit<pm->event_limit ? c->off_limit : pm->event_limit;
+    uint32_t lock_left=pm->wake_lock_until && (int32_t)(pm->wake_lock_until-c->now)>0 ? pm->wake_lock_until-c->now : 0;
     to=head(to,12);
     *to++=pm->logical;
-    to=core_be32(to,off ? left_of(c,c->off_since,c->off_limit) : 0);
+    to=core_be32(to,off ? left_of(c,c->off_since,limit) : 0);
     to=core_be32(to,asked ? suspend_left(c) : 0);
     to=core_be32(to,asleep ? left_of(c,c->since,pm->sleep_ms) : 0);
     to=core_be32(to,pm->park_total_s<most_s ? most_s-pm->park_total_s : 0);
     to=core_be16(to,crank>UINT16_MAX ? UINT16_MAX : crank);
-    to=core_be32(to,pm->wake_lock_until ? pm->wake_lock_until-c->now : 0);
+    to=core_be32(to,lock_left);
     *to++=(uint8_t)(off|asked<<1|asleep<<2|pm->crank_active<<3|(pm->wake_lock_until!=0)<<4);
     return to;
 }

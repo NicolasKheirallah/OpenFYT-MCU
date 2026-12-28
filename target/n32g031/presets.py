@@ -18,10 +18,10 @@ KEYS, MACROS, CAN_RULES, CAN_FILTERS, GAIN_SLOTS = 18, 8, 6, 8, 7
 POLICY = (('low_off', 105, 0), ('low_on', 115, 0), ('crank_ds', 100, 0), ('acc_grace_s', 120, 0), ('fan_on_c', 120, 0),
           ('fan_off_c', 120, 0), ('mute_lead_ds', 255, 0), ('unmute_lag_ds', 255, 0), ('night_floor', 100, 0),
           ('fade_ms_10', 50, 0), ('key_tol', 100, 0), ('dblclick_ds', 50, 0), ('rgb', 255, [255, 255, 255]),
-          ('rgb_night_pct', 100, 0), ('flags', 127, 0), ('amp_on_ds', 50, 0), ('amp_off_ds', 50, 0),
+          ('rgb_night_pct', 100, 0), ('flags', 255, 0), ('amp_on_ds', 50, 0), ('amp_off_ds', 50, 0),
           ('temp_mute_ds', 100, 0), ('beep_ms_10', 50, 0), ('bus_sum', 4, 0), ('fan_failsafe_s', 255, 0),
           ('overtemp_c', 150, 0))
-POLICY_FLAGS = 'gamma', 'crank_mute', 'recovery_chord', 'can_checksum', 'amp_always_on', 'reverse_mute', 'delayed_click'
+POLICY_FLAGS = 'gamma', 'crank_mute', 'recovery_chord', 'can_checksum', 'amp_always_on', 'reverse_mute', 'delayed_click', 'host_prompt'
 AUDIO = (('gain_mute_10ms', 50), ('source_mute_10ms', 100), ('amp_rest_ds', 100), ('amp_start_ds', 150),
          ('amp_warm_ds', 150), ('reverse_lag_ds', 50), ('flags', 7))
 AUDIO_FLAGS = 'keep_beep', 'beep_long', 'beep_warn'

@@ -39,6 +39,8 @@ final class PowerScreen {
     String export;
     private boolean available;
     private long lastSample, lastDraw;
+    private long lastStampWall;
+    private String lastStamp = "";
     private final int[] refs = new int[4];
     private int dp(int d) {
         return M3Tokens.dp(ctx, d);
@@ -147,7 +149,7 @@ final class PowerScreen {
             return "Timers unavailable";
         return (t.flags == 0 ? "No pending transition" : "")
                 + ((t.flags & 1) != 0 ? "Accessory " + time(t.rap, now) : "")
-                + ((t.flags & 2) != 0 ? "Suspend " + time(t.suspend, now) : "")
+                + (t.suspendPending() ? "Suspend pending " + time(t.suspend, now) : "")
                 + ((t.flags & 4) != 0 ? "Fast sleep " + time(t.sleep, now) : "")
                 + ((t.flags & 8) != 0 ? "   Crank " + t.crankMs + " ms" : "")
                 + ((t.flags & 16) != 0 ? "   Lockout " + time(t.lock, now) : "")
@@ -159,7 +161,7 @@ final class PowerScreen {
     String status() {
         if (!s.connected)
             return "Disconnected";
-        if (s.missing || s.failures[0] >= 3)
+        if (s.missing || (s.failures[0] >= 3 && s.due[0] > SystemClock.elapsedRealtime()))
             return "F6 unavailable · Use Policy for legacy controls";
         if (s.caps == null)
             return "Checking MCU capabilities…";
@@ -180,8 +182,11 @@ final class PowerScreen {
             chart.record(s.live, lastSample, epoch);
         }
         boolean live = s.fresh(4, now);
-        String stamp =
-                s.wall == 0 ? "" : android.text.format.DateFormat.format("MMM d HH:mm:ss", s.wall).toString();
+        if (s.wall != 0 && s.wall != lastStampWall) {
+            lastStampWall = s.wall;
+            lastStamp = android.text.format.DateFormat.format("MMM d HH:mm:ss", s.wall).toString();
+        }
+        String stamp = s.wall == 0 ? "" : lastStamp;
         String line = s.live == null
                 ? "Power  ›  " + status()
                 : (live ? "" : "Last seen " + stamp + " · ") + headline(s.live) + " · " + limits();

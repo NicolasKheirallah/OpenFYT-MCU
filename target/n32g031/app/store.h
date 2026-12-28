@@ -16,6 +16,8 @@ StoreStatus store_load(Settings *settings);
 bool store_blank(void);
 /* Never erases a complete record of another version. FOREIGN: no other page is left. */
 StoreStatus store_save(const Settings *settings);
+/* For test harnesses that overwrite the settings flash directly, bypassing this module. */
+void store_invalidate(void);
 
 bool flash_erase(uint32_t address);
 bool flash_program(uint32_t address, uint32_t value);

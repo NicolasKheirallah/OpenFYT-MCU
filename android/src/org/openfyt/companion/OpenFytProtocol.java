@@ -32,7 +32,8 @@ public final class OpenFytProtocol {
     public static final String[] EVENT_NAMES = {
         "NONE", "BOOT", "ACC_ON", "ACC_OFF", "LOW_VOLT", "SLEEP", "WAKE",
         "HOST_RESTART", "FAN_ON", "FAN_OFF", "BOOTLOADER", "BUS_ERR", "CRANK_MUTE",
-        "AMP", "MUTE", "OVERTEMP", "BUS_LOST", "BUS_BAUD", "BUS_DROP", "BUS_BAD"
+        "AMP", "MUTE", "OVERTEMP", "BUS_LOST", "BUS_BAUD", "BUS_DROP", "BUS_BAD",
+        "DEEP", "WAKE_REFUSED", "CLOCK_GAP"
     };
     public static final String[] CAN_PROFILES = {
         "Auto", "2E (Raise/XP)", "5A A5 (Hiworld)", "AA 55 [len,type]", "AA 55 [type,len]",

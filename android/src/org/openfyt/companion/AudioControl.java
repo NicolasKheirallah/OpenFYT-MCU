@@ -26,6 +26,7 @@ final class AudioControl {
     private DiagSnapshot latest;
     private int boots = -1;
     private long uptime;
+    private int resetCause = -1;
     private volatile int generation;
     private byte[] expected;
     private String pending;
@@ -38,6 +39,7 @@ final class AudioControl {
 
     void reset() {
         boots = -1;
+        resetCause = -1;
         finish(null);
         expire();
     }
@@ -50,13 +52,15 @@ final class AudioControl {
     }
 
     boolean health(OpenFytProtocol.HealthReport h) {
-        boolean restarted = isRestart(boots, uptime, h);
+        boolean restarted = isRestart(boots, uptime, h)
+                || (resetCause >= 0 && resetCause != h.resetCause);
         if (restarted) {
             reset();
             port.invalidateWrites();
         }
         boots = h.boots;
         uptime = h.uptimeSeconds;
+        resetCause = h.resetCause;
         return restarted;
     }
 

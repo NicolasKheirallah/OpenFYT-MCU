@@ -10,6 +10,8 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Pure-JVM telemetry store and JSON/JSONL serializer for ADB inspection and offline export.
@@ -21,14 +23,39 @@ public final class AdbTelemetry {
     public static final int MAX_FYT_SIGNALS = 64;
 
     static final AdbTelemetry SHARED = new AdbTelemetry();
+    private static final int DECODE_CACHE_MAX = 64;
+    private static final class CacheEntry {
+        final byte[] data;
+        final String decoded;
+        CacheEntry(byte[] data, String decoded) {
+            this.data = data;
+            this.decoded = decoded;
+        }
+    }
+    private static final Map<Integer, CacheEntry> DECODE_CACHE = new LinkedHashMap<Integer, CacheEntry>(DECODE_CACHE_MAX, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, CacheEntry> eldest) {
+            return size() > DECODE_CACHE_MAX;
+        }
+    };
+
+    /** Caches best-effort CAN payload decoding for repeated frames and ACKs. */
+    public static synchronized String decodeCanFrameCached(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        int key = Arrays.hashCode(data);
+        CacheEntry hit = DECODE_CACHE.get(key);
+        if (hit != null && Arrays.equals(hit.data, data)) return hit.decoded;
+        String decoded = OpenFytProtocol.decodeCanFrame(data);
+        DECODE_CACHE.put(key, new CacheEntry(Arrays.copyOf(data, data.length), decoded));
+        return decoded;
+    }
 
     public static final class TapRecord {
         public final long wallMs;
         public final int mcuTsMs, flags;
         public final boolean tx;
         public final byte[] data;
-        public final String hex;
-        public final String decoded;
+        public String hex;
+        public String decoded;
 
         TapRecord(long wallMs, OpenFytProtocol.CanTapFrame tap) {
             this.wallMs = wallMs;
@@ -36,8 +63,18 @@ public final class AdbTelemetry {
             this.flags = tap.flags;
             this.tx = tap.tx;
             this.data = Arrays.copyOf(tap.data, tap.data.length);
-            this.hex = toHex(this.data);
-            this.decoded = OpenFytProtocol.decodeCanFrame(this.data);
+        }
+
+        /** Serializes on first use so live CAN taps avoid eager hex/decoded allocation. */
+        public synchronized String hex() {
+            if (hex == null) hex = toHex(data);
+            return hex;
+        }
+
+        /** Decodes on first use with a bounded cache for repeated frames. */
+        public synchronized String decoded() {
+            if (decoded == null) decoded = decodeCanFrameCached(data);
+            return decoded;
         }
     }
 
@@ -116,10 +153,14 @@ public final class AdbTelemetry {
     }
 
     public synchronized String recordDiag(OpenFytProtocol.DiagSnapshot d, long wallMs) {
+        return recordDiag(d, wallMs, true);
+    }
+
+    synchronized String recordDiag(OpenFytProtocol.DiagSnapshot d, long wallMs, boolean serialize) {
         if (d == null) return null;
         this.diag = d;
         this.diagAtMs = wallMs;
-        return diagJsonLine(d, wallMs);
+        return serialize ? diagJsonLine(d, wallMs) : null;
     }
 
     public synchronized void recordBlackbox(OpenFytProtocol.BlackboxLog bb, long wallMs) {
@@ -153,12 +194,16 @@ public final class AdbTelemetry {
     }
 
     public synchronized String recordCanTap(OpenFytProtocol.CanTapFrame tap, long wallMs) {
+        return recordCanTap(tap, wallMs, true);
+    }
+
+    synchronized String recordCanTap(OpenFytProtocol.CanTapFrame tap, long wallMs, boolean serialize) {
         if (tap == null) return null;
         TapRecord rec = new TapRecord(wallMs, tap);
         if (tapRing.size() >= MAX_TAP_FRAMES) tapRing.removeFirst();
         tapRing.addLast(rec);
         tapTotal++;
-        return canTapJsonLine(rec);
+        return serialize ? canTapJsonLine(rec) : null;
     }
 
     public synchronized int clearTapFrames() {
@@ -222,9 +267,9 @@ public final class AdbTelemetry {
                 .append(",\"flags\":").append(r.flags)
                 .append(",\"len\":").append(r.data.length)
                 .append(",\"hex\":");
-        appendJsonString(sb, r.hex);
+        appendJsonString(sb, r.hex());
         sb.append(",\"decoded\":");
-        appendJsonString(sb, r.decoded);
+        appendJsonString(sb, r.decoded());
         sb.append('}');
         return sb.toString();
     }

@@ -11,7 +11,7 @@ import ctypes
 import struct
 
 from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_HOOK_MEM_INVALID,
-                     UC_HOOK_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB,
+                     UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB,
                      UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE)
 from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC,
                                UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_R1,
@@ -81,6 +81,7 @@ class Machine:
         self.now = 0.0
         self.log, self.sent, self.sent2 = [], bytearray(), bytearray()
         self.flash_ops, self.cut_after = 0, None
+        self.store_reads = 0             # Data reads from the four settings pages (0x0800E000..E7FF).
         self.pvd_low, self.erase_ms = False, 0.0
         self.erases = [0] * (FLASH_SIZE // PAGE)
         self.resets, self.reset_cause = [], 'power'
@@ -106,6 +107,7 @@ class Machine:
         self.usart1_idle, self.usart1_sts_read = False, False
         self.usart2_rxdne_hold, self.usart2_peer_baud = False, None
         self.watchdog = None
+        self.iwdg_busy = {}
         self.tx_credit, self.tx2_credit = 0.0, 2.0
         self.unlocked, self.key = False, 0
         self.flash_status = 0
@@ -126,6 +128,7 @@ class Machine:
         uc.mmio_map(0xE000E000, 0x1000, self._read, 0xE000E000, self._write, 0xE000E000)
         uc.hook_add(UC_HOOK_MEM_WRITE, self._flash_write, begin=FLASH, end=FLASH + FLASH_SIZE - 1)
         uc.hook_add(UC_HOOK_MEM_WRITE, self._flash_write, begin=0, end=FLASH_SIZE - 1)
+        uc.hook_add(UC_HOOK_MEM_READ, self._store_read, begin=FLASH + 0xE000, end=FLASH + 0xE7FF)
         uc.hook_add(UC_HOOK_MEM_INVALID, self._invalid)
         sp, pc = struct.unpack('<II', self.flash[:8])
         uc.reg_write(UC_ARM_REG_MSP, sp)
@@ -141,6 +144,9 @@ class Machine:
     def _invalid(self, uc, access, address, size, value, data):
         self._fail('invalid memory access %#x' % address)
         return False
+
+    def _store_read(self, uc, access, address, size, value, data):
+        self.store_reads += 1
 
     def _operation(self):
         self.flash_ops += 1
@@ -263,10 +269,21 @@ class Machine:
         elif word == SYSTICK and value & 1:
             pass
         elif word == IWDG + 0xC:
-            value = 0
+            value = self._iwdg_status()
         elif word == PWR + 4:
             value = 4 if (self.pvd_low and (regs.get(PWR, 0) & 0x10)) else 0
         return value >> (address & 3) * 8 & (1 << size * 8) - 1
+
+    def _iwdg_status(self):
+        """IWDG_SR: PVU/RVU/OVU update-pending bits clear when the register change completes."""
+        status = self.regs.get(IWDG + 0xC, 0)
+        for bit, until in list(self.iwdg_busy.items()):
+            if self.now >= until:
+                del self.iwdg_busy[bit]
+                status &= ~(1 << bit)
+            else:
+                status |= 1 << bit
+        return status
 
     @staticmethod
     def _usart_read(reg, value, queue):
@@ -335,6 +352,12 @@ class Machine:
                     self._erase(regs.get(FMC + 0x14, 0))
                 else:
                     self._fail('flash erase while locked')
+        elif word == IWDG + 4 and regs.get(IWDG, 0) == 0x5555 and raw != regs.get(word, 0):
+            regs[word] = value
+            self.iwdg_busy[0] = self.now + 2.0      # PVU
+        elif word == IWDG + 8 and regs.get(IWDG, 0) == 0x5555 and raw != regs.get(word, 0):
+            regs[word] = value
+            self.iwdg_busy[1] = self.now + 2.0      # RVU
         elif word == IWDG:
             if raw == 0xCCCC and self.watchdog is None:
                 self.watchdog = 0.0

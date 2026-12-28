@@ -132,8 +132,7 @@ public class PowerTests {
         s.tick(400, 0, false);
         s.receive(packet(12, 27), 401, 1);
         assert s.remaining(1000, 701) == 700 && !s.fresh(12, 5000);
-        s.vehicle = true;
-        s.vehicleAt = 450;
+        s.canStatus(true, false, 450);
         Policy p = s.current.profile(2);
         s.start(select(2), s.current, p, 500, false);
         s.receive(policy(new Policy()), 501, 1);
@@ -165,7 +164,52 @@ public class PowerTests {
         s.link(true);
         assert s.caps == null && s.current == null && s.live != null;
         for (int i = 0; i < 20; i++) s.tick(600 + i * 2000, 0, false);
-        assert s.failures[0] == 3;
+        assert s.failures[0] == 3 && s.due[0] > 0 && s.due[0] < Long.MAX_VALUE
+                && s.due[0] <= 1 + PowerSession.FAIL_COOLDOWN_MS;
+        // Bounded cooldown expires, the read retries, and a valid reply recovers capabilities.
+        s.tick(50000, 0, false);
+        s.receive(msg(0, 1, 1, 36, 0, 0, 0, 255, 4, 8), 50001, 1);
+        assert s.caps != null && s.failures[0] == 0;
+        // Reconnect drops the cooldown immediately.
+        s.link(false);
+        s.link(true);
+        assert s.due[0] == 0 && s.failures[0] == 0;
+    }
+    static void sendAndProof() {
+        // Failed port admission must not advance due[], so the next tick retries.
+        PowerSession s = new PowerSession((f, v, e) -> false, () -> 100);
+        s.link(true);
+        s.tick(100, 0, false);
+        assert s.due[0] == 0 && s.failures[0] == 1;
+        // Stationary proof without F5 00: F1 06 stationary + fresh F6 04 (acc/door) + F6 0C.
+        List<byte[]> sent = new ArrayList<>();
+        PowerSession p = new PowerSession((f, v, e) -> {
+            sent.add(f);
+            return true;
+        }, () -> 100);
+        p.link(true);
+        p.caps = (Caps) parse(msg(0, 1, 1, 36, 0, 0, 0, 255, 4, 8));
+        Policy base = new Policy(), target = base.fit(100, 9900, 150, 14900);
+        p.current = base;
+        p.reload();
+        p.vehicleState(false, 1000);
+        assert !p.canConfirm(1000);
+        p.tick(1000, 0, false);
+        byte[] live = packet(4, 18);
+        live[10] = 1; // acc on, door closed
+        p.receive(live, 1001, 1);
+        p.tick(1002, 0, false);
+        p.receive(policy(base), 1003, 1);
+        p.tick(1004, 0, false);
+        p.receive(packet(12, 27), 1005, 1);
+        assert p.vehicle && !p.moving && p.canConfirm(1008);
+        // A moving F1 06 report fails closed even if F6 04/0C are fresh.
+        p.vehicleState(true, 1009);
+        assert p.moving && !p.canConfirm(1009);
+        p.vehicleState(false, 1010);
+        assert p.canConfirm(1011);
+        p.start(select(2), base, target, 1012, false);
+        assert p.busy();
     }
     static void maintenance() {
         List<byte[]> sent = new ArrayList<>();
@@ -260,6 +304,7 @@ public class PowerTests {
     public static void main(String[] args) throws Exception {
         protocol();
         session();
+        sendAndProof();
         maintenance();
         if (args.length > 0)
             cross(args[0]);

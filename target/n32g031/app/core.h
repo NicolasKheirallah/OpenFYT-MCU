@@ -84,7 +84,7 @@ enum {
 };
 enum { CAN_SIG_NONE=0, CAN_SIG_REVERSE=1, CAN_SIG_ILLUM=2, CAN_SIG_HANDBRAKE=3, CAN_SIG_DOOR_DRIVER=4, CAN_SIG_SWC=5, CAN_SIG_PDC=6 };
 enum { CAN_FILT_NONE=0, CAN_FILT_PRIORITY=1, CAN_FILT_DEDUP=2, CAN_FILT_DROP=3 };
-enum { VEH_NIGHT=1, VEH_REVERSE=2, VEH_HANDBRAKE=4, VEH_DOOR_DRIVER=8, VEH_MOVING=16, VEH_ACC=32 /* Reserved. */ };
+enum { VEH_NIGHT=1, VEH_REVERSE=2, VEH_HANDBRAKE=4, VEH_DOOR_DRIVER=8, VEH_MOVING=16 };
 
 /* CAN-to-MCU signal extraction / SWC macro rule (8 bytes). target==0: free slot. */
 typedef struct { uint8_t profile, type, offset, mask, match, target, arg, flags; } CanRule;
@@ -191,13 +191,17 @@ enum {
     EVT_BOOT=1, EVT_ACC_ON=2, EVT_ACC_OFF=3, EVT_LOW_VOLT=4, EVT_SLEEP=5,
     EVT_WAKE=6, EVT_HOST_RESTART=7, EVT_FAN_ON=8, EVT_FAN_OFF=9, EVT_BOOTLOADER=10,
     EVT_BUS_ERR=11, EVT_CRANK_MUTE=12, EVT_AMP=13, EVT_MUTE=14, EVT_OVERTEMP=15,
-    EVT_BUS_LOST=16, EVT_BUS_BAUD=17, EVT_BUS_DROP=18, EVT_BUS_BAD=19, EVT_DEEP=20, EVT_WAKE_REFUSED=21
+    EVT_BUS_LOST=16, EVT_BUS_BAUD=17, EVT_BUS_DROP=18, EVT_BUS_BAD=19, EVT_DEEP=20, EVT_WAKE_REFUSED=21,
+    EVT_CLOCK_GAP=22
 };
-enum { POLICY_GAMMA=1, POLICY_CRANK_MUTE=2, POLICY_HW_RECOVERY=4, POLICY_BUS_CHECK=8, POLICY_AMP_ALWAYS_ON=16, POLICY_REV_MUTE=32, POLICY_DBL_DELAY=64 };
+enum { POLICY_GAMMA=1, POLICY_CRANK_MUTE=2, POLICY_HW_RECOVERY=4, POLICY_BUS_CHECK=8, POLICY_AMP_ALWAYS_ON=16,
+       POLICY_REV_MUTE=32, POLICY_DBL_DELAY=64, POLICY_HOST_PROMPT=128 };
 
 typedef enum {
     PWR_OFF, PWR_SUPPLY, PWR_HOST, PWR_RUN, PWR_ASK, PWR_CONFIRM, PWR_SETTLE, PWR_SUSPEND, PWR_SLEEP, PWR_DEEP, PWR_WAKE
 } Power;
+/* Derived host lifecycle. c->ready is a read-only mirror of HOST_READY. */
+enum { HOST_OFF=0, HOST_BOOTING=1, HOST_PARKED_PA10=2, HOST_READY=3, HOST_SUSPENDING=4 };
 
 typedef struct { uint8_t raw, stable; uint16_t age; } Debounce;
 typedef struct { uint8_t key; bool sent; uint16_t held; uint8_t repeats; } Press;
@@ -250,19 +254,22 @@ typedef struct {
     uint8_t sleep_end;                          /* Why the sleep in progress will end. */
     uint8_t adc_filt, adc_min, adc_max, crank_min_adc, trend_ref, adc_zero_streak;
     uint8_t crank_win_cnt, wake_win_cnt, park_wakes, wake_locks, host_wakes;
-    uint8_t sleep_bad;                          /* Low or failed samples in a row, asleep. */
+    uint8_t sleep_bad, ready_prompts;           /* Low or failed samples in a row, asleep; bounded host prompts. */
+    bool off_noticed, low_noticed, wake_key_low, wake_host_on;  /* Fired guards for one-shot timers. */
+    bool host_grace;                            /* 01 7F host deadline: policy edits must not reset it. */
     int8_t trend;
     bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
     bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */
     bool bus_run;                               /* The vehicle bus started this run, not the ignition. */
     bool supply_high;                           /* Core.low stands for a high supply. L6315 only. */
     bool host_wake_hold;                        /* PA10 wake: table commands wait for ACC settle. */
-    uint16_t adc_filt_q8, adc_fault_cnt, low_batt_events;
+    uint16_t adc_filt_q8, adc_fault_cnt, low_batt_events, clock_gaps, host_arm_faults;
     uint16_t ig_transitions, door_events, crank_count, crank_last_ms, crank_max_ms;
     uint16_t suspend_ack_ms, suspend_failed_cnt, unexpected_wakes, wake_loop_trips;
     uint32_t park_total_s, last_run_s, sleep_ms, ask_at;
+    uint32_t event_limit;                       /* Door-shortened deadline, independent of policy edits. */
     uint32_t sec_at, run_start_at, trend_at, crank_start_at, crank_win_at;
-    uint32_t wake_win_at, wake_lock_until, cal_arm_at;                          /* wake_lock_until 0: not locked. */
+    uint32_t wake_win_at, wake_lock_until, cal_arm_at, ready_prompt_at;         /* wake_lock_until 0: not locked. */
     uint32_t state_sec[IPM_STATES];
 } PowerState;
 
@@ -272,17 +279,17 @@ typedef struct {
 typedef struct {
     uint32_t now;
     Power power;
-    bool acc, low, ready, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
+    bool acc, low, ready, ready_intent, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
     bool panel_on, panel_host, panel_keep, panel_ending, resuming, standby;
     volatile bool baud_hold;
     bool bus_resync, camera, bus_ack_due;
     bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
-    uint8_t source, veh_host_flags, quiet_why;
+    uint8_t source, veh_host_flags, quiet_why, host_phase;
     uint16_t rx_length, tx_head, tx_tail, bus_length, bus_frame;
     uint16_t bus_searched;                      /* Bytes of the waiting frame already searched for others. */
     volatile uint16_t bus_head, bus_tail;
     uint16_t wait, panel_wait, acc_back_ms;
-    uint32_t since, off_since, off_limit, idle_at, soft_at;
+    uint32_t since, off_since, off_limit, idle_at, soft_at, supply_at;
     uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
     uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
     uint32_t amp_off_until, amp_on_at, amp_off_at, learn_at, sound_at, second_at;
@@ -373,6 +380,8 @@ void core_host_reset(Core *core);
 void core_saved(Core *core, bool ok);
 /* The supply is good enough to write flash. */
 bool core_can_save(const Core *core);
+/* All gates that outputs() applies before PB13 may go high. */
+bool core_amp_start_allowed(const Core *core);
 /* The answer to F4 04. */
 void core_confirmed(Core *core, bool ok);
 void core_tick(Core *core, const Inputs *in);

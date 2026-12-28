@@ -126,9 +126,19 @@ void power_init(Core *c);
 void power_supply(Core *c);
 void power_step(Core *c);
 void power_account(Core *c);
+/* Single authority for host_phase and its c->ready mirror; announce/cancel route through the mutators. */
+void power_host_phase(Core *c);
+void power_set_ready(Core *c);
+void power_clear_ready(Core *c);
 
 void power_on_acc(Core *c);                     /* c->acc has just changed. */
 void power_on_door(Core *c);                    /* The driver's door has just opened. */
+/* The single owner of the ignition-off deadline and the reason it will end. */
+void power_set_off_limit(Core *c, uint32_t limit, uint8_t reason);
+/* Event-shortened deadline (door): independent of policy edits, applied via min(). */
+void power_set_event_limit(Core *c, uint32_t limit, uint8_t reason);
+/* 01 7F host-requested ignition-off deadline; survives unrelated policy edits. */
+void power_set_host_grace(Core *c, uint32_t limit);
 void power_reply(Core *c, uint8_t code);        /* 5F, 61, 62: the host agrees, prepares, is done. */
 
 /* F6 00..0C. Writes at most PWR_REPLY_MAX bytes to out and returns how many. */

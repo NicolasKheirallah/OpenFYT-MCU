@@ -154,6 +154,16 @@ public final class StockMcu {
         return OpenFytProtocol.frame(new byte[]{0x7F, (byte) ((minutes >> 8) & 0xFF), (byte) (minutes & 0xFF)});
     }
 
+    /**
+     * Guards stock 7E/7F writes against active F6 RAP/suspend deadlines and the MCU's
+     * non-STOCK 0x7F cap of 30 minutes (core.c:1254).
+     */
+    public static boolean powerDelayAllowed(int opcode, int value, int profile, int timerFlags) {
+        if (value < 0 || value > 65535) return false;
+        if ((timerFlags & 7) != 0) return false;      // F6 0C: bit 0 RAP, bit 1 asked (incl. PWR_SUSPEND), bit 2 asleep
+        return opcode != 0x7F || value <= 30 || profile == 0;
+    }
+
     // --- Decoded state from stock MCU replies ---
 
     /** What the MCU reported. Values that it has not reported yet hold a default and do not count as known. */

@@ -8,6 +8,7 @@ import java.util.function.BooleanSupplier;
 
 /** Main-thread state machine. Only the transfer fence is read on SerialLink's writer. */
 final class PowerSession {
+    static final long FAIL_COOLDOWN_MS = 45000L;
     interface Port {
         boolean send(byte[] frame, BooleanSupplier valid, Runnable failed);
     }
@@ -19,6 +20,8 @@ final class PowerSession {
     boolean connected, missing;
     volatile boolean moving, vehicle;
     private boolean isolatedBench;
+    private boolean f5Valid, f5Moving, f1Valid, f1Moving;
+    private long f5At, f1At;
     private final java.util.function.LongSupplier clock;
     int epoch, legacyLow = -1;
     volatile long vehicleAt;
@@ -55,11 +58,40 @@ final class PowerSession {
     boolean fresh(int s, long now) {
         return ready() && at[s] > 0 && now - at[s] < (s == 4 || s == 12 ? 3500 : 12000);
     }
-    boolean stationary(long now) {
-        return vehicle && canConfirm(now);
-    }
+    boolean stationary(long now) { return canConfirm(now); }
     boolean canConfirm(long now) {
-        return vehicleAt > 0 && !moving && now - vehicleAt < 3500;
+        if (moving || vehicleAt <= 0 || now - vehicleAt >= 3500)
+            return false;
+        if (!vehicle)
+            return true;   // Isolated bench confirmation when no vehicle proof exists.
+        if (f5Valid && !f5Moving && now - f5At < 3500)
+            return true;
+        // CAN-less builds: F1 06 stationary injection plus fresh F6 04 (acc/door) and F6 0C.
+        return f1Valid && !f1Moving && now - f1At < 3500
+                && fresh(4, now) && fresh(12, now)
+                && live != null && live.acc && !live.door;
+    }
+    void canStatus(boolean valid, boolean isMoving, long now) {
+        f5Valid = valid;
+        f5Moving = isMoving;
+        f5At = now;
+        refreshVehicle(now);
+    }
+    void vehicleState(boolean isMoving, long now) {
+        f1Valid = !isMoving;
+        f1Moving = isMoving;
+        f1At = now;
+        refreshVehicle(now);
+    }
+    /** Recomputes the stationary proof whenever F5 00, F1 06, F6 04 or F6 0C arrives. */
+    void refreshVehicle(long now) {
+        moving = (f5Moving && now - f5At < 3500) || (f1Moving && now - f1At < 3500);
+        boolean f5 = f5Valid && !f5Moving && now - f5At < 3500;
+        boolean lean = f1Valid && !f1Moving && now - f1At < 3500
+                && fresh(4, now) && fresh(12, now)
+                && live != null && live.acc && !live.door;
+        vehicle = f5 || lean;
+        vehicleAt = f5 ? f5At : lean ? f1At : (vehicle ? 0 : vehicleAt);
     }
     void link(boolean on) {
         boolean interrupted = busy();
@@ -71,6 +103,8 @@ final class PowerSession {
         caps = null;
         current = null;
         vehicle = moving = false;
+        f5Valid = f5Moving = f1Valid = f1Moving = false;
+        f5At = f1At = 0;
         vehicleAt = 0;
         legacyLow = -1;
         supply = null;
@@ -99,7 +133,7 @@ final class PowerSession {
         if (pending != null) {
             int id = pending.sub;
             if (++failures[id] >= 3)
-                due[id] = Long.MAX_VALUE;
+                due[id] = clock.getAsLong() + FAIL_COOLDOWN_MS;
         }
         if (busy()) {
             at[1] = 0;
@@ -108,7 +142,7 @@ final class PowerSession {
         }
         stop(why);
     }
-    void send(Request q, long now) {
+    boolean send(Request q, long now) {
         pending = q;
         deadline = now + 1400;
         int id = ++token;
@@ -119,8 +153,11 @@ final class PowerSession {
                                 && (!guarded || (!moving && vehicle != bench)), () -> {
                 if (token == id)
                     fail("USB transfer failed");
-            }))
+            })) {
             fail("USB unavailable");
+            return false;
+        }
+        return true;
     }
     void start(Request q, Policy source, Policy target, long now, boolean bench) {
         if (q.sub == 10 && q.frame[6] == 1 && live != null && (live.flags & 16) != 0) {
@@ -154,6 +191,7 @@ final class PowerSession {
     void tick(long now, int section, boolean dashboard) {
         if (!connected || missing)
             return;
+        refreshVehicle(now);
         if (pending != null) {
             if (now >= deadline)
                 fail("Timeout on F6 " + Integer.toHexString(pending.sub));
@@ -183,8 +221,8 @@ final class PowerSession {
     boolean poll(Read r, long now, int period) {
         if (now < due[r.id])
             return false;
-        due[r.id] = now + period;
-        send(r.request(), now);
+        if (send(r.request(), now))
+            due[r.id] = now + period;
         return true;
     }
     void receive(byte[] frame, long now, long date) {
@@ -223,6 +261,7 @@ final class PowerSession {
         pending = null;
         at[r.sub] = now;
         failures[r.sub] = 0;
+        refreshVehicle(now);
         if (r instanceof Caps)
             caps = (Caps) r;
         if (r instanceof Policy) {

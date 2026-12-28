@@ -3,6 +3,9 @@
     python3 image_test.py openfyt.bin
 """
 import sys
+import struct
+import subprocess
+import tempfile
 from pathlib import Path
 
 from unicorn import UC_HOOK_CODE
@@ -11,10 +14,61 @@ from build import BUDGET
 
 APP_BYTES = Path(sys.argv[1]).read_bytes()
 STORE = range(0xE000, 0xE800)
+APP_DIR = Path(__file__).resolve().parents[1] / 'app'
+
+
+def elf_symbol(name):
+    """Address and size of a static symbol in the sibling ELF."""
+    data = Path(sys.argv[1]).with_suffix('.elf').read_bytes()
+    assert data[:4] == b'\x7fELF'
+    e_shoff, = struct.unpack_from('<I', data, 32)
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 46)
+    sections = [struct.unpack_from('<10I', data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    for sh in sections:
+        if sh[1] != 2:
+            continue
+        str_sh = sections[sh[6]]
+        strings = data[str_sh[4]:str_sh[4] + str_sh[5]]
+        for at in range(sh[4], sh[4] + sh[5], 16):
+            st_name, st_value, st_size, _, _, _ = struct.unpack_from('<IIIBBH', data, at)
+            if strings[st_name:strings.find(b'\0', st_name)] == name.encode():
+                return st_value, st_size
+    raise ValueError(name)
 
 
 def machine(flash=None):
     return Machine(flash or standalone(APP_BYTES), uart_rate=11.5, tim6_per_slice=8)
+
+
+def core_symbol(name):
+    """Address of a static symbol in the sibling ELF, for fault injection."""
+    return elf_symbol(name)[0]
+
+
+def core_fields():
+    """Offsets of Core fields used by fault injection, measured against the real headers."""
+    code = ('#include <stddef.h>\n#include <stdio.h>\n#include "core.h"\n'
+            'int main(void){printf("%zu %zu %zu %zu\\n", sizeof(Core), offsetof(Core,now),'
+            ' offsetof(Core,supply_at), offsetof(Core,pm)+offsetof(PowerState,host_arm_faults));'
+            'return 0;}\n')
+    for cc in ('clang', 'gcc'):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / 'layout.c', Path(tmp) / 'layout'
+            src.write_text(code)
+            try:
+                subprocess.run([cc, '-std=c17', '-fshort-enums', '-I', str(APP_DIR), str(src), '-o', str(exe)],
+                               check=True, capture_output=True)
+                size, now, supply, faults = map(int, subprocess.run(
+                    [str(exe)], check=True, capture_output=True, text=True).stdout.split())
+                assert size == elf_symbol('core')[1], 'Core layout differs from the firmware image'
+                return now, supply, faults
+            except (OSError, subprocess.CalledProcessError):
+                continue
+    raise RuntimeError('no C compiler available to measure Core layout')
+
+
+def core_read(m, addr, size):
+    return int.from_bytes(m.uc.mem_read(addr, size), 'little')
 
 
 def brightness(m):
@@ -162,6 +216,88 @@ def debug_port():
 def size_budget():
     assert len(APP_BYTES) <= BUDGET, 'app image %d B exceeds the limit of %d B' % (len(APP_BYTES), BUDGET)
     return '%d B / 48 KiB (%.1f%%)' % (len(APP_BYTES), 100.0 * len(APP_BYTES) / (48 * 1024))
+
+
+def backlight_exact():
+    """VCOM percent maps to exact level*320/100 PWM counts with the 2-count floor."""
+    m = ready(machine())
+    for level in (0, 1, 2, 33, 50, 75, 100):
+        m.send(0x0B, 3, level)
+        m.run(20)
+        assert m.regs[0x40000434] == max(2, level * 320 // 100), (level, m.regs[0x40000434])
+    return '0..100 -> exact 320-count duty'
+
+
+def pa3_adc_retry():
+    """Three consecutive PA3 failures pause arming without permanently disarming PA10."""
+    from machine import EXTI
+    m = ready(machine())
+    m.set_input('B', 12, 1)
+    m.run(4000)
+    m.send(0x7F, 0, 3)
+    m.analog[3] = 114 << 4
+    m.run(3200)
+    for code, pause in ((0x5F, 100), (0x61, 3100), (0x62, 10500)):
+        m.send(1, 0xAA, code)
+        m.run(pause)
+    assert not m.regs.get(EXTI, 0) & 1024
+    m.adc_dead = True
+    m.run(1000)                              # Three failures trip the bounded retry window.
+    assert not m.regs.get(EXTI, 0) & 1024
+    m.adc_dead = False
+    m.analog[3] = 113 << 4                       # Low PA3 again: arming should resume.
+    m.run(12000)                             # Retry window plus the 4.8 s low-PA3 arming.
+    assert m.regs.get(EXTI, 0) & 1024, 'PA10 arming did not recover after PA3 faults'
+    return '3 PA3 failures then recoverable arming'
+
+
+def out_save_guard():
+    """Forcing core.out.save during crank or sleep must never erase or program flash."""
+    save_at = core_symbol('core') + 16       # offsetof(Outputs,save), -fshort-enums
+    m = ready(machine())
+    m.analog[1] = 40 << 4
+    m.run(20)
+    ops = m.flash_ops
+    for _ in range(20):
+        m.uc.mem_write(save_at, b'\x01')
+        m.run(1)
+    assert m.flash_ops == ops, 'flash written during crank'
+    m.analog[1] = 140 << 4
+    m.send(0x0B, 3, 77)
+    m.run(50)
+    m.set_input('B', 12, 1)
+    end = m.now + 180000
+    while m.now < end and m.regs[RCC + 4] & 3:
+        m.run(100)
+    assert not m.regs[RCC + 4] & 3, 'did not enter sleep'
+    ops = m.flash_ops
+    for _ in range(20):
+        m.uc.mem_write(save_at, b'\x01')
+        m.run(1)
+    m.run(10000)
+    assert m.flash_ops == ops, 'flash written during sleep'
+    m.set_input('B', 12, 0)
+    m.run(6000)
+    assert brightness(m) == 77, 'dirty setting was lost before sleep'
+    return 'no store_save in crank or 10 s of sleep'
+
+
+def high_baud_can_rx():
+    """The CAN RX drain cap keeps up with 100 kB/s at 921600 baud."""
+    # 48 MHz CPU budget: 6000 instr/ms throttles the main loop below the wire rate.
+    m = ready(Machine(standalone(APP_BYTES), instructions_per_ms=48000, uart_rate=11.5, tim6_per_slice=8))
+    m.send(0x67, 0x0E, 0x10, 0x00)
+    m.run(60)
+    assert m.regs[USART2 + 8] == round(48000000 / 921600), hex(m.regs[USART2 + 8])
+    for step in range(100):
+        m.bus(bytes((j * 7 + step) & 0xFF for j in range(100)))
+        m.run(1)
+    m.take()
+    m.send(0xF2)
+    m.run(300)
+    st = next(p for p in m.take() if p[:2] == b'\xf2\x01')
+    assert st[1 + 25] == 0 and int.from_bytes(st[1 + 34:1 + 36], 'big') == 0, st.hex()
+    return '10 kB injected, bus_ovf=0'
 
 
 def pvd_blocks_flash():
@@ -405,7 +541,94 @@ def light_after_short_sleep():
     return 'back to %d of 320' % before
 
 
-tests = [size_budget, sleeps, host_serial_wake, battery_guard_asleep, message_in_two_reads, light_after_short_sleep, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx, power_cuts, waveforms, busy_link, handover, debug_port]
+def store_survey_cache():
+    """Repeated store_save calls reuse the boot survey instead of rescanning all four pages."""
+    m = ready(machine())
+    m.send(0x0B, 3, 10)
+    m.run(10500)                             # Warm up: boot import save and one edit save.
+    per_save = []
+    for value in (11, 22, 33):
+        before, ops = m.store_reads, m.flash_ops
+        m.send(0x0B, 3, value)
+        m.run(10500)                         # Saves are 10 s apart while driving.
+        assert m.flash_ops > ops, 'no save happened'
+        per_save.append(m.store_reads - before)
+    assert max(per_save) < 250, 'store_save re-surveyed all pages: %s' % per_save
+    m.power_on()
+    ready(m)
+    assert brightness(m) == 33, 'cached survey lost the newest record'
+    return 'store reads per save: %s' % per_save
+
+
+def supply_at_freshness():
+    """supply_at tracks awake samples and sleep PA1 samples, and is cleared on slow_down."""
+    now_at, supply_at, _ = core_fields()
+    core = core_symbol('core')
+    m = ready(machine())
+    now, at = core_read(m, core + now_at, 4), core_read(m, core + supply_at, 4)
+    assert at > 0 and 0 <= now - at <= 3, (now, at)
+    m.analog[1] = 140 << 4
+    m.run(200)
+    for offset, value in ((2, 8), (11, 5)):         # Sampling asleep, every 5 s.
+        m.send(0xF6, 2, offset, value)
+        m.run(50)
+    assert sum(p[:2] == b'\xf6\x02' for p in m.take()) == 2, 'settings refused'
+    m.set_input('B', 12, 1)
+    end = m.now + 60000
+    while m.now < end and m.regs[RCC + 4] & 3:
+        m.run(50)
+        for p in m.take():
+            if p[:3] == b'\x01\x00\x89' and 0x53 <= p[3] <= 0x55:
+                m.send(1, 0xAA, {0x53: 0x5F, 0x54: 0x61, 0x55: 0x62}[p[3]])
+    assert m.regs[RCC + 4] & 3 == 0 and m.pin('B', 14), 'not in sleep with the supply on'
+    assert core_read(m, core + supply_at, 4) == 0, 'supply_at not cleared on slow_down'
+    since = m.now
+    while not m.supply_samples or m.supply_samples[-1] < since:
+        m.run(20)
+    now, at = core_read(m, core + now_at, 4), core_read(m, core + supply_at, 4)
+    assert 0 < now - at <= 500, (now, at)
+    return 'awake and sleep PA1 samples refresh supply_at'
+
+
+def host_arm_faults():
+    """Failed PA3 arming samples are counted in core.pm.host_arm_faults."""
+    from machine import EXTI
+    class Pa3Dead(Machine):
+        dead = False
+
+        def _read(self, uc, offset, size, base):
+            value = super()._read(uc, offset, size, base)
+            if (base + offset == ADC + 0x54 and self.dead
+                    and self.regs.get(ADC + 0x38, 0) & 0x1F == 3):
+                return value & ~0x20
+            return value
+
+    _, _, faults_at = core_fields()
+    core = core_symbol('core')
+    m = ready(Pa3Dead(standalone(APP_BYTES), uart_rate=11.5, tim6_per_slice=8))
+    m.set_input('B', 12, 1)
+    m.run(4000)
+    m.send(0x7F, 0, 3)
+    m.analog[3] = 114 << 4
+    m.run(3200)
+    for code, pause in ((0x5F, 100), (0x61, 3100), (0x62, 10500)):
+        m.send(1, 0xAA, code)
+        m.run(pause)
+    assert not m.regs.get(EXTI, 0) & 1024
+    before = core_read(m, core + faults_at, 2)
+    m.dead = True
+    m.run(1000)                              # Three failures trip the bounded retry window.
+    after = core_read(m, core + faults_at, 2)
+    assert after >= before + 3, (before, after)
+    assert not m.regs.get(EXTI, 0) & 1024
+    return '%d PA3 arming faults counted' % (after - before)
+
+
+tests = [size_budget, backlight_exact, sleeps, host_serial_wake, pa3_adc_retry, out_save_guard,
+         high_baud_can_rx, battery_guard_asleep, message_in_two_reads, light_after_short_sleep,
+         starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx,
+         power_cuts, waveforms, busy_link, handover, debug_port,
+         store_survey_cache, supply_at_freshness, host_arm_faults]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')

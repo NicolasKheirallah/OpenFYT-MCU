@@ -6,10 +6,7 @@
 static const char *build_version;
 /* Bounded candidate work per parse call, so a malformed 88 55 flood cannot stall a tick. */
 enum { PARSE_CANDIDATES = 8, PARSE_WORK = 2048 };
-/* Opt-in limits: 0 disables the host-not-ready recovery. The 7F cap applies only with battery-protection PowerPolicy. */
-#ifndef OPENFYT_7F_GRACE_CAP_MS
-#define OPENFYT_7F_GRACE_CAP_MS 3600000u
-#endif
+/* Opt-in limit: 0 disables the host-not-ready recovery. */
 #ifndef OPENFYT_HOST_READY_LIMIT_MS
 #define OPENFYT_HOST_READY_LIMIT_MS 0
 #endif
@@ -50,7 +47,7 @@ static bool policy_valid(const Policy *p) {
     static const uint8_t lim[sizeof(Policy)]={
         SUPPLY_LOW_MAX, SUPPLY_OK_MAX, 100, 120, 120, 120, 255, 255,
         100, 50, 100, 50, 255, 255, 255, 100,
-        POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY|POLICY_BUS_CHECK|POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE|POLICY_DBL_DELAY,
+        POLICY_GAMMA|POLICY_CRANK_MUTE|POLICY_HW_RECOVERY|POLICY_BUS_CHECK|POLICY_AMP_ALWAYS_ON|POLICY_REV_MUTE|POLICY_DBL_DELAY|POLICY_HOST_PROMPT,
         50, 50, 100, 50, 4, 255, 150
     };
     const uint8_t *raw=(const uint8_t *)p;
@@ -532,7 +529,7 @@ APART static void announce(Core *c) {
     }
     c->temp_mute_until=0;                        /* The short mute ends. The second one, PA13, runs on. */
     bool again=c->ready;
-    c->ready=true; c->paused=false;
+    power_set_ready(c); c->paused=false;
     if(c->clock_due) { c->clock_due=false; send(c,0x0D,c->rtc,6); }
     event(c,1,0x21,1); ev(c,5,0xF2); ev(c,0x96,c->panel_keep);
     if(!c->greeted) { c->greeted=true; ev(c,0x11,0xDD); }
@@ -609,7 +606,7 @@ static void power_command(Core *c, uint8_t code) {
         }
         if(c->resuming && !settled(c)) c->host_back=true; else unmute(c);
         break;
-    case 0x5D: case 0x70: ask_reboot(c); break;
+    case 0x5D: case 0x70: if(c->power==PWR_RUN) ask_reboot(c); break;
     case 0x5F: case 0x61: case 0x62: power_reply(c,code); break;
     case 0x71: {                                 /* Both mutes lift by themselves. */
         uint32_t t_temp=c->set.policy.temp_mute_ds ? (uint32_t)c->set.policy.temp_mute_ds*100u : T_TEMP_MUTE;
@@ -683,8 +680,14 @@ APART static void state_command(Core *c, uint8_t code) {
             if(src_map[i][0]==code) { source(c,src_map[i][1]); return; }
         }
         switch(code) {
-        case 0x00: announce(c); return;
-        case 0x01: if(!c->reverse) { drop_user_mute(c); c->muted=true; c->resuming=false; if(!c->soft && !c->soft_at) { c->soft_at=c->now|1; amp_off(c); } } return;
+        /* A settled power session (audio_up() is a subset of PWR_RUN) owns these two state requests. */
+        case 0x00: if(c->power==PWR_RUN) announce(c); return;
+        case 0x01:
+            if(c->power==PWR_RUN && !c->reverse) {
+                drop_user_mute(c); c->muted=true; c->resuming=false;
+                if(!c->soft && !c->soft_at) { c->soft_at=c->now|1; amp_off(c); }
+            }
+            return;
         case 0x02: case 0x03: case 0x04: ev(c,0x21,(uint8_t)(code+5)); return;
         case 0x05: case 0x06:
             if(c->reverse && !c->user_muted) {   /* Ignored, except to drop the mute that would return. */
@@ -842,7 +845,7 @@ APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         if(pol->fan_on_c && !trial.fan_on_c && c->power==PWR_RUN) c->out.fan=PIN_HIGH;
         put_all(c,pol,&trial,sizeof trial);
         power_refresh(c);
-        if(grace && c->acc) c->off_limit=power_eff_rap_ms(c);
+        if(grace && c->acc) power_set_off_limit(c,power_eff_rap_ms(c),SHUT_ACC_TIMEOUT);
         if(single) send(c,0xF1,p,3);
         else send2(c,0xF1,4,0);
     } else if(p[0]==5 && n==2 && p[1]<2) {
@@ -947,7 +950,7 @@ APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
         Policy stock;
         policy_default(&stock);
         put_all(c,&c->set.policy,&stock,sizeof stock); power_refresh(c);
-        if(c->acc) c->off_limit=power_eff_rap_ms(c);
+        if(c->acc) power_set_off_limit(c,power_eff_rap_ms(c),SHUT_ACC_TIMEOUT);
         if(prev_fan && c->power==PWR_RUN) c->out.fan=PIN_HIGH;
         send2(c,0xF4,1,0);
     } else if(p[0]==2) {
@@ -969,8 +972,10 @@ APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
     } else if(p[0]==4 && n==5 && !c->confirm_request) {
         uint32_t id=0;
         for(unsigned i=1;i<=4;++i) id=(id<<8)|p[i];
-        if(c->confirm_armed && c->confirm_id==id && age(c,c->confirm_arm_at)<=5000u) {
-            c->confirm_armed=false; c->confirm_request=true;
+        if(c->confirm_armed && age(c,c->confirm_arm_at)<=5000u) {
+            c->confirm_armed=false;
+            if(c->confirm_id==id) c->confirm_request=true;
+            else send2(c,0xF4,4,1);
         } else {
             c->confirm_armed=true; c->confirm_id=id; c->confirm_arm_at=c->now;
             send2(c,0xF4,4,2);
@@ -1158,7 +1163,7 @@ static void power_mgr_cmd(Core *c, const uint8_t *p, unsigned n) {
     bool dirty=false;
     unsigned rlen=power_command_f6(c,p,n,reply,veh_moving(c),&dirty);
     if(dirty) {
-        if(c->acc) c->off_limit=power_eff_rap_ms(c);
+        if(c->acc) power_set_off_limit(c,power_eff_rap_ms(c),SHUT_ACC_TIMEOUT);
         changed(c);
     }
     if(rlen) send(c,0xF6,reply,rlen);
@@ -1265,19 +1270,14 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x7F: {
         if(n<2) break;
         unsigned minutes=(unsigned)p[0]<<8|p[1];
+        const PowerPolicy *pp=power_cfg(c);
+        unsigned cap=!power_policy_is_stock(pp) || (pp->flags&(PWR_FLAG_LOW_BATT_DEEP|PWR_FLAG_SLEEP_ADC)) ? 30u : 1440u;
         /* With the ignition on: the delay for the next ignition-off only. Already off: suspend soon. */
         if(c->acc) {
-            uint32_t grace=minutes ? (minutes>1440 ? 1440 : minutes)*60000u-2000u : power_eff_rap_ms(c);
-            const PowerPolicy *pp=power_cfg(c);
-            /* A 24 h host grace is too long when battery protection is enabled. */
-            if((pp->flags&(PWR_FLAG_SLEEP_ADC|PWR_FLAG_LOW_BATT_DEEP)) && grace>power_eff_rap_ms(c)) {
-                uint32_t cap=power_eff_rap_ms(c);
-                if(cap<OPENFYT_7F_GRACE_CAP_MS) cap=OPENFYT_7F_GRACE_CAP_MS;
-                if(grace>cap) grace=cap;
-            }
-            c->off_limit=grace;
+            if(minutes) power_set_host_grace(c,(minutes>cap ? cap : minutes)*60000u-2000u);
+            else { c->pm.host_grace=false; power_set_off_limit(c,power_eff_rap_ms(c),SHUT_ACC_TIMEOUT); }
         }
-        else if(!p[0]) { c->off_limit=age(c,c->off_since)+T_OFF_SOON; c->pm.shut_reason=SHUT_HOST_SOFT; }
+        else if(!p[0]) power_set_off_limit(c,age(c,c->off_since)+T_OFF_SOON,SHUT_HOST_SOFT);
         break;
     }
     case 0xB6:
@@ -2025,6 +2025,8 @@ uint32_t amp_hold(const Core *c, uint32_t least) {
     if(off>lead) lead=off;
     return lead>least ? lead : least;
 }
+/* The shared gate before PB13 may go high, also used by audio_amp_state(). */
+bool core_amp_start_allowed(const Core *c) { return audio_amp_start_allowed(c); }
 /* Single ordered funnel for rest() and ask_suspend(): mute PB6 before taking PB13 down,
  * and cancel any mute-lead hold once the power state has already left RUN. */
 void core_amp_off_hold(Core *c) {
@@ -2082,7 +2084,7 @@ APART static void outputs(Core *c) {
 #if OPENFYT_AMP_CYCLE_MAX > 0
         audio_amp_cycle_gate(c,wish);
 #endif
-        if(out->amp!=PIN_HIGH && !audio_amp_start_allowed(c)) wish=false;
+        if(out->amp!=PIN_HIGH && !core_amp_start_allowed(c)) wish=false;
         if(wish) amp_drive(c,true,0);
         else if(out->amp==PIN_HIGH) {
             bool lost=((!c->acc || c->low) && !c->reboot && !c->soft && !c->soft_at) || c->in.supply_failed;
@@ -2261,7 +2263,7 @@ static void input_changes(Core *c) {
             else if(age(c,c->chord_since)>=1500u) { log_event(c,EVT_BOOTLOADER,1); c->out.bootloader=true; }
         } else c->chord_since=0;
     }
-    (void)settle(&c->illumination_filter,c->in.illumination,c->in.illumination ? 5 : 900);
+    if(!c->resting) (void)settle(&c->illumination_filter,c->in.illumination,c->in.illumination ? 5 : 900);
     if(c->power==PWR_RUN && c->acc && !c->low && (c->ready || !c->panel_keep) && !panel_fixed(c) &&
        (c->panel_due || panel_request(c)!=c->panel_wish)) panel_refresh(c);
     /* A loss counts from the first one-second tick after it, or after the 7E delay, but never within 0.5 s. */
@@ -2274,12 +2276,16 @@ static void input_changes(Core *c) {
         c->cycles=0; c->panel_wait=T_PANEL_AGAIN;
         /* A dark panel first sits out the time the ignition should have been off. */
         if(brief && !c->panel_ending) c->panel_wait=(uint16_t)(T_PANEL_AGAIN+T_PANEL_OFF-gone);
-        if(c->acc) { c->soft=false; c->soft_at=c->notice_at=0; c->off_limit=power_eff_rap_ms(c); log_event(c,EVT_ACC_ON,0); }
+        if(c->acc) {
+            c->soft=false; c->soft_at=c->notice_at=0;
+            power_set_off_limit(c,power_eff_rap_ms(c),SHUT_ACC_TIMEOUT);
+            log_event(c,EVT_ACC_ON,0);
+        }
         else {
             log_event(c,EVT_ACC_OFF,0); can_edges_clear(c);
             if(!power_rap_keep_on(c)) {
                 if(c->panel_on && !c->panel_ending) { c->panel_ending=true; c->panel_low=false; c->panel_end=c->now; }
-                c->ready=false; c->heartbeat=NONE;
+                power_clear_ready(c); c->heartbeat=NONE;
             }
         }
         power_on_acc(c);
@@ -2287,42 +2293,46 @@ static void input_changes(Core *c) {
         if(!c->acc) { if(!power_rap_keep_on(c)) { c->lost_at=c->now|1u; drop_user_mute(c); } }
         else if(c->alive) { c->muted=c->resuming=true; c->host_back=brief; }
     }
-    if(settle(&c->reverse_filter,c->in.reverse && !(c->set.bits[0]&1),T_REVERSE)) {
-        c->reverse=c->reverse_filter.stable;
-        c->reverse_left=10; c->reverse_at=c->now;
-        if(c->reverse!=c->reverse_shown) { c->reverse_due=true; c->reverse_since=c->now; }
-        if(c->power==PWR_RUN) send_reverse(c);
-        sound(c,T_SOUND_REVERSE);
-        /* The user's mute gives way to parking tones and returns afterwards. */
-        if(c->reverse && c->user_muted && !(pol->flags&POLICY_REV_MUTE)) {
-            user_mute(c,false); c->mute_kept=true; ev0(c,3);
-        } else if(!c->reverse && c->mute_kept) {
-            user_mute(c,true); if(c->power==PWR_RUN) ev0(c,2);
+    /* Asleep with nothing changing, the four non-critical filters stay untouched; ACC and supply stay live. */
+    if(!c->resting) {
+        if(settle(&c->reverse_filter,c->in.reverse && !(c->set.bits[0]&1),T_REVERSE)) {
+            c->reverse=c->reverse_filter.stable;
+            c->reverse_left=10; c->reverse_at=c->now;
+            if(c->reverse!=c->reverse_shown) { c->reverse_due=true; c->reverse_since=c->now; }
+            if(c->power==PWR_RUN) send_reverse(c);
+            sound(c,T_SOUND_REVERSE);
+            /* The user's mute gives way to parking tones and returns afterwards. */
+            if(c->reverse && c->user_muted && !(pol->flags&POLICY_REV_MUTE)) {
+                user_mute(c,false); c->mute_kept=true; ev0(c,3);
+            } else if(!c->reverse && c->mute_kept) {
+                user_mute(c,true); if(c->power==PWR_RUN) ev0(c,2);
+            }
+        } else if(c->reverse_left && age(c,c->reverse_at)>=100) {
+            if(!c->reverse) --c->reverse_left;   /* Repeated for as long as it lasts, and ten times after. */
+            c->reverse_at=c->now;
+            if(c->power==PWR_RUN) send_reverse(c);
         }
-    } else if(c->reverse_left && age(c,c->reverse_at)>=100) {
-        if(!c->reverse) --c->reverse_left;       /* Repeated for as long as it lasts, and ten times after. */
-        c->reverse_at=c->now;
-        if(c->power==PWR_RUN) send_reverse(c);
-    }
-    /* Reports whatever holds once the delay is over, even if that is what the host was last told. */
-    if(c->reverse_due && age(c,c->reverse_since)>=T_REVERSE_SHOWN) {
-        c->reverse_due=false; c->reverse_shown=c->reverse;
-        if(c->power==PWR_RUN) { if(!c->reverse && c->standby) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
-    }
-    if(settle(&c->brake_filter,c->in.handbrake,T_BRAKE)) {
-        c->handbrake=c->brake_filter.stable;
-        if(c->power==PWR_RUN && line(c,LINE_HANDBRAKE)) ev(c,6,brake_state(c));
+        /* Reports whatever holds once the delay is over, even if that is what the host was last told. */
+        if(c->reverse_due && age(c,c->reverse_since)>=T_REVERSE_SHOWN) {
+            c->reverse_due=false; c->reverse_shown=c->reverse;
+            if(c->power==PWR_RUN) { if(!c->reverse && c->standby) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
+        }
+        if(settle(&c->brake_filter,c->in.handbrake,T_BRAKE)) {
+            c->handbrake=c->brake_filter.stable;
+            if(c->power==PWR_RUN && line(c,LINE_HANDBRAKE)) ev(c,6,brake_state(c));
+        }
     }
     power_supply(c);
     if(c->soft_at && age(c,c->soft_at)>=T_SHUTDOWN) {
-        c->soft=true; c->soft_at=0; c->ready=false;
+        c->soft=true; c->soft_at=0; power_clear_ready(c);
         panel_refresh(c); ev(c,0x88,0);
         c->notice_at=(c->now+play_pause(c))|1u;
     }
     if(!c->reboot && c->notice_at && (int32_t)(c->now-c->notice_at)>=0) { c->notice_at=0; ev0(c,0); }
 }
 bool core_can_save(const Core *c) {
-    return !c->low && !c->in.supply_failed && c->in.supply>power_eff_low_off(c);
+    return !c->low && !c->pm.adc_fault && !c->in.supply_failed &&
+           c->pm.adc_filt>=power_eff_low_on(c) && (c->now-c->supply_at)<=10u;
 }
 #if OPENFYT_HOST_READY_LIMIT_MS
 static uint32_t not_ready_at, not_ready_prompt_at;
@@ -2355,7 +2365,7 @@ APART void core_init(Core *c, const Settings *settings, const char *version) {
     c->heartbeat=NONE;
     c->panel_pending=c->panel_down=c->press.key=c->last_key=c->can_swc_key=NONE;
     c->steer_filter.raw=c->steer_filter.stable=NONE;
-    for(unsigned r=0;r<PANEL_ROWS;++r) c->panel_filter[r].raw=c->panel_filter[r].stable=IDLE;
+    for(unsigned r=0;r<PANEL_ROWS;++r) c->panel_filter[r].raw=c->panel_filter[r].stable=NONE;
     c->out.fan=PIN_HIGH; c->out.mute=PIN_RELEASED; c->fan_auto=true;
     bus_update_flags(c);
     power_init(c);
@@ -2405,7 +2415,7 @@ void core_tick(Core *c, const Inputs *in) {
     }
     if(!(c->now&0xFFFFFu)) hold_ages(c);
     clock_tick(c);
-    headlight(c);
+    if(!c->resting) headlight(c);
     input_changes(c);
     Power before=c->power;
     power_step(c);
