@@ -2,6 +2,24 @@
 
 All notable changes to the OpenFYT Companion Android app and Route B updater (`android/`).
 
+## [companion-v0.6.0] - 2026-12-29
+
+### Added
+- **Stock MCU screen (`StockMcu`, `StockMcuScreen`):** Added UI for steering and panel key learning, infrared, clock sync, the PC13 lighting schedule, and `0A`, `0C`, `7E`, and `7F` options. Saved options stay locked until a full read completes, shutdown delays above 600 s are preserved unless changed, clearing keys asks for confirmation, the steering option uses two buttons, and `7E`/`7F` settings coordinate with `F6 0C`.
+- **ADB telemetry (`AdbTelemetry`, `AdbBridgeReceiver`):** Added a read-only ADB telemetry interface with JSON snapshots through `dumpsys`, live `logcat` lines, and a broadcast receiver gated by `android.permission.DUMP` (cannot flash or send CAN frames), with gated serialization and UI throttling.
+- **Audio UX and control features (`AmpTimingWizard`, `BuzzerPatternScheduler`, `AudioData`, `AudioScreen`, `ReverseDucking`):** Added anti-pop sequencing profiles (`Stock`, `Gentle`, `Fast`), an amplifier timing wizard with live `F2` gating feedback, configurable buzzer patterns using existing `01 00 52` pulses, and reverse audio profiles (mute, focus ducking, or unchanged).
+- **L6315 (`UIS7862`, `TS10`) platform safety:** Refuses to offer `L7870` firmware to other units and warns when staging an image built for another platform.
+- **Expanded JVM test coverage (`CompanionTests`, `PowerTests`, `CompanionHelpers`):** Added unit tests for `StockMcu`, `AdbTelemetry`, `AudioControl` restart/conflict/write-invalidation, `PollLoop`, `ReverseDucking`, `AmpTimingWizard`, `BuzzerPatternScheduler`, `pollKey`, reconnect backoff, refcounting, and lazy telemetry.
+
+### Changed
+- **Version bumped to `0.6.0`** (`AndroidManifest.xml`, `OpenFYT-Companion.apk.idsig`).
+- **Removed panel-supply controls from Audio & Display UI:** `0B 05` (AVDD) and `0B 03` (VCOM) are no longer exposed as audio gain or display backlight controls, and the "call" source label was updated to standby source (`01 00 1C`).
+
+### Fixed
+- **Startup crash and Android 12–15 (`targetSdk 35`) stability:** Replaced framework `android.R.id.*` `View.setTag()` keys in `M3Components.setPillButtonEnabled()` with app-scoped `R.id.tag_orig_bg` / `tag_orig_fg` (plus a build guard in `build.sh`), switched `ThermalFeedService` to `specialUse` foreground service type, guarded `startForegroundService()` and `notify()`, added `singleTop` + `onNewIntent()` for USB attach, used typed API 33+ `Parcelable` extras, synchronized receiver registration, and added defensive guards across `FytServiceClient`, `SerialLink`, `MainActivity`, `PowerScreen`, `Staging`, and `CanBusScreen`.
+- **Service, USB link, and power-polling reliability:** Added short-scope partial wakelock and truthful FGS start reporting with FYT Binder rebind (`rebindActive` restored after `closeAndRebind`); split `SerialLink.shared()` from `retain()` so refcounting reaches zero and auto-reconnect with backoff and a dedicated control queue works cleanly; keyed `MainActivity.sendPolled()` on 3 payload bytes so `F5 03 00/01/02` sub-opcodes do not collide; added bounded `F6` cooldown, `F5`-independent stationary proof, coalesced polling, `EVENT_NAMES` 20/21/22 (`EVT_CLOCK_GAP`), `Power.Timers.suspendPending()` label fix, and restart/reason diagnostics.
+- **Audio control-plane reliability (`AudioControl`, `SerialLink`, `PollLoop`):** Invalidates queued USB writes on disconnect, timeout, or MCU restart (`AudioControl.isRestart`), detects host-up events clearing user mute, and enforces the GPIO-only boundary.
+
 ## [companion-v0.5.0] - 2026-12-27
 
 ### Fixed

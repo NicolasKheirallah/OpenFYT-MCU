@@ -4,10 +4,14 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 ## [mcu-v0.6.0] - 2026-12-29
 
+### Release, packaging and CI
+- **Version bumped to `V:0.6`** (`build.py` `RELEASE`) and CI now packages all 16 MCU firmware variants (`L7870`/`L6315` × `NOR`/`SHTU`/`YIN`/`AYI` × `standard`/`E60`) via `.github/scripts/package-mcu.sh` and publishes signed component releases on tags.
+- **Linux build and CI guards:** Renamed `app/features.h` to `parts.h` for Linux/glibc compatibility, pinned Clang 23 in CI, added `.github/workflows/check_flash_budget.py` for flash/RAM budget enforcement, and added `tests/audio_conformance_test.py` (with lazy emulator rig import so host-only CI runs without `unicorn`).
+
 ### Power management and audio
-- Enforced the shutdown deadline across power events and ignored suspend replies outside the expected phase. Power diagnostics now report the reason for each transition consistently.
-- Tightened battery checks before saving settings and fixed wake handling when an input changes during sleep entry.
-- Added optional amplifier cycling protection and per-source mute timing. Both are disabled by default.
+- Centralized host lifecycle in `HostPhase` (`HOST_OFF`..`HOST_SUSPENDING`), unified wake authorization (`wake_authorize`), added `EVT_CLOCK_GAP` (22) and `clock_gaps`/`host_arm_faults` telemetry, enforced the shutdown deadline across power events (including `01 7F` host-grace protection), and ignored suspend replies outside the expected phase. Power diagnostics now report the reason for each transition consistently and emit `EVT_DEEP` once per actual deep cut.
+- Tightened battery and flash-save checks (`core_can_save()` requires fresh EMA-filtered supply `>= low_on` and `!adc_fault`), cached the 4-page settings survey in `store.c` (reducing flash reads per save from >400 to ~189), flushed dirty settings before sleep transitions, skipped non-critical `settle()` filters while resting, added opt-in `POLICY_HOST_PROMPT` (`0x80`), and fixed wake/dark-sleep PA10/PA3 handling, `Outputs` shadow caching, and baud-aware CAN RX drain.
+- Added optional compile-time amplifier cycling protection (`OPENFYT_AMP_CYCLE_*`) and per-source mute timing (`OPENFYT_SOURCE_MUTE_TABLE`). Both are disabled by default.
 - Fixed amplifier uptime reporting in `F4 0A` and the remaining time reported when startup and amplifier rest overlap.
 
 ### Size build and command check (host tests and emulator only, never run on a unit)
