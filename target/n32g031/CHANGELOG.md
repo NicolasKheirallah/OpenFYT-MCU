@@ -2,7 +2,13 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
-## [Unreleased]
+## [mcu-v0.6.0] - 2026-12-29
+
+### Power management and audio
+- Enforced the shutdown deadline across power events and ignored suspend replies outside the expected phase. Power diagnostics now report the reason for each transition consistently.
+- Tightened battery checks before saving settings and fixed wake handling when an input changes during sleep entry.
+- Added optional amplifier cycling protection and per-source mute timing. Both are disabled by default.
+- Fixed amplifier uptime reporting in `F4 0A` and the remaining time reported when startup and amplifier rest overlap.
 
 ### Size build and command check (host tests and emulator only, never run on a unit)
 - **Seven inlining changes** save 292 bytes with Clang 23.1.0 and 60 with GCC 16.2.0, with slightly less work per tick in the emulator. Stored settings and replies are unchanged.

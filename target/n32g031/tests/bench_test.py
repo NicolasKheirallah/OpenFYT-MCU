@@ -289,7 +289,7 @@ def test_version(tmp):
     git('init', '-q')
     git('add', '-A')
     git('commit', '-qm', 'one')
-    tail = ' SHTU_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT'
+    tail = ' SHTU_53_L7870_N32P48F64_3G_E60_V:0.6_OpenFYT'
     assert version() == version() == '2026.12.27 10:00:00' + tail, version()
     (repo / 'README').write_text('not firmware')
     git('add', '-A')
