@@ -7,6 +7,7 @@
 #include "audio.h"
 #include "core.h"
 #include "power_mgr.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
