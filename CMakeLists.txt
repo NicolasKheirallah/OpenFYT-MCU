@@ -103,6 +103,15 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME n32g031-preset COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/preset_test.py host $<TARGET_FILE:n32g031-preset-tests>)
 endif()
 
+# Opt-in compile-time audio/power gates and streaming F4 09 trace (AIP-016, AIP-017, AIP-029).
+add_executable(n32g031-optin-tests ${N32_DIR}/tests/optin_test.c ${N32_DIR}/app/core.c ${N32_DIR}/app/audio.c ${N32_DIR}/app/power_mgr.c)
+target_include_directories(n32g031-optin-tests PRIVATE ${N32_DIR}/app)
+target_compile_options(n32g031-optin-tests PRIVATE -include ${N32_DIR}/tests/optin_defs.h)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(n32g031-optin-tests PRIVATE -Wno-conversion)
+endif()
+add_test(NAME n32g031-optin COMMAND n32g031-optin-tests)
+
 option(OPENFYT_EMULATE "Build and test the virtual Cortex-M0 image" OFF)
 if(OPENFYT_EMULATE)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)

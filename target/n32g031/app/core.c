@@ -939,9 +939,33 @@ void core_saved(Core *c, bool ok) {
     }
 }
 void core_confirmed(Core *c, bool ok) { send2(c,0xF4,4,ok ? 0 : 1); }
+/* Stream F4 09 directly into the TX ring without a 249 B stack buffer (AIP-029). */
 static void send_audio_trace(Core *c) {
-    uint8_t data[AUDIO_TRACE];
-    send(c,0xF4,data,audio_trace(c,data));
+    const AudioLog *a=&c->audio;
+    unsigned count=a->traced<TRACE_MAX ? a->traced : TRACE_MAX;
+    unsigned length=9u+count*6u, used=(uint16_t)(c->tx_head-c->tx_tail), total=length+6u, flen=length+1u;
+    if(TX_SIZE-used<total) { ++c->dropped; return; }
+    uint8_t check=(uint8_t)(flen>>8^flen^0xF4);
+    uint8_t hdr[9];
+    hdr[0]=9; hdr[1]=1;
+    uint8_t *to=core_be32(hdr+2,c->now);
+    to=core_be16(to,a->traced);
+    *to=(uint8_t)count;
+#define PUT(v) c->tx[c->tx_head++%TX_SIZE]=(uint8_t)(v)
+#define PUT_CHK(v) do { uint8_t b_=(uint8_t)(v); PUT(b_); check^=b_; } while(0)
+    PUT(0x88); PUT(0x55); PUT(flen>>8); PUT(flen); PUT(0xF4);
+    for(unsigned i=0;i<sizeof hdr;++i) PUT_CHK(hdr[i]);
+    unsigned slot=(a->traced-count)%TRACE_MAX;
+    for(unsigned i=0;i<count;++i) {
+        uint8_t ent[6];
+        uint8_t *e=core_be32(ent,a->trace_at[slot]);
+        *e++=a->trace_sig[slot]; *e=a->trace_val[slot];
+        for(unsigned j=0;j<sizeof ent;++j) PUT_CHK(ent[j]);
+        if(++slot==TRACE_MAX) slot=0;
+    }
+    PUT(check);
+#undef PUT_CHK
+#undef PUT
 }
 APART static void maint_command(Core *c, const uint8_t *p, unsigned n) {
     if(n<1) return;
@@ -2123,7 +2147,7 @@ APART static void outputs(Core *c) {
         Pin sound=c->mute_reason==0 ? PIN_HIGH : PIN_LOW;
         if(sound!=out->unmute) { out->unmute=sound; log_event(c,EVT_MUTE,c->mute_reason); }
         if(c->radio_at && age(c,c->radio_at)>=T_RADIO) { c->radio_at=0; event(c,0xA1,2,0x5A); }
-        if(!audio_up(c)) c->idle_at=0;           /* Until the host asks for the state again. */
+        if(!on) c->idle_at=0;                    /* Until the host asks for the state again. */
         if(c->idle_at && (int32_t)(c->now-c->idle_at)>=0) {
             c->idle_at=(c->idle_at+T_IDLE_NEXT)|1u; event(c,0xA1,0x50,5);
         }
@@ -2145,7 +2169,7 @@ APART static void outputs(Core *c) {
             }
         }
         out->panel=panel_on ? PIN_HIGH : PIN_LOW;
-        if(c->paused && panel_on && !c->panel_ending && audio_up(c) && age(c,c->since)>=c->panel_wait) {
+        if(c->paused && panel_on && !c->panel_ending && on && age(c,c->since)>=c->panel_wait) {
             c->paused=false;
             if(c->standby) ev0(c,0x10); else if(!c->source) { idle_reply(c); idle_reply(c); }
         }

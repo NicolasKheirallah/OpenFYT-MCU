@@ -104,6 +104,9 @@ def gains():
 
 def buzzer():
     m = ready(AudioBoard())
+    if any(b != 0xFF for b in m.flash[0xE000:0xE800]):
+        m.run(10000)
+        m.log.clear()
 
     def edges(pin):
         return [t for t, kind, *args in m.log if kind == 'pin' and args[0] == pin]
