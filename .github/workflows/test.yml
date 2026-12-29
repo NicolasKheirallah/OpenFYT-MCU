@@ -49,6 +49,14 @@ jobs:
           echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
       - run: python -m pip install -r prototype/virtual/requirements.txt
       - run: clang --version && ld.lld --version && arm-none-eabi-gcc --version
+      - name: Package all MCU variants
+        run: bash .github/scripts/package-mcu.sh dist/mcu
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenFYT-MCU
+          path: dist/mcu/
+          compression-level: 0
+          if-no-files-found: error
       # Fails here, before the long tests, when an image is over the limit in build.py (both compilers).
       - name: Firmware size
         run: |
@@ -97,4 +105,73 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.1"
-      - run: bash android/build.sh
+      - if: "!startsWith(github.ref, 'refs/tags/companion-v')"
+        run: bash android/build.sh
+      - name: Sign Companion release
+        if: startsWith(github.ref, 'refs/tags/companion-v')
+        env:
+          KEYSTORE: ${{ secrets.OPENFYT_APK_KEYSTORE_BASE64 }}
+          PUBLIC_KEY: ${{ secrets.OPENFYT_RELEASE_PUBLIC_KEY }}
+          OPENFYT_APK_KEY_ALIAS: ${{ secrets.OPENFYT_APK_KEY_ALIAS }}
+          OPENFYT_APK_KEYSTORE_PASS: ${{ secrets.OPENFYT_APK_KEYSTORE_PASS }}
+          OPENFYT_APK_KEY_PASS: ${{ secrets.OPENFYT_APK_KEY_PASS }}
+        run: |
+          umask 077
+          export OPENFYT_APK_KEYSTORE="$RUNNER_TEMP/companion.jks"
+          export OPENFYT_RELEASE_KEY="$RUNNER_TEMP/public.pem"
+          trap 'rm -f "$OPENFYT_APK_KEYSTORE" "$OPENFYT_RELEASE_KEY"' EXIT
+          printf '%s' "${KEYSTORE:?Missing APK keystore}" | base64 -d > "$OPENFYT_APK_KEYSTORE"
+          printf '%s\n' "${PUBLIC_KEY:?Missing MCU public key}" > "$OPENFYT_RELEASE_KEY"
+          bash android/build.sh --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenFYT-Companion
+          path: android/OpenFYT-Companion.apk
+          if-no-files-found: error
+
+  release:
+    needs: [test, sanitize, virtual, companion]
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/mcu-v') || startsWith(github.ref, 'refs/tags/companion-v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ startsWith(github.ref, 'refs/tags/mcu-v') && 'OpenFYT-MCU' || 'OpenFYT-Companion' }}
+          path: dist
+      - name: Check release version
+        run: |
+          if [[ $GITHUB_REF_NAME == mcu-v* ]]; then
+            version=$(cd target/n32g031 && python3 -c 'import build; print(build.RELEASE)')
+            expected="mcu-v$version.0"
+          else
+            version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)
+            expected="companion-v$version"
+          fi
+          [[ $GITHUB_REF_NAME == "$expected" ]] || { echo "Expected $expected"; exit 1; }
+      - name: Sign MCU updates for Companion
+        if: startsWith(github.ref, 'refs/tags/mcu-v')
+        env:
+          PRIVATE_KEY: ${{ secrets.OPENFYT_RELEASE_PRIVATE_KEY }}
+          PUBLIC_KEY: ${{ secrets.OPENFYT_RELEASE_PUBLIC_KEY }}
+        run: |
+          for file in dist/*.bin; do
+            openssl dgst -sha256 -sign <(printf '%s\n' "${PRIVATE_KEY:?Missing MCU signing key}") -out "$file.sig" "$file"
+            openssl dgst -sha256 -verify <(printf '%s\n' "${PUBLIC_KEY:?Missing MCU public key}") -signature "$file.sig" "$file"
+          done
+      - name: Publish tagged component
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF_NAME == mcu-v* ]]; then
+            title="MCU ${GITHUB_REF_NAME#mcu-}"
+            notes="Extract only the ZIP matching your platform, branch and camera setting. L6315 is experimental. The raw L7870 files and signatures are for Companion."
+          else
+            title="Companion ${GITHUB_REF_NAME#companion-}"
+            notes="Signed Android Companion APK."
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "OpenFYT $title" --notes "$notes" dist/*
