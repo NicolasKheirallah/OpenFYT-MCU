@@ -24,7 +24,6 @@ void audio_note(Core *c, uint8_t signal, uint8_t value);
 void audio_record(Core *c);
 enum { AUDIO_DIAG=12, AUDIO_TRACE=9+TRACE_MAX*6, AUDIO_STATS=34 };
 void audio_diag(const Core *c, uint8_t out[AUDIO_DIAG]);
-unsigned audio_trace(const Core *c, uint8_t out[AUDIO_TRACE]);
 void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]);
 void audio_clear(Core *c);
 #endif

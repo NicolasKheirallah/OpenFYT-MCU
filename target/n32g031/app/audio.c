@@ -128,16 +128,17 @@ void audio_note(Core *c, uint8_t signal, uint8_t value) {
     if(++a->traced>=60000u) a->traced=(uint16_t)(a->traced-TRACE_MAX*1000u);
 }
 /* Asleep the lines rest from the tick on that changed the power state. Only these can still change. */
-static bool audio_resting(const Core *c) {
+static bool audio_resting(const Core *c, bool rev) {
     const uint8_t *was=c->audio.level;
     return c->out.sleep && was[TRACE_POWER]==(uint8_t)c->power && was[TRACE_ACC]==c->acc &&
-        was[TRACE_LOW]==c->low && was[TRACE_REVERSE]==audio_reverse(c);
+        was[TRACE_LOW]==c->low && was[TRACE_REVERSE]==rev;
 }
 void audio_record(Core *c) {
     if(!FEATURE_AUDIO_LOG) return;
     AudioLog *a=&c->audio;
-    if(audio_resting(c)) return;
-    if(c->quiet_why==QUIET_REVERSE && !audio_reverse(c)) c->quiet_why=QUIET_NONE;
+    bool rev=audio_reverse(c);
+    if(audio_resting(c,rev)) return;
+    if(c->quiet_why==QUIET_REVERSE && !rev) c->quiet_why=QUIET_NONE;
     /* In the order of the TRACE_ numbers. The three zeros and AVDD are worked out below. */
     static const uint16_t signals[]={
         FIELD(AS_8,power), FIELD(AS_8,acc), FIELD(AS_8,low), FIELD(AS_8,crank_held), 0, FIELD(AS_8,ready),
@@ -148,7 +149,7 @@ void audio_record(Core *c) {
     uint32_t remaining;
     uint8_t before=a->level[TRACE_PB13], now[TRACE_SIGNALS];
     (void)PACK(c,now,signals);
-    now[TRACE_REVERSE]=audio_reverse(c); now[TRACE_PA13_CAUSE]=audio_quiet_cause(c); now[TRACE_AMP_STATE]=audio_amp_state(c,&remaining);
+    now[TRACE_REVERSE]=rev; now[TRACE_PA13_CAUSE]=audio_quiet_cause(c); now[TRACE_AMP_STATE]=audio_amp_state(c,&remaining);
     if(c->out.avdd0==PIN_RELEASED) now[TRACE_GAIN]=0xFF;
     bool primed=a->primed, amp_was=before==PIN_HIGH, amp_is=now[TRACE_PB13]==PIN_HIGH, rise=amp_is && !amp_was;
     /* Before the first complete tick there is no previous pin level to count an edge from. */
@@ -207,19 +208,6 @@ void audio_diag(const Core *c, uint8_t out[AUDIO_DIAG]) {
     out[8]=audio_quiet_cause(c);
     out[9]=c->save_failures ? 2 : c->dirty || c->save_outstanding ? 1 : 0;
     out[10]=c->set.avdd; out[11]=(uint8_t)(c->mute_more|(c->out.beep || c->beep_more ? MORE_BUZZER : 0));
-}
-unsigned audio_trace(const Core *c, uint8_t out[AUDIO_TRACE]) {
-    const AudioLog *a=&c->audio;
-    unsigned count=a->traced<TRACE_MAX ? a->traced : TRACE_MAX;
-    uint8_t *to=out;
-    *to++=9; *to++=1;
-    to=core_be32(to,c->now); to=core_be16(to,a->traced); *to++=(uint8_t)count;
-    unsigned slot=(a->traced-count)%TRACE_MAX;
-    for(unsigned i=0;i<count;++i) {
-        to=core_be32(to,a->trace_at[slot]); *to++=a->trace_sig[slot]; *to++=a->trace_val[slot];
-        if(++slot==TRACE_MAX) slot=0;
-    }
-    return (unsigned)(to-out);
 }
 void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
     static const uint16_t counts[]={
