@@ -13,6 +13,7 @@ final class DecoderAnalysis {
     private int frames, skipped, gaps, markers, omitted, bad, rows;
     private long markerSeq, previous, lastTime, markerTime, marker;
     private boolean wk2;
+    private final Wk2Observations observations = new Wk2Observations();
     private int sample5C, other5C;
     private String firstOther5C;
     final MotionCorrelation motion = new MotionCorrelation(30000);
@@ -137,6 +138,7 @@ final class DecoderAnalysis {
         }
         if (!DecoderStream.valid(f, f.length)) { invalid(); return; }
         frames++;
+        observations.frame(f);
         if (f[1] == 0x5C) {
             if (Wk2Telemetry.matches5C(f)) sample5C++;
             else if (++other5C == 1) firstOther5C = "event " + previous + " · " + hex;
@@ -147,6 +149,7 @@ final class DecoderAnalysis {
 
     void callback(int code, int value) {
         if (!wk2) return;
+        observations.callback(code, value);
         motion.callback(lastTime, code, value);
         if (!codes.containsKey(code)) return;
         if (value < 0 || value > (code >= 514 ? 1 : 255)) { invalid(); return; }
@@ -190,6 +193,7 @@ final class DecoderAnalysis {
         StringBuilder out = new StringBuilder("WK2 374/41 · Frames ").append(frames).append(" · Markers ")
                 .append(markers).append("\nOther/unknown profile rows ").append(skipped).append(" · ")
                 .append(bad).append(" invalid · ").append(gaps).append(" gaps · ").append(dropped).append(" dropped");
+        out.append(observations.summary());
         if (sample5C + other5C > 0) {
             out.append("\n2E 5C · payload 01 only ").append(sample5C)
                     .append(" · other payloads ").append(other5C).append(" · function unknown");

@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Traced [WK2 media routing, cooldown indicators and local SYU 490 callbacks](docs/chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators). The companion now reports decoder frames and these callbacks separately. Standalone 5C remains unidentified.
+
 - Identified [two profile-specific uses of SYU 490](docs/chrisuthe-analysis.md#syu-490-and-vendor-display-evidence) and added tire, hybrid, drive, media and cooldown labels. Checked both stock MCU builds for standalone 5C. Its function remains unverified.
 
 - Added the nine remaining receive types in [Chrisuthe’s 47-type base-374 table](docs/wk2-decoder.md), including radio, CD, inputs and indicator flags. Added separate nested 5C readouts for bases 334 and 139. Physical equipment support remains unverified.

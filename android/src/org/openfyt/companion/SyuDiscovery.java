@@ -8,7 +8,9 @@ final class SyuDiscovery {
     static int[] subscriptions() {
         int[] generic = {1000, DecoderStream.CODE, 1001, 1002, 1003, 1004, 1005, 1007, 1012, 1013, 1031, 1032};
         int[] reports = Wk2Reports.subscriptions();
-        int[] all = java.util.Arrays.copyOf(generic, generic.length + reports.length);
+        int[] passive = Wk2Observations.subscriptions();
+        int[] all = java.util.Arrays.copyOf(generic, generic.length + reports.length + passive.length);
+        System.arraycopy(passive, 0, all, generic.length + reports.length, passive.length);
         System.arraycopy(reports, 0, all, generic.length, reports.length);
         return all;
     }
@@ -20,16 +22,17 @@ final class SyuDiscovery {
 
     private final Map<Integer, Slot> slots = new TreeMap<>();
     private Integer profile;
+    private final Wk2Observations observations = new Wk2Observations();
     private String nestedKey, nestedSetting, status490;
     private final MotionCorrelation motion = new MotionCorrelation(512);
 
     void frame(long time, byte[] frame) {
-        if (profile == null) return;
+        if (profile == null || !DecoderStream.valid(frame, frame.length)) return;
         if (profile == Wk2Reports.WK2) {
+            observations.frame(frame);
             motion.frame(time, frame);
             return;
         }
-        if (!DecoderStream.valid(frame, frame.length)) return;
         String status = VendorFields.status490(profile, frame);
         if (status != null) status490 = status;
         // LiJun k0.hb and k0.x3 switch on P0 inside these specific types.
@@ -45,6 +48,7 @@ final class SyuDiscovery {
 
     void reset() {
         motion.reset();
+        observations.reset();
         profile = null;
         nestedKey = nestedSetting = status490 = null;
         slots.clear();
@@ -57,8 +61,10 @@ final class SyuDiscovery {
             if (profile == null || profile != values[0]) reset();
             profile = values[0];
         }
-        if (profile != null && profile == Wk2Reports.WK2 && values.length > 0)
+        if (profile != null && profile == Wk2Reports.WK2 && values.length > 0) {
             motion.callback(time, code, values[0]);
+            if (values.length == 1) observations.callback(code, values[0]);
+        }
         // Keep the live list bounded. JSONL retains the original array.
         for (int i = 0; i < Math.min(16, values.length); i++) {
             int key = code * 16 + i;
@@ -73,6 +79,7 @@ final class SyuDiscovery {
 
     void baseline() {
         motion.reset();
+        observations.reset();
         for (Slot slot : slots.values()) {
             slot.first = slot.last;
             slot.changes = 0;
@@ -96,7 +103,7 @@ final class SyuDiscovery {
             else row(out, code * 16, slots.get(code * 16));
         }
         if (profile != null && profile == Wk2Reports.WK2)
-            out.append(motion.summary()).append("\nLatest 512 per stream · estimates only");
+            out.append(observations.summary()).append(motion.summary()).append("\nLatest 512 per stream · estimates only");
         for (boolean changed : new boolean[]{true, false}) {
             boolean heading = false;
             for (Map.Entry<Integer, Slot> entry : slots.entrySet()) {

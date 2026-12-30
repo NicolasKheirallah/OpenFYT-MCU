@@ -246,3 +246,43 @@ This check cannot exclude dynamically parsed or constructed messages.
 The available MCU transport analysis describes E9 as a serial byte path.
 The CAN app's ic_sync_0x5c is a Focus Sync icon. No dedicated decoder-box
 firmware or alternative WK2 payload was available to establish the function.
+
+## WK2 callback provenance and shared indicators
+
+The 2025 and 2026 LiJun service command handlers were checked in JADX
+fallback output because the normal decompilation skipped their bodies.
+All observations below describe vendor logic. The companion only listens.
+
+- **354.** In i0.sc and k0.rc, 42 P1 bits 3 and 4 map to 353 and 354.
+  When the pair changes, either bit being set selects m1.u.A or o1.u.z.
+  These helpers check the configured Car UI package (default com.syu.carui).
+  When both clear, the rear speakers page is eligible only under additional
+  foreground and source conditions. PAJeepAllIndexActi uses the same OR
+  condition, confirmed in service command 19. PAJeepRearSpeakers uses
+  353 for the front/rear selection. No independent user-facing label was
+  found for 354. A frame matching this condition cannot prove an app opened.
+- **397 and 398.** Both PAJeepRaceCoolDown versions register for the two
+  callbacks independently. Both write btn_plus3. All six layout variants in
+  each APK label that control Hood Ajar. The Cooling Required control is
+  btn_plus6. Neither callback writes it. The screen can reflect whichever
+  callback ran last. Keep 59 P3 bits 1 and 2 separate and count differences
+  only within a single validated frame.
+- **490.** Both base-374 command handlers also have a local publication
+  path. In command 22 a first integer of at least 5 goes directly to
+  i0.ht.w0 or k0.wt.z0 as callback 490. PAFordDoornumSetAct and
+  PAFordDoornumWindow use this for UI values 13, 14 and 15. A 490 callback
+  need not originate in 4C. The source of a particular callback cannot be
+  inferred from its value. No matching WK2 consumer was found.
+- **Standalone 5C.** Rechecked i0.sc.V2 and k0.rc.U2, including the three
+  comparisons with decimal 92 in the 2026 receive path. These check
+  variants. No outer type 5C handler was identified. The complete sample
+  was absent from the DEX, native library and database entries checked in
+  both sets of MainServer, CAN and ProtocolUpdate APKs. The available MCU
+  E9 analysis describes a serial relay and the two stock image checks are
+  recorded above. A literal search cannot rule out dynamically built frames.
+
+The companion subscribes to 353, 354, 397, 398 and 490 outside the
+12 guided targets. Live and single-recording reports separate direct
+scalar callback counts from valid WK2 frame counts. Totals describe the
+observations available in that recording. Cached events, capture gaps
+and missing callbacks prevent causal conclusions.

@@ -43,6 +43,11 @@ fields. Some fields retain only the vendor number. The table does not
 establish that every feature is installed or active on any particular WK2.
 See [media and input parsing](../android/src/org/openfyt/companion/Wk2Media.java).
 
+[Callback evidence](chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators)
+shows that 353 or 354 selects the Car UI branch, 397 and 398 share a
+vendor indicator, and 490 can be locally generated. The companion
+reports the two 59 bits independently and preserves 4C P0 as raw on WK2.
+
 The numeric layouts for 07, 12, 13, 33, 48, 49 and 63 are provisional.
 See [field extraction](../android/src/org/openfyt/companion/Wk2Telemetry.java)
 for length checks and unit conversions.

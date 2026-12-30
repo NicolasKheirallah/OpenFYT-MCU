@@ -6,6 +6,9 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Added passive module 7 subscriptions for 353, 354, 397, 398 and 490. WK2 discovery and individual JSONL reports count 354 acting alone, same-frame 397/398 disagreements and 4C frames separately from callbacks. A local vendor UI path can publish 490.
+- Show the vendor Car UI condition in 42 and flag conflicting hood indicator bits in 59. Keep the 12 guided targets unchanged. Added coverage for all four bit pairs, malformed frames, profile changes, baseline reset and callback-only evidence.
+
 - Added profile-filtered SYU 490 frame labels for PA Ford keypad messages and 2026 RZC Golf attention warning sensitivity. WK2 still shows the raw byte.
 - Added vendor tire pressures, unavailable readings, hybrid operating states, E-Save flags, drive settings, bounded RPM selections, rear media and display controls. Preserve distinct cooldown bits where the vendor reuses a single indicator.
 - Added JVM checks for profile exclusions, invalid checksums, numeric fallbacks, pressure scaling, bit order and limits. Standalone 5C remains an observed packet with no assigned function.

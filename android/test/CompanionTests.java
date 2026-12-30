@@ -876,7 +876,50 @@ public final class CompanionTests {
         }
     }
 
+    private static void passiveVendorSignals() {
+        SyuDiscovery live = new SyuDiscovery();
+        live.accept(0, 1000, new int[]{Wk2Reports.WK2});
+        DecoderStream stream = new DecoderStream();
+        for (int pair = 0; pair < 4; pair++) {
+            int media = pair << 3, hood = pair << 1;
+            stream.accept(new int[]{46,66,3,0,media,0,186-media,46,89,4,0,0,0,hood,162-hood},
+                    f -> live.frame(0, f));
+            assert VendorFields.rearMedia(0, media, 0).contains("Car UI") == (pair != 0);
+            assert VendorFields.cooldown(hood).contains("bits differ") == (pair == 1 || pair == 2);
+        }
+        live.accept(1,490,new int[]{14});
+        live.accept(2,397,new int[]{2});
+        String text = live.summary();
+        assert text.contains("353 or 354) 3/4 · 354 alone 1") : text;
+        assert text.contains("397 and 398 differ in 2/4") : text;
+        assert text.contains("4C · Frames 0") && text.contains("SYU 490 · Callbacks 1 · Last 14");
+        assert !text.contains("SYU 397 · Callbacks");
+        live.baseline();
+        assert !live.summary().contains("354 alone");
+        live.accept(3,354,new int[]{1});
+        live.accept(4,1000,new int[]{374});
+        assert !live.summary().contains("SYU 354");
+
+        DecoderAnalysis a = new DecoderAnalysis();
+        String[] packets = {"2E4203001000AA", "2E590400000002A0", "2E4C010DA5",
+                "2E4C010DA6", "2E4C00B3", "2E5C0101A1"};
+        for (int i = 0; i < packets.length; i++) {
+            a.event(i+1,i,Wk2Reports.WK2,"frame",0);
+            a.frame(packets[i]);
+        }
+        a.event(7,7,Wk2Reports.WK2,"callback",0);
+        a.callback(490,15);
+        a.event(8,8,2883958,"callback",0);
+        a.callback(490,1);
+        String report = a.report(0);
+        assert report.contains("354 alone 1") && report.contains("differ in 1/1") : report;
+        assert report.contains("4C · Frames 1 · Last P0 13") && report.contains("SYU 490 · Callbacks 1 · Last 15");
+        assert report.contains("payload 01 only 1") && report.contains("1 invalid");
+        assert Wk2Reports.subscriptions().length == 12;
+    }
+
     private static void vendorFields() {
+        passiveVendorSignals();
         Wk2Vehicle v = new Wk2Vehicle(false);
         report(v, 0x12, 1, 1, 94, 255, 255, 1, 95, 1, 96);
         report(v, 0x13, 10);
@@ -1439,7 +1482,7 @@ public final class CompanionTests {
         assert ambiguous.summary().contains("1032[0] · 8/8 paired · need");
         live.baseline();
         assert live.summary().contains("0/0 paired");
-        live.frame(0, new byte[]{46, 40, 4, 1, 0, 2, 0, 0});
+        live.frame(0, new byte[]{46, 40, 4, 1, 0, 2, 0, (byte) 0xD0});
         live.accept(250000000, 1031, new int[]{1});
         live.accept(250000000, 1031, new int[]{1});
         live.accept(250000001, 1032, new int[]{2});
@@ -1456,6 +1499,7 @@ public final class CompanionTests {
         SyuDiscovery live = new SyuDiscovery();
         java.util.Set<Integer> codes = new java.util.HashSet<>();
         for (int code : SyuDiscovery.subscriptions()) assert codes.add(code);
+        for (int code : new int[]{353,354,397,398,490}) assert codes.contains(code);
         assert codes.contains(1031) && codes.contains(1032) && codes.contains(1019);
         live.accept(0L, 1000, new int[]{Wk2Reports.WK2});
         live.accept(0L, 1019, new int[]{46});

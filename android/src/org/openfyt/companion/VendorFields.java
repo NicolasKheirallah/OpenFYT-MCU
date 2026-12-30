@@ -43,7 +43,9 @@ final class VendorFields {
         return "\nVendor CD · " + option(cd, "No disc", "Loading", "Reading", "Playing", "Paused", "Ejecting", "Error")
                 + " · Shuffle " + state((flags >> 2) & 1)
                 + ((flags & 8) == 0 ? " · Front media" : " · Rear media")
-                + " · Source " + option(source, "Disc", "AV1", "AV2", "HDMI 1", "HDMI 2");
+                + " · Source " + option(source, "Disc", "AV1", "AV2", "HDMI 1", "HDMI 2")
+                + "\nVendor media route (353 or 354) · "
+                + ((flags & 0x18) != 0 ? "Car UI" : "Rear speakers page eligible");
     }
 
     static String screen(int flags) {
@@ -102,6 +104,7 @@ final class VendorFields {
         // The vendor binds 397 and 398 to the same button. Do not merge the bits.
         return "\nCooldown indicators · Engine off " + (flags & 1)
                 + " · Hood ajar (397/398) " + ((flags >> 1) & 1) + "/" + ((flags >> 2) & 1)
+                + ((flags & 6) == 2 || (flags & 6) == 4 ? " · bits differ" : "")
                 + " · Battery status " + ((flags >> 3) & 1) + " · System status " + ((flags >> 4) & 1);
     }
 }

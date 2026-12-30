@@ -211,6 +211,14 @@ unchanged when traffic stops while connected.
 
 #### SYU signal discovery and motion correlation
 
+On WK2, **SYU signal discovery** and single-recording analysis show the
+[media and cooldown observations](../docs/chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators).
+The 42 count shows how often 354 alone satisfied the Car UI condition.
+The 59 count shows how often the two bits assigned to one vendor indicator
+differed. A 490 callback can come from the vendor UI, so check the 4C
+frame count separately. Resetting the live baseline clears these counts.
+These subscriptions do not affect guided confidence scores.
+
 On supported PA Ford and RZC Golf profiles, **SYU signal discovery** shows
 [490 interpretations](../docs/chrisuthe-analysis.md#syu-490-and-vendor-display-evidence)
 from the latest matching frame. The Golf mapping comes from the 2026 build.
