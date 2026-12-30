@@ -108,7 +108,7 @@ Requires JDK 21 (`JAVA_HOME`) and Android SDK platform 35 (`ANDROID_HOME`, `buil
 ./android/build.sh
 ```
 
-`build.sh` runs `CompanionTests` (`java -ea`, validating `UpdateValidator`, `OpenFytProtocol`, and `build-m0/n32g031/Stm32ud.bin` if present), compiles and dexes the Android sources, signs `android/OpenFYT-Companion.apk`, and verifies it with `apksigner`.
+`build.sh` runs `CompanionTests` (`java -ea`, validating `UpdateValidator`, `OpenFytProtocol`, and `build/m0/n32g031/Stm32ud.bin` if present), compiles and dexes the Android sources, signs `android/OpenFYT-Companion.apk`, and verifies it with `apksigner`.
 
 Install over ADB:
 

@@ -11,30 +11,30 @@ It was written with knowledge of the original firmware, so it is reference-side 
 Needs Clang 23 (the version from Ubuntu 24.04 makes an image over the size limit), ld.lld, Python 3.9+ and `prototype/virtual/requirements.txt`.
 
 ```sh
-python3 build.py out
-python3 build.py out-shtu --variant SHTU --e60
-python3 build.py out-l6315 --platform L6315       # UIS7862 (TS10), experimental
-python3 tests/image_test.py out/openfyt.bin
-python3 tests/control_test.py out/openfyt.bin out/Stm32ud.bin
-python3 bench.py inspect-update out/Stm32ud.bin
+python3 build.py ../../build/firmware
+python3 build.py ../../build/firmware-shtu --variant SHTU --e60
+python3 build.py ../../build/firmware-l6315 --platform L6315       # UIS7862 (TS10), experimental
+python3 tests/image_test.py ../../build/firmware/openfyt.bin
+python3 tests/control_test.py ../../build/firmware/openfyt.bin ../../build/firmware/Stm32ud.bin
+python3 bench.py inspect-update ../../build/firmware/Stm32ud.bin
 ```
 
 Clang with `-Oz` is the default. To build with GNU `arm-none-eabi-gcc` and `-Os` instead (it still links with ld.lld), add `--compiler gcc`, or set `OPENFYT_COMPILER=gcc` so that CMake and the tests that build their own images use it too. `OPENFYT_GCC` names another GCC binary. Always build through `build.py`: it writes the length and CRC that the application checks at start-up, and without them it goes to the bootloader.
 
 ```sh
-python3 build.py out-gcc --compiler gcc
+python3 build.py ../../build/firmware-gcc --compiler gcc
 ```
 
 You can also retarget a prebuilt `Stm32ud.bin` to another FYT branch (`SHTU`, `YIN`, `AYI`, or any stock image) without recompiling:
 
 ```sh
-python3 bench.py stamp-variant out/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o out-matched/Stm32ud.bin
+python3 bench.py stamp-variant ../../build/firmware/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o ../../build/firmware-matched/Stm32ud.bin
 ```
 
-`out/Stm32ud.bin` is the update file. With `-DOPENFYT_EMULATE=ON`, CTest runs everything. If you have an original image, pass it to compare both firmwares in about 200 scenarios and to test installing and going back:
+`../../build/firmware/Stm32ud.bin` is the update file. With `-DOPENFYT_EMULATE=ON`, CTest runs everything. If you have an original image, pass it to compare both firmwares in about 200 scenarios and to test installing and going back:
 
 ```sh
-cmake -S ../.. -B ../../build-m0 -DOPENFYT_EMULATE=ON \
+cmake -S ../.. -B ../../build/m0 -DOPENFYT_EMULATE=ON \
   -DOPENFYT_ORIGINAL_HEX=/path/to/original.hex -DOPENFYT_ORIGINAL_UPDATE=/path/to/original/Stm32ud.bin
 ```
 
@@ -45,8 +45,8 @@ cmake -S ../.. -B ../../build-m0 -DOPENFYT_EMULATE=ON \
 `--without` leaves optional parts out of the image to free flash. Everything is included unless you say otherwise.
 
 ```sh
-python3 build.py out-small --without power,macros
-python3 build.py out-smallest --without all
+python3 build.py ../../build/firmware-small --without power,macros
+python3 build.py ../../build/firmware-smallest --without all
 ```
 
 | Part | What goes | Frees |
@@ -68,7 +68,7 @@ See the [flash budget](../../docs/flash-budget.md) for measured savings, linker 
 
 ```sh
 cp settings.example.json my-settings.json      # Then edit it.
-python3 build.py out --settings my-settings.json
+python3 build.py ../../build/firmware --settings my-settings.json
 ```
 
 ```json
@@ -92,10 +92,10 @@ A power profile brings its values, and names beside it change single ones. Flags
 `control.py` talks to the controller over a 3.3 V serial adapter that takes the place of the head unit's processor. Never connect it in parallel with a processor that is driving the same line. `sim:` runs the built image in the model instead.
 
 ```sh
-python3 control.py sim:out/openfyt.bin report
-python3 control.py sim:out/openfyt.bin set panel-vcom 50
-python3 control.py sim:out/openfyt.bin watch --seconds 10
-python3 control.py /dev/cu.usbserial-1 install out/Stm32ud.bin --original /path/to/original/Stm32ud.bin
+python3 control.py sim:../../build/firmware/openfyt.bin report
+python3 control.py sim:../../build/firmware/openfyt.bin set panel-vcom 50
+python3 control.py sim:../../build/firmware/openfyt.bin watch --seconds 10
+python3 control.py /dev/cu.usbserial-1 install ../../build/firmware/Stm32ud.bin --original /path/to/original/Stm32ud.bin
 ```
 
 `install` checks both files and asks for a typed confirmation. An interrupted installation leaves the bootloader in control, so run it again. To go back, install the original file the same way.

@@ -94,10 +94,10 @@ Each row above uses the original audit number. The table identifies where to rep
 From the repository root, use a Python interpreter with the project's emulator dependencies. The stock comparison additionally needs a locally supplied original image.
 
 ```sh
-cmake -S . -B build-audio -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build-audio -j4
-ctest --test-dir build-audio --output-on-failure -R 'n32g031-(core|import$|audio-compare|scenarios|board-audio|startup)'
-python3 target/n32g031/tests/compare.py build-audio/n32g031/openfyt.bin "$STOCK_HEX" --only 'sound:'
+cmake -S . -B build/audio -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build/audio -j4
+ctest --test-dir build/audio --output-on-failure -R 'n32g031-(core|import$|audio-compare|scenarios|board-audio|startup)'
+python3 target/n32g031/tests/compare.py build/audio/n32g031/openfyt.bin "$STOCK_HEX" --only 'sound:'
 bash android/build.sh
 ```
 

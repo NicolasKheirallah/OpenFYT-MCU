@@ -226,7 +226,8 @@ def variant_defines(variant='NOR', e60=False, custom_version=None, platform='L78
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('out', type=Path)
+    parser.add_argument('out', type=Path, nargs='?', default=HERE.parents[1] / 'build' / 'firmware',
+                        help='output directory (default: build/firmware under the repository root)')
     parser.add_argument('--platform', type=str.upper, choices=PLATFORMS, default='L7870',
                         help='head unit: L7870 (UIS7870, default) or L6315 (UIS7862 such as TS10, N32G031 boards only)')
     parser.add_argument('--variant', default='NOR', help='FYT MCU branch: NOR (default), SHTU, YIN, AYI, or custom')

@@ -77,6 +77,8 @@ Newer features, such as the macros, are not in the `companion-v0.2.0` release.
 
 ### 1. Build and run the host test suite
 
+Keep local builds under `build/`. Use `build/<name>` for each additional CMake configuration, such as `build/asan` or `build/m0`.
+
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
@@ -95,31 +97,31 @@ Run the synthetic power simulator with the included parking fixture:
 
 ```sh
 python3 -m pip install -r prototype/virtual/requirements.txt
-cmake -S . -B build-m0 -G Ninja -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build-m0
-python3 target/n32g031/bench.py inspect-update build-m0/n32g031/Stm32ud.bin
+cmake -S . -B build/m0 -G Ninja -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build/m0
+python3 target/n32g031/bench.py inspect-update build/m0/n32g031/Stm32ud.bin
 ```
 
 To build for another FYT MCU branch (`SHTU`, `YIN`, `AYI`) or include the `E60` 360-camera tag:
 
 ```sh
-python3 target/n32g031/build.py out-shtu --variant SHTU --e60
-python3 target/n32g031/bench.py inspect-update out-shtu/Stm32ud.bin
+python3 target/n32g031/build.py build/firmware-shtu --variant SHTU --e60
+python3 target/n32g031/bench.py inspect-update build/firmware-shtu/Stm32ud.bin
 ```
 
 You can also retarget a prebuilt OpenFYT `Stm32ud.bin` to match any unit's stock `Stm32ud.bin` without a compiler:
 
 ```sh
-python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o Stm32ud.bin
+python3 target/n32g031/bench.py stamp-variant build/m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o build/firmware-matched/Stm32ud.bin
 ```
 
 ### 3. Inspect the running firmware in the emulator
 
 ```sh
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin report
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin diag
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin report
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin diag
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin blackbox
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin features
 ```
 
 ### 4. Android companion app and Route B updater

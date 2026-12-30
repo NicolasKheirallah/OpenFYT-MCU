@@ -86,9 +86,9 @@ jobs:
           sort -k2 -rn "$RUNNER_TEMP"/su/*.su | head -n 15 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Python syntax check
         run: python -m py_compile target/n32g031/*.py target/n32g031/tests/*.py
-      - run: cmake -S . -B build-m0 -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python)"
-      - run: cmake --build build-m0
-      - run: ctest --test-dir build-m0 --output-on-failure -j 4
+      - run: cmake -S . -B build/m0 -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python)"
+      - run: cmake --build build/m0
+      - run: ctest --test-dir build/m0 --output-on-failure -j 4
   companion:
     runs-on: ubuntu-24.04
     steps:
