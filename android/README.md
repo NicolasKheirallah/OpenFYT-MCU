@@ -496,7 +496,8 @@ vehicle identifiers and text. Review exports before sharing.
 - `chunk` holds the original 1019 integer array, including noise and partial
   frames. A `frame` row records the complete checksum-valid hex, including
   header and checksum, after the chunk that completed it.
-- `wk2_layout` includes some candidates with an unknown profile. Candidates 195–197, 227, 369, 388, 524 and 1031–1032 require profile 2687350 and complete fields.
+- Generic reports group validated frame types, marker counts and SYU callback counts by profile. They list up to 32 other profiles and 256 callback codes per profile. Unknown profiles keep their raw data.
+- `wk2_layout` requires profile 2687350 and complete fields.
   Restrict WK2 analysis to profile 2687350. Compare 40 C0 P3 with 370,
   40 80 P2 bits 7 and 6 with 522 and 523, 40 70 P2 with 514–521, and
   5D P1 with 416. P0 is the first payload byte.
@@ -553,10 +554,10 @@ comparing overlapping legacy files. Unlabeled observations contribute to
 callback counts only. Each file retains up to 256 labels and 512 transition
 patterns for comparison. Reports flag omitted patterns.
 
-#### Guided WK2 capture
+#### Guided capture
 
 With the vehicle parked and profile 2687350 connected, open **CAN-Box Health →
-Guided WK2 capture**. Export and clear earlier recordings first. Name one
+Guided capture**. Export and clear earlier recordings first. Name one
 reversible action in up to 40 characters. The guide sends no vehicle commands.
 
 1. Leave controls unchanged for five seconds. Tap **Mark action** immediately
@@ -595,7 +596,7 @@ The scores are heuristics, not probabilities.
 
 #### Idle controls and automatic signal isolation
 
-In **Guided WK2 capture**, enter exactly the same action label and select
+In **Guided capture**, enter exactly the same action label and select
 **Idle control**. Start in the same state as the action trials. Leave the
 controls unchanged. Three five-second windows advance automatically, then
 the recording stops and analysis opens. The control markers use the prefixes
@@ -684,7 +685,7 @@ The next step in the session summary includes the advice. Check the listed
 2E frame groups for missing targets, compare callback timing for disagreements,
 or review prior baselines and idle noise for reopened thresholds.
 
-Open **CAN-Box Health → Guided WK2 capture** with the paused step first.
+Open **CAN-Box Health → Guided capture** with the paused step first.
 Export and clear any partial recording first. **Retry baseline** starts one
 fresh run with the original mode, targets and label. Supply a label if blank.
 **Resume after recovery** is off by default. **Separate trial** leaves the retry
@@ -795,7 +796,7 @@ progress and confidence scores unchanged.
 #### Persistent WK2 trial queue and progress
 
 In **CAN-Box Health**, open **Trial queue** to review pending work. Tap an
-entry to move it to the front or remove it. **Guided WK2 capture** uses the
+entry to move it to the front or remove it. **Guided capture** uses the
 first entry. Supply a label if it is blank. Changing an existing label or
 switching trial mode runs a separate trial and keeps the original queued.
 

@@ -28,8 +28,25 @@ final class SyuDiscovery {
         version = value == null ? null : DecoderCapture.cleanLabel(value);
     }
 
-    void decoderUpdater(int id) {
-        updaterId = id < 0 ? null : id;
+    private static final String[] XP_RESULTS = {
+        "idle or unset", "started", "transferring", "success", "failed",
+        "mismatch", "file too large", "CRC error", "file error"
+    };
+    private int xpResult = -1, xpCurrent = -1, xpTotal = -1;
+
+    void decoderUpdater(int code, int value) {
+        if (code == 100) {
+            if (updaterId == null || updaterId != value) xpResult = xpCurrent = xpTotal = -1;
+            updaterId = value < 0 ? null : value;
+            return;
+        }
+        // Only the reported XP handler establishes the meaning of these slots.
+        if (updaterId == null || updaterId != 3 || value < 0) return;
+        if (code == 2) {
+            if (value <= 1 || (value == 2 && xpResult > 2)) xpCurrent = xpTotal = -1;
+            xpResult = value;
+        } else if (code == 0) xpCurrent = value;
+        else if (code == 1) xpTotal = value;
     }
 
     // FinalCanUp constants are shared by both LiJun releases. These identify
@@ -92,6 +109,7 @@ final class SyuDiscovery {
         motion.reset();
         observations.reset();
         profile = updaterId = null;
+        xpResult = xpCurrent = xpTotal = -1;
         version = null;
         nestedKey = nestedSetting = status490 = ac416 = panel = null;
         trip.reset();
@@ -140,6 +158,12 @@ final class SyuDiscovery {
             out.append("\nProfile updater family · ").append(updaterName(variant >= 14 && variant <= 18 ? 15 : 3));
         }
         if (updaterId != null) out.append("\nModule 14/100 · Last updater ID ").append(updaterName(updaterId));
+        if (xpResult > 0) {
+            out.append("\nXP updater (may be cached) · ").append(xpResult);
+            if (xpResult < XP_RESULTS.length) out.append(" (").append(XP_RESULTS[xpResult]).append(")");
+            if (xpResult == 2 && xpCurrent >= 0 && xpTotal > 0 && xpCurrent <= xpTotal)
+                out.append(" · ").append(xpCurrent).append('/').append(xpTotal).append(" bytes");
+        }
         if (version != null && !version.isEmpty())
             out.append("\nModule 7/1005 · Decoder version (may be cached) · ").append(version);
         out.append("\nRaw integers · first 16 slots per callback\nBaseline → latest · changes");

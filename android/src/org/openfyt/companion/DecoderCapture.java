@@ -16,6 +16,7 @@ final class DecoderCapture {
     DecoderCapture() { this(2 * 1024 * 1024); }
     DecoderCapture(int budget) { this.budget = budget; }
 
+    int profile() { return profile; }
     boolean wk2() { return profile == Wk2Reports.WK2; }
     boolean running() { return running; }
     boolean empty() { return rows.isEmpty(); }
@@ -76,7 +77,7 @@ final class DecoderCapture {
             if (fields.length() > 0) fields.append(',');
             fields.append('"').append(code).append("\":").append(value);
         };
-        Wk2Reports.extract(frame, append);
+        if (wk2()) Wk2Reports.extract(frame, append);
         // Keep these out of guided scoring. Other profiles reuse these layouts.
         // Zero temperature follows a separate service path without a 388 update.
         if (wk2() && frame.length == 6 && frame[1] == 0x27 && frame[3] != 0)

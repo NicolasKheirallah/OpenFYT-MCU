@@ -4,6 +4,14 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ## Unreleased
 
+- Single and multi-file capture reports now group raw frame types and callback counts by profile. Generic captures skip WK2 trial recommendations and confidence scoring.
+
+- Decoder identification displays the reported version and profile without guessing vehicle fitment. Profile changes clear stale frame displays. Only a confirmed WK2 profile enables WK2 field annotations in JSONL and its guided capture button.
+
+- Live and imported WK2 reports flag short 40 70 frames where the 2026 vendor parser can read a checksum bit as SYU 524. Only frames containing P3 contribute to decoded 524 readings.
+
+- SYU signal discovery shows XP transfer results and available byte counts from module 14 codes 2, 0 and 1 when FYT reports updater ID 3. The companion only listens.
+
 - SYU signal discovery now displays cached decoder version 7/1005 and optional updater ID 14/100. It identifies the expected handler for base 374 separately and clears stale values on disconnect or profile change. No update commands are sent.
 
 ### FYT decoder and WK2 diagnostics

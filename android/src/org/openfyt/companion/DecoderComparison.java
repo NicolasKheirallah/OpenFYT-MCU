@@ -217,8 +217,8 @@ final class DecoderComparison {
         boolean fresh = recordings.add(id);
         boolean clean = dropped == 0 && a.clean();
         wk2 |= a.hasProfile();
-        a.guide.recommend(initial, clean);
-        if (clean) a.guide.score(this, id, a);
+        if (a.hasProfile()) a.guide.recommend(initial, clean);
+        if (clean && a.hasProfile()) a.guide.score(this, id, a);
         files.append("\nFile ").append(++count).append(" · ").append(a.overview(dropped));
         if (!fresh) files.append(" · shared recording");
         if (a.truncated) files.append(" · label limit reached");
@@ -297,7 +297,10 @@ final class DecoderComparison {
         return new RetryOutcome(ok, (ok ? "Retry recovered" : "Retry paused") + rows);
     }
 
+    boolean hasWk2() { return wk2; }
+
     String report() {
+        if (count > 0 && !wk2) return "Module 7 · Recordings " + recordings.size() + files;
         StringBuilder out = new StringBuilder("WK2 374/41 · Recordings ").append(recordings.size());
         if (wk2) out.append("\n\nWK2 motion confidence · independent capture IDs")
                 .append(motion1031.summary()).append(motion1032.summary())

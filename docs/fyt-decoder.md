@@ -329,6 +329,15 @@ callback limit is 524. The 2026 k0.rc handler adds P3 bit 7 as 524
 to btn_plus3 in layout_0373_rzc_jeep_panelbutton. Xp_374_FunctionlActi
 shows panel 26 on variants 12, 13, 88, 90 and 91 and hides it on WK2.
 
+The 2026 service passes the checksum-bearing buffer to k0.rc.U2 with
+the command at offset i2. Its 40 70 branch reads i2 + 5 without first
+checking for P3. With exactly three payload bytes this is the checksum.
+For example, synthetic `2E 40 03 70 00 80 CC` has bit 7 set in CC but
+contains no P3. A corresponding 524 callback cannot establish panel
+support. Live and imported WK2 reports count short frames and checksum
+high bits independently of both real P3 observations and callbacks.
+Whether the box sends such frames remains unverified.
+
 Both releases of RZC_Jeep_PanelButton use that view for base 373
 U_SET_STEER_MAIN (172), sourced from 19 P0 bit 5 in i0.rc and k0.qc.
 The ic_rzc_jeep_button3_n and _p assets match across releases. Both show

@@ -1744,6 +1744,18 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     }
                     report = files.length == 1 ? single : comparison.report();
                 }
+                if (!comparison.hasWk2()) {
+                    ui.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        new android.app.AlertDialog.Builder(this)
+                                .setTitle(files.length > 1 ? "Compare captures" : "Capture analysis")
+                                .setMessage(report)
+                                .setNeutralButton("Copy report", (dialog, button) ->
+                                        copyToClipboard("OpenFYT capture analysis", report))
+                                .setPositiveButton("Close", null).show();
+                    });
+                    return;
+                }
                 DashboardMotion.Mapping[] verified = comparison.verifiedMotion();
                 java.util.List<TrialPlan.Step> steps = comparison.followUps();
                 String confidence = comparison.confidenceReport(savedTrials ? "Rolling saved trials"
@@ -1905,7 +1917,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     }
 
     @Override public void onDecoderVersion(String version) { canBusScreen.decoderVersion(version); }
-    @Override public void onDecoderUpdater(int id) { canBusScreen.decoderUpdater(id); }
+    @Override public void onDecoderUpdater(int code, int value) { canBusScreen.decoderUpdater(code, value); }
 
     @Override
     public void onDecoderChunk(int[] ints) {

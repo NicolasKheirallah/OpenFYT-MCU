@@ -285,7 +285,7 @@ public final class CompanionTests {
         result.include(idleControl("noise", "Switch", true, false), 0);
         assert result.followUps().get(0).control && result.followUps().get(0).instruction.contains("idle");
         assert guided("partial", false, false, false).report(0).contains("Repeat the interrupted");
-        assert new DecoderAnalysis().report(0).contains("profile 2687350");
+        assert new DecoderAnalysis().report(0).contains("Module 7 · 0 events");
         TrialPlan plan = new TrialPlan();
         for (int code : new int[]{370, 522}) {
             plan.response(code, "Switch", "0", 0, 1, java.util.Collections.singleton("523"),
@@ -691,6 +691,28 @@ public final class CompanionTests {
         }
         c.callback(523, new int[]{1});
         String[] snap = c.snapshot();
+        DecoderAnalysis inventory = new DecoderAnalysis();
+        inventory.event(1,1,373,"frame",0);
+        inventory.frame("2E5D0200029E");
+        inventory.event(2,2,424,"callback",0);
+        inventory.callback(416,2);
+        inventory.event(3,3,424,"frame",0);
+        inventory.frame("2E5D02000200");
+        String summary = inventory.report(0);
+        assert summary.contains("1 invalid") && summary.contains("5D×1") && summary.contains("416=1");
+        assert !summary.contains("WK2") && !inventory.hasFrames(416) && !inventory.observed(416);
+        DecoderComparison combined = new DecoderComparison();
+        combined.include(inventory, 0);
+        assert !combined.hasWk2() && combined.report().contains("5D×1") && !combined.report().contains("WK2");
+        DecoderCapture generic = new DecoderCapture();
+        generic.toggle();
+        for (int id : new int[]{0, 373, 424}) {
+            generic.callback(1000, new int[]{id});
+            assert generic.profile() == id;
+            generic.frame(new byte[]{46, 93, 2, 0, 2, (byte)158});
+            String row = generic.snapshot()[generic.size()];
+            assert row.contains("2E5D0200029E") && !row.contains("wk2_layout");
+        }
         assert snap.length == 8 && snap[1].contains("\"profile\":2687350");
         assert snap[2].contains("\"number\":1") && snap[3].contains("\"event\":\"chunk\"");
         assert snap[5].contains("2E400480004000FB") && snap[5].contains("\"522\":0,\"523\":1");
@@ -907,6 +929,8 @@ public final class CompanionTests {
         observeFrame(live,0x33,0,0,0,0,0,0);
         observeFrame(live,0x30,1,2,3,4,5,6,7);
         observeFrame(live,0x40,112,0,255);
+        observeFrame(live,0x40,112,0,128);
+        assert live.summary().contains("Frames missing P3 · 2 · Checksum bit 7 set in 1");
         assert !live.summary().contains("Last 524");
         observeFrame(live,0x40,112,0,255,127);
         assert live.summary().contains("Last 524=0") && live.summary().contains("ON icon · standard");
@@ -921,6 +945,7 @@ public final class CompanionTests {
         assert text.contains("SYU 524 · Callbacks 1 · Last 1") && text.contains("ON icon · highlighted");
         assert !text.contains("Average fuel consumption");
         live.accept(5,1000,new int[]{373});
+        assert !live.summary().contains("Frames missing P3");
         observeFrame(live,0x19,32,0);
         assert live.summary().contains("STEER_MAIN · 172=1") && !live.summary().contains("524=");
         live.accept(6,1000,new int[]{786806});
@@ -955,6 +980,9 @@ public final class CompanionTests {
         capture.frame("2E330700010002000003BF");
         capture.event(2,2,Wk2Reports.WK2,"frame",0);
         capture.frame("2E400470000080CB");
+        capture.event(2,2,Wk2Reports.WK2,"frame",0);
+        capture.frame("2E4003700080CC");
+        assert capture.report(0).contains("Frames missing P3 · 1 · Checksum bit 7 set in 1");
         capture.event(3,3,Wk2Reports.WK2,"callback",0);
         capture.callback(195,1);
         String report = capture.report(0);
@@ -1641,20 +1669,44 @@ public final class CompanionTests {
         for (int code : SyuDiscovery.subscriptions()) assert codes.add(code);
         for (int code : new int[]{195,196,197,353,354,397,398,490,524}) assert codes.contains(code);
         live.decoderVersion("PA\u0000test\n1");
-        live.decoderUpdater(0);
+        live.decoderUpdater(100, 0);
         live.accept(0,1000,new int[]{2687350});
         assert live.summary().contains("Profile updater family · 3 (XP)");
         assert live.summary().contains("Last updater ID 0 (none selected)");
         assert live.summary().contains("Decoder version (may be cached) · PA test 1");
-        live.decoderUpdater(15);
+        live.decoderUpdater(2, 3);
+        live.decoderUpdater(100, 3);
+        assert !live.summary().contains("XP updater");
+        live.decoderUpdater(2, 2);
+        live.decoderUpdater(0, 64);
+        live.decoderUpdater(1, 63);
+        assert !live.summary().contains("64/63");
+        live.decoderUpdater(1, 67648);
+        assert live.summary().contains("2 (transferring) · 64/67648 bytes");
+        live.decoderUpdater(2, 7);
+        assert live.summary().contains("7 (CRC error)");
+        live.decoderUpdater(2, 1);
+        live.decoderUpdater(2, 2);
+        assert !live.summary().contains("64/67648");
+        live.decoderUpdater(2, 99);
+        assert live.summary().contains("cached) · 99");
+        live.decoderUpdater(100, 15);
+        live.decoderUpdater(2, 3);
+        assert !live.summary().contains("XP updater");
         assert live.summary().contains("Last updater ID 15 (BNR)");
         live.accept(1,1000,new int[]{(14<<16)|374});
         assert live.summary().contains("Profile updater family · 15 (BNR)");
         assert !live.summary().contains("Last updater ID") && !live.summary().contains("PA test");
         live.decoderVersion(null);
-        live.decoderUpdater(23);
+        for (int id : new int[]{Wk2Reports.WK2, 373, 424}) {
+            live.accept(2,1000,new int[]{id});
+            live.decoderVersion("CH-SS-07");
+            assert live.summary().contains("Decoder version (may be cached) · CH-SS-07");
+            assert !live.summary().contains("Grand Cherokee") && !live.summary().contains("Simple Soft");
+        }
+        live.decoderUpdater(100, 23);
         assert live.summary().contains("Last updater ID 23 (LCD)");
-        live.decoderUpdater(123);
+        live.decoderUpdater(100, 123);
         assert live.summary().contains("Last updater ID 123");
         live.reset();
         assert !live.summary().contains("updater");

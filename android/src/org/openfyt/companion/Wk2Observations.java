@@ -13,6 +13,7 @@ final class Wk2Observations {
     private String last33;
     private int frames28, speed, rpm;
     private int frames33, frames524, last524;
+    private int shortPanels, checksumHigh;
     private int media, carUi, only354, cooldown, different, frames490, last490;
 
     void reset() {
@@ -20,6 +21,7 @@ final class Wk2Observations {
         Arrays.fill(callbacks, 0);
         last33 = null;
         frames28 = frames33 = frames524 = 0;
+        shortPanels = checksumHigh = 0;
         media = carUi = only354 = cooldown = different = frames490 = 0;
     }
 
@@ -55,6 +57,11 @@ final class Wk2Observations {
         } else if (Decoder33.complete(f)) {
             frames33++;
             last33 = Decoder33.raw374(f);
+        } else if (f.length == 7 && f[1] == 0x40 && f[3] == 0x70) {
+            // 2026 k0.rc reads command+5 without checking for P3.
+            // Here that byte is the checksum. Never count it as a 524 field.
+            shortPanels++;
+            checksumHigh += (f[6] & 255) >> 7;
         } else if (has524(f)) {
             frames524++;
             last524 = (f[6] & 255) >> 7;
@@ -81,6 +88,9 @@ final class Wk2Observations {
                 .append("\nVendor G-force screen · 369 in km/h · scale unverified on vehicle");
         if (frames33 > 0) s.append("\n33 · Frames ").append(frames33).append(" · Last ").append(last33)
                 .append(" · WK2 units unknown");
+        if (shortPanels > 0) s.append("\n40 70 · Frames missing P3 · ").append(shortPanels)
+                .append(" · Checksum bit 7 set in ").append(checksumHigh)
+                .append(" · 2026 FYT may report the checksum bit as SYU 524");
         if (frames524 > 0) s.append("\n40 70 · Frames with P3 ").append(frames524)
                 .append(" · Last 524=").append(last524).append(" · ").append(Wk2Settings.panel524(last524));
         if (media > 0) s.append("\n42 · Car UI condition (353 or 354) ").append(carUi).append('/').append(media)

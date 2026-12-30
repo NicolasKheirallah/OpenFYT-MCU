@@ -39,7 +39,7 @@ public final class FytServiceClient implements ServiceConnection {
         void onMcuVersion(String version);
         void onMainSignal(int code, String value);
         default void onDecoderVersion(String version) {}
-        default void onDecoderUpdater(int id) {}
+        default void onDecoderUpdater(int code, int value) {}
         default void onDecoderChunk(int[] ints) {}
         default void onDecoderFrame(byte[] frame) {}
         default void onCanModuleSignal(int code, int[] ints) {}
@@ -404,7 +404,7 @@ public final class FytServiceClient implements ServiceConnection {
         return sb.toString();
     }
 
-    /** Read-only CAN data (7) and optional decoder updater identity (14). */
+    /** Read-only CAN data (7) and optional decoder updater diagnostics (14). */
     private boolean subscribeCan(IBinder kit, int g, int module) {
         Parcel p = Parcel.obtain();
         Parcel r = Parcel.obtain();
@@ -440,8 +440,8 @@ public final class FytServiceClient implements ServiceConnection {
                     in.createFloatArray();
                     String[] strings = in.createStringArray();
                     if (module == 14) {
-                        if (code == 100 && ints != null && ints.length > 0)
-                            ui.post(() -> { if (generation == g) listener.onDecoderUpdater(ints[0]); });
+                        if ((code == 100 || (code >= 0 && code <= 2)) && ints != null && ints.length == 1)
+                            ui.post(() -> { if (generation == g) listener.onDecoderUpdater(code, ints[0]); });
                         return true;
                     }
                     if (code == 1005 && strings != null && strings.length > 0)
@@ -463,7 +463,7 @@ public final class FytServiceClient implements ServiceConnection {
                 }
             };
             boolean subscribed = false;
-            for (int code : module == 14 ? new int[]{100} : SyuDiscovery.subscriptions()) {
+            for (int code : module == 14 ? new int[]{100, 2, 0, 1} : SyuDiscovery.subscriptions()) {
                 if (generation != g) break;
                 try {
                     register(service, cb, code, true);

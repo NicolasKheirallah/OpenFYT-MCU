@@ -13,6 +13,40 @@ final class DecoderAnalysis {
     private int frames, skipped, gaps, markers, omitted, bad, rows;
     private long markerSeq, previous, lastTime, markerTime, marker;
     private boolean wk2;
+    private final Map<Integer, Inventory> otherProfiles = new TreeMap<>();
+    private Inventory current;
+    private int unlistedRows;
+
+    private static final class Inventory {
+        int markers;
+        final Map<Integer, Integer> types = new TreeMap<>(), callbacks = new TreeMap<>();
+        boolean capped;
+
+        void count(Map<Integer, Integer> counts, int key) {
+            Integer n = counts.get(key);
+            if (n == null && counts.size() >= 256) { capped = true; return; }
+            counts.put(key, n == null ? 1 : n + 1);
+        }
+
+        void append(StringBuilder out) {
+            out.append(" · Markers ").append(markers).append("\n2E frames by type (hex)");
+            if (types.isEmpty()) out.append(" · none");
+            for (Map.Entry<Integer, Integer> e : types.entrySet())
+                out.append(String.format(java.util.Locale.ROOT, " %02X×%d", e.getKey(), e.getValue()));
+            out.append("\nSYU callback counts ").append(callbacks);
+            if (capped) out.append(" (first 256 codes)");
+        }
+    }
+
+    private String inventory() {
+        StringBuilder out = new StringBuilder();
+        for (Map.Entry<Integer, Inventory> e : otherProfiles.entrySet()) {
+            out.append("\nProfile ").append(e.getKey() == 0 ? "unknown" : e.getKey().toString());
+            e.getValue().append(out);
+        }
+        if (unlistedRows > 0) out.append("\nAdditional profile rows omitted · ").append(unlistedRows);
+        return out.toString();
+    }
     private final Wk2Observations observations = new Wk2Observations();
     private int sample5C, other5C;
     private String firstOther5C;
@@ -33,7 +67,8 @@ final class DecoderAnalysis {
     boolean matched(int code) { return codes.get(code).equal > 0; }
     boolean disagreed(int code) { return codes.get(code).different > 0; }
     String overview(long dropped) {
-        return frames + " frames, " + markers + " markers, " + bad + " invalid, " + gaps + " gaps, " + dropped + " dropped";
+        if (!hasProfile()) return report(dropped);
+        return frames + " frames, " + markers + " markers, " + bad + " invalid, " + gaps + " gaps, " + dropped + " dropped" + inventory();
     }
 
     DecoderAnalysis() {
@@ -109,7 +144,18 @@ final class DecoderAnalysis {
         previous = seq;
         lastTime = time;
         wk2 = target;
-        if (!wk2) { skipped++; return; }
+        current = null;
+        if (!wk2) {
+            skipped++;
+            current = otherProfiles.get(profile);
+            if (current == null && otherProfiles.size() < 32) {
+                current = new Inventory();
+                otherProfiles.put(profile, current);
+            }
+            if (current == null) unlistedRows++;
+            else if (kind.equals("marker")) current.markers++;
+            return;
+        }
         if (kind.equals("marker")) {
             marker = number;
             markerSeq = seq;
@@ -129,7 +175,6 @@ final class DecoderAnalysis {
     void invalid() { bad++; boundary(); }
 
     void frame(String hex) {
-        if (!wk2) return;
         if (hex.length() < 8 || hex.length() > 518 || (hex.length() & 1) != 0) { invalid(); return; }
         byte[] f = new byte[hex.length()/2];
         for (int i = 0; i < f.length; i++) {
@@ -138,6 +183,10 @@ final class DecoderAnalysis {
             f[i] = (byte) (hi * 16 + lo);
         }
         if (!DecoderStream.valid(f, f.length)) { invalid(); return; }
+        if (!wk2) {
+            if (current != null) current.count(current.types, f[1] & 255);
+            return;
+        }
         frames++;
         observations.frame(lastTime, f);
         if (f[1] == 0x5C) {
@@ -149,7 +198,10 @@ final class DecoderAnalysis {
     }
 
     void callback(int code, int value) {
-        if (!wk2) return;
+        if (!wk2) {
+            if (current != null) current.count(current.callbacks, code);
+            return;
+        }
         observations.callback(lastTime, code, value);
         motion.callback(lastTime, code, value);
         if (!codes.containsKey(code)) return;
@@ -191,6 +243,8 @@ final class DecoderAnalysis {
 
     String report(long dropped) {
         boundary();
+        if (!hasProfile()) return "Module 7 · " + rows + " events · " + bad + " invalid · "
+                + gaps + " gaps · " + dropped + " dropped" + inventory();
         StringBuilder out = new StringBuilder("WK2 374/41 · Frames ").append(frames).append(" · Markers ")
                 .append(markers).append("\nOther/unknown profile rows ").append(skipped).append(" · ")
                 .append(bad).append(" invalid · ").append(gaps).append(" gaps · ").append(dropped).append(" dropped");
@@ -204,7 +258,7 @@ final class DecoderAnalysis {
         confidence.include(this, dropped);
         if (hasProfile()) out.append(motion.summary());
         out.append(guide.summary()).append(confidence.scores());
-        if (rows == skipped) out.append("\nNo WK2 evidence. Capture profile 2687350.");
+        out.append(inventory());
         StringBuilder repeated = new StringBuilder(), observed = new StringBuilder();
         for (Map.Entry<Integer, Stats> entry : codes.entrySet()) {
             Stats stats = entry.getValue();

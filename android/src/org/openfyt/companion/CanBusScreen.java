@@ -60,6 +60,7 @@ public final class CanBusScreen {
     private final M3Components.SegmentedToggle tapToggle;
     private final EditText injectInput, filterInput, ruleInput;
     private final TextView snifferView;
+    private final View guidedCapture;
     private final TextView decoderView, climateView, motionView, vehicleView;
     private final SyuDiscovery discovery = new SyuDiscovery();
     final DecoderCapture capture = new DecoderCapture();
@@ -216,8 +217,8 @@ public final class CanBusScreen {
         gpsActions.addView(M3Components.outlinedButton(ctx, "GPS speed calibration", 0, v -> actions.onGpsCalibration()));
         gpsActions.addView(M3Components.outlinedButton(ctx, "GPS history", 0, v -> actions.onGpsHistory()));
         diagnostics.addView(gpsActions);
-        diagnostics.addView(M3Components.outlinedButton(ctx, "Guided WK2 capture", 0,
-                v -> startGuide(false)));
+        guidedCapture = M3Components.outlinedButton(ctx, "Guided capture", 0, v -> startGuide(false));
+        diagnostics.addView(guidedCapture);
         LinearLayout queueControls = new LinearLayout(ctx);
         queueControls.addView(M3Components.outlinedButton(ctx, "Trial queue", 0, v -> showQueue()));
         queueControls.addView(M3Components.outlinedButton(ctx, "Progress", 0, v -> showProgress()));
@@ -1112,13 +1113,13 @@ public final class CanBusScreen {
     }
 
     void decoderVersion(String version) { discovery.decoderVersion(version); }
-    void decoderUpdater(int id) { discovery.decoderUpdater(id); }
+    void decoderUpdater(int code, int value) { discovery.decoderUpdater(code, value); }
 
     void captureCallback(int code, int[] values) {
         discovery.accept(android.os.SystemClock.elapsedRealtimeNanos(), code, values);
-        boolean previous = capture.wk2();
+        int previous = capture.profile();
         capture.callback(code, values);
-        if (previous != capture.wk2()) clearVehicleReports();
+        if (previous != capture.profile()) clearVehicleReports();
         if ((trials.running() || sequence != null) && !capture.wk2()) interruptGuide();
         if (capture.running() && values.length == 1) trials.signal(code, values[0]);
         if (capture.running() && android.os.SystemClock.elapsedRealtime() >= nextCaptureRefresh) refreshCapture();
@@ -1137,6 +1138,7 @@ public final class CanBusScreen {
     }
 
     private void clearVehicleReports() {
+        guidedCapture.setVisibility(capture.wk2() ? View.VISIBLE : View.GONE);
         reports.reset();
         vehicle.reset();
         vehicleChanged = false;
@@ -1196,7 +1198,7 @@ public final class CanBusScreen {
             }
             if (latestDecoder != null) {
                 decoderView.setText("FYT 7/1019 · " + decoderCount + " frames · Last received"
-                        + (capture.wk2() ? "" : " · WK2 profile unconfirmed") + "\n" + latestDecoder);
+                        + (capture.profile() == 0 ? " · Profile unknown" : " · Profile " + capture.profile()) + "\n" + latestDecoder);
             }
         }, 200);
     }
