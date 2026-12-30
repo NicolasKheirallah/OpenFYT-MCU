@@ -177,3 +177,27 @@ Single-capture reports count validated 5C frames with exactly one byte
 01 separately from all other payloads. The first differing event number
 and complete frame allow comparison against the original JSONL. These
 counts have no effect on confidence scoring.
+
+## Remaining base-374 receive paths
+
+The 2026 k0.rc receive switch at lines 1217–1301, 1429–1464, 1468–1662
+and 2439–2500 covers the remaining input, preset, indicator, CD and 4C
+reports. The 2025 i0.sc switch gives the same frequency, indicator, CD
+and 490 coordinates. The CAN app's Callback_0374_XP1_ZiYouGuang names
+the radio frequency slots, RDS, CD track, time and text callbacks.
+The service helper l0.c0.a logs its first two arguments as right and left.
+These bits are shown independently of the vendor camera UI.
+
+For 20, the source key, value and raw bytes remain visible. Dispatch depends
+on the selected profile, active source and foreground app. The 2026 q3,
+r3 and s3 methods target drive mode, off-road and race options respectively.
+The companion displays the request without opening activities or sending
+commands. It keeps numeric identifiers for unnamed keys and flags.
+
+For the other families, k0.wt.i0 uses the low 16 bits as the base and the
+upper 16 bits as the variant. Base 334 selects hb. Base 139 selects x3
+except for variant 7, which selects y3. Both bases route through l0.v
+for 2E framing. The nested 4E selector 5C resolves to callback 241
+via the inlined constant in i.a (2025 h.a). SYU discovery shows the
+last nested values and resets them on profile change or disconnect.
+They do not contribute to WK2 evidence or identify the outer 5C packet.

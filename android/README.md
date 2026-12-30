@@ -369,7 +369,10 @@ Select **View 2E decoder fields** when additional frames arrive. Reopen the
 snapshot to see newer values. Frame identifiers are hexadecimal. SYU update
 codes, setting IDs and numeric values are decimal.
 
-- `14`, `15`, `16`, `18` and `1A` show payload text interpreted as UTF-8.
+- `10`, `11` and `20` show source requests, the audio source flag and key reports. The companion never replays these inputs.
+- `14`, `15`, `16`, `18` and `1A` show radio frequency and RDS text. `19` keeps ten frequency slots separately.
+- `41` shows the right and left indicator bits. `42`–`44` show CD state, track numbers, times, title, album, artist and the latest list item. `4C` shows raw SYU 490.
+- `48` and `51` show rear climate fields. For callback 40, raw 0, 254 and 255 map to −2, −1 and −3 respectively.
 - `17` shows amplifier and EQ settings. Fade and balance are centered at zero.
 - `4D` shows signed pitch and roll. `4E` reports tire fill targets, distinct
   from measured tire pressure. `4F` shows the packed camera mode flags.

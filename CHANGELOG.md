@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Added the nine remaining receive types in [Chrisuthe’s 47-type base-374 table](docs/wk2-decoder.md), including radio, CD, inputs and indicator flags. Added separate nested 5C readouts for bases 334 and 139. Physical equipment support remains unverified.
+
 - [Compared 5C across FYT decoder variants](docs/chrisuthe-analysis.md#cross-variant-5c-check). WK2 capture reports now flag payloads that differ from the documented sample.
 
 - Identified SYU 370 as a Jeep brake-service message and added read-only decoding. The companion also recognizes [Chrisuthe’s recurring 5C packet](docs/chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence) while retaining the raw payload.

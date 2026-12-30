@@ -64,14 +64,22 @@ final class Wk2Vehicle {
                 if (text.isEmpty()) return false;
                 if (type == 0x30) return put(readings, type, "Decoder version · " + text);
                 int code = type == 0x1A ? 496 : type == 0x18 ? 429 : 426 + type - 0x14;
-                return put(fields, type, label(type) + code + " · " + text);
+                String name = code == 426 ? "Radio frequency" : "RDS " + (code == 496 ? 4 : code - 426);
+                return put(fields, type, label(type) + code + " · " + text + " · " + name);
             case 0x22: case 0x23:
                 if (n < 4) return false;
                 return put(readings, type, (type == 0x22 ? "Rear " : "Front ") + Wk2Telemetry.sensors(frame));
             case 0x24:
                 return n >= 1 && put(readings, type, doors(u(frame, 0)));
             case 0x51:
-                return n >= 4 && put(readings, type, rear(frame));
+                if (n < 4) return false;
+                int mode = u(frame,0), air = u(frame,1);
+                boolean changed = put(fields, type, label(type) + "Rear climate · 42=" + (mode >> 7)
+                        + " 43=" + ((mode >> 3) & 1) + " 48=" + (air >> 7)
+                        + " 46=" + ((air >> 6) & 1) + " 47=" + ((air >> 5) & 1)
+                        + " 44=" + (air & 15) + " 40=" + Wk2Telemetry.rearTarget(u(frame,2))
+                        + " 67=" + ((u(frame,3) >> 1) & 1));
+                return put(readings, type, rear(frame)) || changed;
             case 0x40:
                 if (n < 2) return false;
                 int id = u(frame, 0);
@@ -86,7 +94,8 @@ final class Wk2Vehicle {
                 return !java.util.Arrays.equals(gauges.put(type, frame), frame);
             default:
                 String extra = Wk2Telemetry.extra(type, frame);
-                int key = type == 7 && n > 0 ? 512 + u(frame, 0) : type;
+                if (extra == null) extra = Wk2Media.decode(type, frame);
+                int key = type == 7 && n > 0 ? 512 + u(frame, 0) : Wk2Media.slot(type, frame);
                 return put(fields, key, label(type) + (extra == null ? "" : extra + "\n") + "raw " + OpenFytProtocol.hexRange(frame, 3, frame.length - 1));
         }
     }

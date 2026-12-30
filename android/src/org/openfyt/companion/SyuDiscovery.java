@@ -20,15 +20,30 @@ final class SyuDiscovery {
 
     private final Map<Integer, Slot> slots = new TreeMap<>();
     private Integer profile;
+    private String nestedKey, nestedSetting;
     private final MotionCorrelation motion = new MotionCorrelation(512);
 
     void frame(long time, byte[] frame) {
-        if (profile != null && profile == Wk2Reports.WK2) motion.frame(time, frame);
+        if (profile == null) return;
+        if (profile == Wk2Reports.WK2) {
+            motion.frame(time, frame);
+            return;
+        }
+        // LiJun k0.hb and k0.x3 switch on P0 inside these specific types.
+        if (frame.length < 6 || frame[3] != 0x5C || !DecoderStream.valid(frame, frame.length)) return;
+        int base = profile & 0xFFFF, variant = profile >>> 16, value = frame[4] & 255;
+        if (base == 334 && frame[1] == 0x20)
+            nestedKey = "20 P0=5C · key value " + value;
+        if (base == 334 && frame[1] == 0x28)
+            nestedSetting = "28 P0=5C · mapped 233=" + value;
+        if (base == 139 && variant != 7 && frame[1] == 0x4E)
+            nestedSetting = "4E P0=5C · mapped 241=" + value;
     }
 
     void reset() {
         motion.reset();
         profile = null;
+        nestedKey = nestedSetting = null;
         slots.clear();
     }
 
@@ -65,6 +80,11 @@ final class SyuDiscovery {
         StringBuilder out = new StringBuilder("Module 7 · Profile ")
                 .append(profile == null ? "unknown" : profile.toString())
                 .append("\nRaw integers · first 16 slots per callback\nBaseline → latest · changes");
+        if (nestedKey != null || nestedSetting != null) {
+            out.append("\n\nLast decoder fields · inferred from frames");
+            if (nestedKey != null) out.append('\n').append(nestedKey);
+            if (nestedSetting != null) out.append('\n').append(nestedSetting);
+        }
         for (int code : new int[]{1031, 1032}) {
             out.append(code == 1031 ? "\n\nPossible vehicle speed" : "\nPossible engine RPM");
             out.append(" (unverified)\n");

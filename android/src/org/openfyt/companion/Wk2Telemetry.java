@@ -109,6 +109,19 @@ final class Wk2Telemetry {
         return f.length == 5 && f[1] == 0x5C && f[3] == 1;
     }
 
+    static int rearTarget(int raw) {
+        return raw == 0 ? -2 : raw == 254 ? -1 : raw == 255 ? -3 : raw;
+    }
+
+    private static String bytes(byte[] f, int start, int count, int code) {
+        StringBuilder values = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            if (i > 0) values.append(' ');
+            values.append(code + i).append('=').append(u(f, start + i));
+        }
+        return values.toString();
+    }
+
     static String extra(int type, byte[] f) {
         int n = f.length - 4;
         switch (type) {
@@ -134,7 +147,7 @@ final class Wk2Telemetry {
                 return "Rear climate (vendor) · 42=" + (r >> 7) + " 43=" + ((r >> 6) & 1)
                         + " 86=" + ((r >> 5) & 1) + " 67=" + ((r >> 4) & 1)
                         + " 46=" + ((r >> 3) & 1) + " 47=" + ((r >> 2) & 1)
-                        + " 44=" + (u(f, 1) & 15) + " 40 raw=" + u(f, 2);
+                        + " 44=" + (u(f, 1) & 15) + " 40 raw=" + u(f, 2) + " 40=" + rearTarget(u(f,2));
             case 0x49:
                 if (n < 8) return null;
                 StringBuilder packed = new StringBuilder();
@@ -156,26 +169,38 @@ final class Wk2Telemetry {
                 int flags = ((left >> 7) << 3) | ((left & 1) << 2) | ((right >> 7) << 1) | (right & 1);
                 return "Camera mode flags (1013) " + flags;
             case 0x53:
-                return n < 7 ? null : "Hybrid kW · Engine / battery / climate " + (short) word(f, 1) + " / " + (short) word(f, 3) + " / " + (short) word(f, 5);
+                return n < 7 ? null : "Hybrid kW · Engine / battery / climate " + (short) word(f, 1) + " / " + (short) word(f, 3) + " / " + (short) word(f, 5)
+                        + "\n239=" + ((u(f,0) >> 1) & 1) + " 240=" + (u(f,0) & 1)
+                        + " 241=" + word(f,1) + " 242=" + word(f,3) + " 243=" + word(f,5);
             case 0x54: case 0x55:
                 if (n < 14) return null;
                 StringBuilder history = new StringBuilder("Driving history · Engine/battery");
                 for (int i = 0; i < 14; i += 2) history.append(' ').append(u(f, i)).append('/').append(u(f, i + 1));
-                return history.toString();
+                return history + "\n" + bytes(f, 0, 14, type == 0x54 ? 244 : 258);
             case 0x56:
                 return n < 15 ? null : "Charge schedule " + ((u(f, 0) & 1) == 1 ? "on" : "off")
                         + " · Weekdays " + time(f, 1) + "–" + time(f, 3) + " · Weekends " + time(f, 5) + "–" + time(f, 7)
-                        + "\nNext " + time(f, 9) + " · 120 V " + time(f, 11) + " · 240 V " + time(f, 13);
+                        + "\nNext " + time(f, 9) + " · 120 V " + time(f, 11) + " · 240 V " + time(f, 13)
+                        + "\n272=" + (u(f,0) & 1) + " " + bytes(f, 1, 8, 273) + " " + bytes(f, 9, 6, 304);
             case 0x57:
-                return n < 4 ? null : "Drive setup " + option(MODE, u(f, 0) >> 4);
+                if (n < 4) return null;
+                StringBuilder drive = new StringBuilder("Drive setup ").append(option(MODE, u(f, 0) >> 4));
+                for (int i = 0; i < 8; i++)
+                    drive.append(" ").append(327 + i).append('=').append((u(f,i/2) >> (4 - 4*(i%2))) & 15);
+                if (n >= 5) drive.append(" 383=").append(u(f,4) & 15);
+                return drive.toString();
             case 0x58:
                 if (n < 6) return null;
                 StringBuilder shift = new StringBuilder("Shift light ").append((u(f, 0) & 15) == 1 ? "on" : "off").append(" · RPM");
                 for (int i = 1; i <= 5; i++) shift.append(" ").append(rpm(u(f, i)));
-                return shift.toString();
+                return shift + "\n335=" + (u(f,0) & 15) + " " + bytes(f, 1, 5, 336);
             case 0x59:
                 return n < 3 ? null : "Launch control code " + (u(f, 0) & 15) + " · RPM " + rpm(u(f, 1)) + " · Line lock code " + (u(f, 2) & 15)
-                        + " · Cooldown code " + (u(f, 2) >> 4);
+                        + " · Cooldown code " + (u(f, 2) >> 4)
+                        + "\n341=" + (u(f,0) & 15) + " 342=" + u(f,1) + " 362=" + (u(f,2) & 15) + " 387=" + (u(f,2) >> 4)
+                        + (n < 4 ? "" : " · 396=" + (u(f,3) & 1) + " 397=" + ((u(f,3) >> 1) & 1)
+                            + " 398=" + ((u(f,3) >> 2) & 1) + " 399=" + ((u(f,3) >> 3) & 1)
+                            + " 400=" + ((u(f,3) >> 4) & 1));
             default: return null;
         }
     }

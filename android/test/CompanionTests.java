@@ -810,7 +810,75 @@ public final class CompanionTests {
         assert v.details().isEmpty();
     }
 
+    private static void mediaAndInputs() {
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        for (int i = 1; i <= 10; i++) report(v, 0x19, i, 65, 48+i-1);
+        for (int i = 1; i <= 4; i++) report(v, 0x44, i, 0, 1, 2, 0, 64+i);
+        report(v, 0x10, 4);
+        assert v.details().contains("Video request");
+        report(v, 0x20, 66, 1);
+        assert v.details().contains("Drive mode request");
+        report(v, 0x51, 136, 231, 255, 2);
+        assert v.details().contains("42=1 43=1 48=1 46=1 47=1 44=7 40=-3 67=1");
+        report(v, 0x10, 8);
+        report(v, 0x11, 1);
+        report(v, 0x20, 23, 3);
+        report(v, 0x41, 128);
+        report(v, 0x42, 255, 0x15, 128);
+        report(v, 0x43, 1, 2, 1, 12, 34, 0, 3, 5, 2, 0);
+        report(v, 0x4C, 254);
+        report(v, 0x48, 0, 0, 254);
+        report(v, 0x53, 3, 255, 255, 0, 0, 0, 1);
+        report(v, 0x57, 0x12, 0x34, 0x56, 0x78, 0xF9);
+        report(v, 0x59, 0, 0, 0, 0x15);
+        String d = v.details();
+        for (int i = 0; i < 10; i++) assert d.contains("(" + (430+i) + ") · A" + i);
+        for (String part : new String[]{"CarLink request", "source 5", "Volume +3", "right 0 · left 1",
+                "181=255", "182=1", "183=0", "352=1 353=0 354=1 356=128",
+                "CD track 258 / 512 · elapsed 00:03:05 · total 01:12:34", "title (192) · A",
+                "album (193) · B", "artist (194) · C", "list (355) #258 · D", "490=254", "40=-1",
+                "239=1 240=1 241=65535", "327=1 328=2", "334=8 383=9", "396=1 397=0 398=1 399=0 400=1"})
+            assert d.contains(part) : part;
+        report(v, 0x44, 1, 0, 0, 0, 255, 254, 90, 0);
+        assert v.details().contains("title (192) · Z");
+        report(v, 0x44, 1, 0, 0, 0, 65);
+        report(v, 0x44, 4, 0, 0, 0, 0, 65);
+        report(v, 0x43, 1, 2);
+        report(v, 0x42, 1);
+        report(v, 0x20, 33);
+        assert !v.details().contains("CD title") && !v.details().contains("CD list");
+        assert !v.details().contains("CD track") && !v.details().contains("CD state");
+        assert !v.details().contains("Volume +3");
+        for (int type : new int[]{0x10,0x11,0x19,0x20,0x41,0x42,0x43,0x44,0x4C,0x51,0x53,0x54,0x55,0x56,0x57,0x58,0x59}) {
+            for (int length = 0; length <= 16; length++) {
+                int[] payload = new int[length];
+                java.util.Arrays.fill(payload, 255);
+                report(v, type, payload);
+            }
+        }
+        assert v.details().contains("244=255") && v.details().contains("271=255");
+        assert v.details().contains("309=255") && v.details().contains("340=255");
+        assert Wk2Telemetry.rearTarget(0) == -2 && Wk2Telemetry.rearTarget(255) == -3;
+        v.reset();
+        assert v.details().isEmpty();
+    }
+
+    private static void nestedFields() {
+        SyuDiscovery discovery = new SyuDiscovery();
+        int[] packets = {46,32,2,92,1,128,46,40,2,92,1,120,46,78,2,92,1,82,46,92,1,1,161};
+        for (int profile : new int[]{334,139,139+(7<<16),Wk2Reports.WK2,0}) {
+            discovery.accept(0,1000,new int[]{profile});
+            new DecoderStream().accept(packets, f -> discovery.frame(1,f));
+            String s = discovery.summary();
+            assert s.contains("20 P0=5C") == (profile == 334);
+            assert s.contains("233=1") == (profile == 334);
+            assert s.contains("241=1") == (profile == 139);
+        }
+    }
+
     private static void telemetry() {
+        mediaAndInputs();
+        nestedFields();
         int[] mapped = {10, 0, 2, 4, 6, 8, 9};
         for (int i = 0; i <= 255; i++) assert Wk2Telemetry.radar(i) == (i < 7 ? mapped[i] : 10);
         Wk2Vehicle v = new Wk2Vehicle(false);

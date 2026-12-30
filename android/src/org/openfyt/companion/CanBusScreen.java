@@ -1168,6 +1168,7 @@ public final class CanBusScreen {
         if (vehicle.accept(frame)) {
             if (frame[1] == 0x22 || frame[1] == 0x23 || frame[1] == 0x24 || frame[1] == 0x30 || frame[1] == 0x51) {
                 vehicleChanged = true;
+                if (frame[1] == 0x51) detailsButton.setVisibility(View.VISIBLE);
             } else {
                 detailsButton.setVisibility(View.VISIBLE);
             }
