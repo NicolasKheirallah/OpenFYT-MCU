@@ -26,6 +26,17 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 mkdir -p "$out/test" "$out/classes" "$out/gen"
 
+if [ "$release" = 1 ]; then
+  keytool -exportcert -keystore "$OPENFYT_APK_KEYSTORE" -alias "$OPENFYT_APK_KEY_ALIAS" \
+    -storepass:env OPENFYT_APK_KEYSTORE_PASS > "$out/signer.der"
+  subject=$(openssl x509 -inform DER -in "$out/signer.der" -noout -subject -nameopt RFC2253)
+  if [[ "$OPENFYT_APK_KEY_ALIAS" == androiddebugkey ]] ||
+     printf '%s\n' "$subject" | grep -Eiq 'CN=Android[[:space:]]*Debug(,|$)'; then
+    echo "Refusing Android debug signing key for release" >&2
+    exit 1
+  fi
+fi
+
 # 1. Run pure-JVM unit tests (also validating built OpenFYT Stm32ud.bin if present)
 javac --release 8 -d "$out/test" \
   src/org/openfyt/companion/UpdateValidator.java \
@@ -110,10 +121,10 @@ javac --release 8 -cp "$jar" -d "$out/classes" "$out/ReleaseKey.java" "$out"/gen
 if [ "$release" = 1 ] || [ -n "${OPENFYT_APK_KEYSTORE:-}" ]; then
   key="$OPENFYT_APK_KEYSTORE"
   alias="${OPENFYT_APK_KEY_ALIAS:?OPENFYT_APK_KEY_ALIAS must be set}"
-  ks_pass="${OPENFYT_APK_KEYSTORE_PASS:?OPENFYT_APK_KEYSTORE_PASS must be set}"
-  key_pass="${OPENFYT_APK_KEY_PASS:-$ks_pass}"
+  : "${OPENFYT_APK_KEYSTORE_PASS:?OPENFYT_APK_KEYSTORE_PASS must be set}"
+  export OPENFYT_APK_KEY_PASS="${OPENFYT_APK_KEY_PASS:-$OPENFYT_APK_KEYSTORE_PASS}"
   "$bt/apksigner" sign --ks "$key" --ks-key-alias "$alias" \
-    --ks-pass "pass:$ks_pass" --key-pass "pass:$key_pass" \
+    --ks-pass env:OPENFYT_APK_KEYSTORE_PASS --key-pass env:OPENFYT_APK_KEY_PASS \
     --out OpenFYT-Companion.apk "$out/aligned.apk"
 else
   key="$HOME/.android/debug.keystore"

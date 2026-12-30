@@ -4,6 +4,8 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ## Unreleased
 
+- Reject the standard Android debug alias and certificate name in release builds. Pass signing passwords through environment variables. Added a disposable-key release test that verifies the APK signer and embedded update key.
+
 ### FYT decoder and WK2 diagnostics
 
 - Subscribe to 369 and report received values separately from frame 28. Export the two unsigned little-endian words as 369/1031 and 1032 on WK2. Added tests for byte order, profile changes and callback limits.

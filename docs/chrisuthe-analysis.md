@@ -345,3 +345,12 @@ decodes signed little-endian, scales and clamps the result to the camera
 overlay range, and supports a reversed or static display. The reference
 magnitude therefore describes overlay scaling. Physical angle and direction
 still need an independent measurement.
+
+## Additional L6315 stock update check
+
+The N32 entry extracted with bench.read_update from the 2025-03-28
+NOR_53_L6315_N32P48F64_E60_V:1.0_FYT mcuall6315.bin is 42,819 bytes
+(SHA-256 `4d26e3d6514d9dd61d92987dad52284dd358134dd15475f79f158dbe3549c860`).
+The packaged entry contains no literal 2E 5C, 2E 33 07 or 2E 40 04 70.
+This search cannot resolve dynamically assembled frames. The CAN APK
+entry in FYTBACKUP.7z is zero bytes and supplies no additional parser.

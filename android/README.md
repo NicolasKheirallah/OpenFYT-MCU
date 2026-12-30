@@ -149,11 +149,21 @@ adb install -r android/OpenFYT-Companion.apk
 Without a key the app checks an update for damage, not for its origin, and says `Publisher unverified`. A release build has the public key and refuses every file without a valid signature. That includes stock images: restore those with a USB stick.
 
 ```sh
+# Supply OPENFYT_APK_KEYSTORE_PASS through your secret manager.
+# Also set OPENFYT_APK_KEY_PASS if the key password differs.
+export OPENFYT_APK_KEYSTORE=/path/to/production.keystore
+export OPENFYT_APK_KEY_ALIAS=production
 OPENFYT_RELEASE_KEY=/path/to/public.pem bash android/build.sh --release
 openssl dgst -sha256 -sign /path/to/private.pem -out Stm32ud.bin.sig Stm32ud.bin
 ```
 
 Publish the `.sig` file beside its update file, with the same name plus `.sig`. The key must be RSA. Keep the private key out of the repository. `--release` fails without a public key; plain `build.sh` makes a developer build that accepts unsigned files.
+
+Run `bash android/test/release.sh` from the repository root to test packaging
+with temporary keys. The test checks debug certificate rejection, the APK
+signer and the embedded update key, then removes the temporary build.
+The release guard recognizes the standard debug alias and certificate name.
+Verify the production signer fingerprint against the installed release separately.
 
 ## Behavior worth knowing
 

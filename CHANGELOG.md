@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Reject the standard Android debug alias and certificate name in release builds. Pass signing passwords through environment variables. Added a disposable-key release test that verifies the APK signer and embedded update key.
+
 - Verified the FYT motion callback layout in two service releases. WK2 discovery and JSONL exports now include the duplicate raw speed channel 369 alongside 1031 and RPM 1032.
 
 - Traced frame 33 and panel callback 524 across two FYT releases. The Android companion now separates WK2 frame candidates from direct callback observations and decodes trip readings on supported base 424 profiles. See the [vendor evidence](docs/chrisuthe-analysis.md#frame-33-and-steering-panel-524).
