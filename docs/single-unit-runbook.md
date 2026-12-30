@@ -153,6 +153,10 @@ The `control.py install` command is **not** a route for an assembled unit. It ne
 
 ## Stage 6. Confirm (read-only except normal use)
 
+A USB success screen alone cannot establish that the MCU application started. Check the running image ID (`F4 05`) against the four little-endian bytes at file offset `0x30C` in the OpenFYT application, then read the trial state (`F0`, byte 19). Only state `01` establishes persistent confirmation. The bench installer reports both when available. Never force confirmation to work around missing host traffic.
+
+During an unconfirmed trial, this build keeps host power steady through a slow Android start. Explicit restarts still work. If the trial expires, the bootloader can power Android without running the application that handles display, CAN and restart commands. Check the capture against the recovery table below before changing CAN settings.
+
 1. Restart Android fully once. A warning about the MCU not being a 360-camera version is expected if your unit is set up for 360. [static]
 2. In the capture, see `01 AA 60` or `56`, `01 00 00`, and the MCU's version text for the replacement.
 3. Check that trial mode reports confirmed before the trial window expires.

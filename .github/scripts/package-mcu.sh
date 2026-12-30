@@ -31,3 +31,5 @@ for platform in L7870 L6315; do
     done
   done
 done
+
+python3 .github/scripts/verify-mcu.py "$out"

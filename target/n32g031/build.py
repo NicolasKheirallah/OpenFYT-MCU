@@ -24,7 +24,7 @@ COMPILERS = 'clang', 'gcc'
 CPU = '-mcpu=cortex-m0', '-mthumb'
 BUDGET = 47 * 1024     # The default --max-size. The last 1 KiB is for fixes: raise this only on purpose.
 FEATURES = 'power', 'can', 'macros', 'audio-log'     # What --without can leave out. See app/parts.h.
-RELEASE = '0.6'        # The version number in every image. The date before it tells builds apart.
+RELEASE = '0.6.1'        # The version number in every image. The date before it tells builds apart.
 # The head units this builds for, and what their original version text has after the controller.
 PLATFORMS = {'L7870': '_3G', 'L6315': ''}
 CONTAINER = 'mcuall6315.bin'

@@ -116,6 +116,8 @@ void power_refresh(Core *c);
 bool power_rap_applies(const Core *c);
 /* The same, and the ignition is off. */
 bool power_rap_keep_on(const Core *c);
+/* Driver door is currently reported open by the host bridge or a CAN rule. */
+bool power_door_open(const Core *c);
 /* The supply is low right now, for longer than a glitch. */
 bool power_dipped(const Core *c);
 /* True while a PA10 wake is waiting for ACC and power-on settle (stock 0x20000AA5 != 0). */
@@ -133,6 +135,7 @@ void power_clear_ready(Core *c);
 
 void power_on_acc(Core *c);                     /* c->acc has just changed. */
 void power_on_door(Core *c);                    /* The driver's door has just opened. */
+void power_door_at_acc_loss(Core *c);          /* ACC dropped with the driver's door already open. */
 /* The single owner of the ignition-off deadline and the reason it will end. */
 void power_set_off_limit(Core *c, uint32_t limit, uint8_t reason);
 /* Event-shortened deadline (door): independent of policy edits, applied via min(). */

@@ -82,7 +82,7 @@ enum {
     CAN_FLAG_PA14_LOW_SLEEP=1, CAN_FLAG_AUTO_BAUD=2, CAN_FLAG_LIVENESS_REINIT=4,
     CAN_FLAG_PDC_BEEP=8, CAN_FLAG_WAKE_EXTI=16, CAN_FLAG_STUCK_KEY=32, CAN_FLAGS_ALL=63
 };
-enum { CAN_SIG_NONE=0, CAN_SIG_REVERSE=1, CAN_SIG_ILLUM=2, CAN_SIG_HANDBRAKE=3, CAN_SIG_DOOR_DRIVER=4, CAN_SIG_SWC=5, CAN_SIG_PDC=6 };
+enum { CAN_SIG_NONE=0, CAN_SIG_REVERSE=1, CAN_SIG_ILLUM=2, CAN_SIG_HANDBRAKE=3, CAN_SIG_DOOR_DRIVER=4, CAN_SIG_SWC=5, CAN_SIG_PDC=6, CAN_SIG_NIGHT_PANEL=7 };
 enum { CAN_FILT_NONE=0, CAN_FILT_PRIORITY=1, CAN_FILT_DEDUP=2, CAN_FILT_DROP=3 };
 enum { VEH_NIGHT=1, VEH_REVERSE=2, VEH_HANDBRAKE=4, VEH_DOOR_DRIVER=8, VEH_MOVING=16 };
 
@@ -260,6 +260,7 @@ typedef struct {
     int8_t trend;
     bool adc_primed, adc_fault, crank_active, low_batt_latched, cal_armed;
     bool rap_closing;                           /* Retained power has ended: muted, waiting for the amplifier to go off. */
+    bool door_pending;                          /* Door-open edge was counted while ACC was still on. */
     bool bus_run;                               /* The vehicle bus started this run, not the ignition. */
     bool supply_high;                           /* Core.low stands for a high supply. L6315 only. */
     bool host_wake_hold;                        /* PA10 wake: table commands wait for ACC settle. */
@@ -300,6 +301,7 @@ typedef struct {
     uint8_t mute_reason, mute_more, beep_more;
     bool beep_off;
     bool warm;                                  /* The host kept its power since the amplifier was last on. */
+    bool native_reply, native_tap;              /* FYT module 8 callback routing, never persisted. */
     bool resting;                               /* Asleep and nothing changed in this tick. */
     bool steady, bus_clear, booted, saved, save_outstanding;
     bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
@@ -319,6 +321,7 @@ typedef struct {
     bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_probe_queried, bus_has_filters, bus_has_rules, bus_lb_active;
     bool veh_host_valid;                        /* When false, flags and speed are 0. */
     bool can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev, can_swc_latched;
+    bool can_night_panel, night_dark;          /* Edge-latched Night Panel state and its display-dark output. */
     bool click_pending, overtemp, started_long, amp_off_host, lagging;
     bool camera_power_off, acc_hold_mute, losing, acc_held;
     bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */

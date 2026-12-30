@@ -18,6 +18,23 @@ from control import Client, Serial, Simulated, frame
 
 image, update = sys.argv[1:3]
 
+def check_install_status():
+    link = Simulated(image)
+    client = Client(link)
+    data = Path(update).read_bytes()
+    assert 'on trial' in control.verify_install(client, data)
+    other = bytearray(data)
+    other[0x30C] ^= 1
+    try:
+        control.verify_install(client, other)
+    except control.UpdateError as error:
+        assert 'different image' in str(error)
+    else:
+        raise AssertionError('accepted wrong running image')
+
+
+check_install_status()
+
 for cleared in (bytes([1, 0, 0, 3]), bytes([0xF1, 5, 0])):
     assert control.describe(cleared).endswith('user mute cleared')
 

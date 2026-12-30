@@ -203,6 +203,7 @@ Source codes are hexadecimal. The names are those in the vendor service's own ta
 - The first state report after the host was without power includes the clock, `0D` and six bytes, just before `01 00 96 n`. The date does not advance at midnight.
 - 2.5 s after reverse ends the source is reported again (`01 00 04 n`), or `01 00 00 10` in standby. A reverse shorter than 2.5 s is followed by the same report, 2.5 s after its last change. `01 00 23 03` repeats every 0.1 s while reverse lasts.
 - A short press on a steering key is reported 40 ms after it is recognized.
+- A CAN rule with target `7` (`night_panel`, `F5 06`) follows a level: a matching frame drives `PC13` dark, a non-matching frame of that type restores it. Repeated ON frames do not toggle the panel. The host's `01 00 C7` (panel on) or `01 00 06` (black-screen off) wakes it and leaves the latch set, so it stays lit until an OFF frame and the next ON edge. The reverse camera takes the panel while active. The MCU has no touch input and transmits nothing for this rule; the Android host must send `C7` or `06` on a touch wake. Clear happens on ignition loss, bus reset or `F5 07`.
 
 Observed in the machine model with the original 2026.07.21 build. Not measured on a board.
 

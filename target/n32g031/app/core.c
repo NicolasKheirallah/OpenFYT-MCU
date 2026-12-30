@@ -65,7 +65,7 @@ static bool macro_valid(const uint8_t *m) {
 }
 static bool can_rule_valid(const uint8_t *r) {
     if(!r[5]) return true;
-    return r[0]<=CAN_PROF_MAX && r[2]<16 && r[5]<=CAN_SIG_PDC && r[7]<=3 &&
+    return r[0]<=CAN_PROF_MAX && r[2]<16 && r[5]<=CAN_SIG_NIGHT_PANEL && r[7]<=3 &&
         (r[5]!=CAN_SIG_SWC || r[6]<KEYS);
 }
 static bool can_head_valid(const uint8_t *cc) {
@@ -105,13 +105,29 @@ void log_event(Core *c, uint8_t code, uint8_t arg) {
 }
 
 /* A frame that does not fit is dropped whole and counted. */
-APART static void send_prefixed(Core *c, uint8_t op, const uint8_t *head, unsigned hlen, const void *body, unsigned blen) {
-    unsigned length=hlen+blen, used=(uint16_t)(c->tx_head-c->tx_tail), total=length+6, flen=length+1;
-    if(TX_SIZE-used<total) { ++c->dropped; return; }
+APART static int begin_frame(Core *c, uint8_t op, unsigned length) {
+    unsigned used=(uint16_t)(c->tx_head-c->tx_tail), total=length+6, flen=length+1;
+    /* Toolkit module 8 delivers only opcode 1F to callback 503. Leave stock events alone. */
+    bool wrap=c->native_reply && op>=0xF0 && op<=0xF6;
+    if(wrap) { flen+=4; total+=4; }
+    if(TX_SIZE-used<total) { ++c->dropped; return -1; }
     uint8_t check=(uint8_t)(flen>>8^flen^op);
+#define PUT(v) c->tx[c->tx_head++%TX_SIZE]=(uint8_t)(v)
+    PUT(0x88); PUT(0x55); PUT(flen>>8); PUT(flen);
+    if(wrap) {
+        PUT(0x1F); PUT('O'); PUT('F'); PUT(1);
+        check^=0x1F ^ 'O' ^ 'F' ^ 1;
+    }
+    PUT(op);
+#undef PUT
+    return check;
+}
+APART static void send_prefixed(Core *c, uint8_t op, const uint8_t *head, unsigned hlen, const void *body, unsigned blen) {
+    int sum=begin_frame(c,op,hlen+blen);
+    if(sum<0) return;
+    uint8_t check=(uint8_t)sum;
     const uint8_t *b=(const uint8_t *)body;
 #define PUT(v) c->tx[c->tx_head++%TX_SIZE]=(uint8_t)(v)
-    PUT(0x88); PUT(0x55); PUT(flen>>8); PUT(flen); PUT(op);
     for(unsigned i=0;i<hlen;++i) { PUT(head[i]); check^=head[i]; }
     for(unsigned i=0;i<blen;++i) { PUT(b[i]); check^=b[i]; }
     PUT(check);
@@ -223,6 +239,7 @@ static uint8_t brake_state(const Core *c) {
 }
 static void can_levels_clear(Core *c) {
     c->can_reverse=c->can_night=c->can_handbrake=c->can_handbrake_valid=c->can_door_driver=false;
+    c->can_night_panel=c->night_dark=false;
     c->can_pdc_level=0;
 }
 static void can_key_clear(Core *c) { c->can_swc_latched=false; c->can_swc_key=NONE; }
@@ -696,6 +713,8 @@ APART static void state_command(Core *c, uint8_t code) {
             }
             if(code==0x05) { mute_toggle(c); return; }
             user_mute(c,false);
+            /* Black-screen off is also a host display wake. */
+            c->night_dark=false;
             if(c->resuming) c->host_back=true;
             else if(c->muted) { c->muted=false; lag(c); }
             ev0(c,3); return;
@@ -727,7 +746,13 @@ APART static void state_command(Core *c, uint8_t code) {
         break;
     case 0xA3: c->acc_pulse=10; break;
     case 0xC4: case 0xC5: c->cam_host=code&1; ev(c,0x23,(uint8_t)(2+(code&1))); break;
-    case 0xC6: case 0xC7: c->panel_host=code&1; ev(c,(uint8_t)(0x12+(code&1)),0); break;
+    case 0xC6: case 0xC7:
+        c->panel_host=code&1;
+        /* The host's panel-on command also wakes Night Panel. On its own the physical
+         * Night Panel latch stays set, so repeated ON frames do not darken the screen
+         * again until the next OFF -> ON cycle. */
+        if(code&1) c->night_dark=false;
+        ev(c,(uint8_t)(0x12+(code&1)),0); break;
     case 0xDB: case 0xDC: {
         uint8_t on=code==0xDC;
         put(c,&c->set.bits[1],(uint8_t)(on ? c->set.bits[1]|0x80u : c->set.bits[1]&~0x80u));
@@ -763,9 +788,12 @@ static void count(uint16_t *counter) { core_sat_inc16(counter); }
 static unsigned host_queue(const Core *c);
 static void bus_tap_emit(Core *c, uint8_t dir, uint8_t flags, const uint8_t *data, unsigned n) {
     if(!FEATURE_CAN || !(c->bus_tap_mask&(dir ? 2u : 1u)) || !n || n>240) return;
-    if(host_queue(c)+n+12>BUS_TX_LIMIT) return;  /* Never drop real 0xE9 traffic for tap mirroring. */
+    if(host_queue(c)+n+12+(c->native_tap ? 4u : 0u)>BUS_TX_LIMIT) return;  /* Never drop real 0xE9 traffic for tap mirroring. */
     uint8_t hdr[5]={1, dir, (uint8_t)(c->now>>8), (uint8_t)c->now, flags};
+    bool saved=c->native_reply;
+    c->native_reply=c->native_tap;
     send_prefixed(c,0xF5,hdr,sizeof hdr,data,n);
+    c->native_reply=saved;
 }
 static void bus_send_raw(Core *c, const uint8_t *data, unsigned n, bool from_host) {
     /* If MCU immediate auto-ACK just sent 0xFF, suppress matching host single-byte 0xFFs. */
@@ -943,9 +971,9 @@ void core_confirmed(Core *c, bool ok) { send2(c,0xF4,4,ok ? 0 : 1); }
 static void send_audio_trace(Core *c) {
     const AudioLog *a=&c->audio;
     unsigned count=a->traced<TRACE_MAX ? a->traced : TRACE_MAX;
-    unsigned length=9u+count*6u, used=(uint16_t)(c->tx_head-c->tx_tail), total=length+6u, flen=length+1u;
-    if(TX_SIZE-used<total) { ++c->dropped; return; }
-    uint8_t check=(uint8_t)(flen>>8^flen^0xF4);
+    int sum=begin_frame(c,0xF4,9u+count*6u);
+    if(sum<0) return;
+    uint8_t check=(uint8_t)sum;
     uint8_t hdr[9];
     hdr[0]=9; hdr[1]=1;
     uint8_t *to=core_be32(hdr+2,c->now);
@@ -953,7 +981,6 @@ static void send_audio_trace(Core *c) {
     *to=(uint8_t)count;
 #define PUT(v) c->tx[c->tx_head++%TX_SIZE]=(uint8_t)(v)
 #define PUT_CHK(v) do { uint8_t b_=(uint8_t)(v); PUT(b_); check^=b_; } while(0)
-    PUT(0x88); PUT(0x55); PUT(flen>>8); PUT(flen); PUT(0xF4);
     for(unsigned i=0;i<sizeof hdr;++i) PUT_CHK(hdr[i]);
     unsigned slot=(a->traced-count)%TRACE_MAX;
     for(unsigned i=0;i<count;++i) {
@@ -1100,6 +1127,7 @@ APART static void can_command(Core *c, const uint8_t *p, unsigned n) {
     case 0: send_can_status(c); return;
     case 1:
         if(p[1]>3) goto bad;
+        c->native_tap=c->native_reply && p[1];
         c->bus_tap_mask=p[1]; send2(c,0xF5,1,p[1]); return;
     case 2:
         if(p[1]>1) goto bad;
@@ -1331,7 +1359,14 @@ static void parse(Core *c) {
                 for(unsigned i=2;i<length+4;++i) check^=r[i];
                 if(check==r[length+4]) {
                     if(c->power>=PWR_RUN && c->power<PWR_SLEEP) alive(c);
-                    command(c,r[4],r+5,length-1);
+                    if(r[4]==0xF7) {
+                        if(length>=5 && r[5]=='O' && r[6]=='F' && r[7]==1 && r[8]>=0xF0 && r[8]<=0xF6
+                                && !(r[8]==0xF4 && length>5 && r[9]==4)) {
+                            c->native_reply=true;
+                            command(c,r[8],r+9,length-5);
+                            c->native_reply=false;
+                        }
+                    } else command(c,r[4],r+5,length-1);
                     skip=length+5;
                 } else ++c->bad_frames;
             } else ++c->bad_frames;
@@ -1716,6 +1751,14 @@ static uint8_t bus_process_frame(Core *c, const uint8_t *p, unsigned n) {
             }
             case CAN_SIG_PDC:
                 c->can_pdc_level=val; c->can_sig_at=c->now;
+                break;
+            case CAN_SIG_NIGHT_PANEL:
+                /* Follow a level, not every frame: periodic ON frames must not undo a
+                 * touch wake. An OFF frame clears the latch so the next ON edge darkens again. */
+                if(hit!=c->can_night_panel) {
+                    c->can_night_panel=hit;
+                    c->night_dark=hit;
+                }
                 break;
             default: break;
             }
@@ -2154,7 +2197,9 @@ APART static void outputs(Core *c) {
         update_thermal_fan(c);
         /* It also stays lit until a shutdown the host asked for completes, and during active RAP. */
         bool lit=(c->acc || power_rap_keep_on(c)) && !c->low && (!c->soft || ((c->panel_keep || panel_fixed(c)) && c->panel_on));
-        bool show=lit && (c->ready ? c->panel_host : !c->reverse || panel_fixed(c));
+        /* Night Panel darkens the panel, but reverse camera safety takes precedence. */
+        bool show=lit && (!c->night_dark || c->camera) &&
+            (c->ready ? c->panel_host : !c->reverse || panel_fixed(c));
         /* The panel goes off a little after the ignition, even if the ignition returns meanwhile. */
         bool ending=c->panel_ending && !c->reverse && !c->soft && (!c->low || c->panel_low) && !c->reboot && !c->soft_at;
         if(ending) show=age(c,c->panel_end)<T_PANEL_OFF;
@@ -2313,6 +2358,9 @@ static void input_changes(Core *c) {
             }
         }
         power_on_acc(c);
+        /* A door that was already open when the ignition dropped (or whose rising edge
+         * arrived during the ACC debounce) must still shorten the retained-power deadline. */
+        if(!c->acc) power_door_at_acc_loss(c);
         if(power_running(c) && (c->acc || !(c->set.bits[1]&8))) ev0(c,c->acc ? 0x31 : 0x32);
         if(!c->acc) { if(!power_rap_keep_on(c)) { c->lost_at=c->now|1u; drop_user_mute(c); } }
         else if(c->alive) { c->muted=c->resuming=true; c->host_back=brief; }

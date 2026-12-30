@@ -217,8 +217,7 @@ def test_early_tx_and_sleep_with_can_traffic(app):
     m.send(0xE9, *early)
     m.run(3000)
     assert m.regs.get(0x40010824, 0) == 0x10000440 and not m.sent2
-    m.run(2500)
-    m.send(0xE9, *early)
+    m.run(2500)  # No second host request. The original must leave once SWD releases PA14.
     m.run(20)
     assert m.regs.get(0x40010824, 0) == 0x11000440 and bytes(m.sent2) == early
     # A confirmed one switches PA14 at its first byte, so that nothing is lost.
@@ -363,7 +362,7 @@ def test_can_hardening_and_f5(app):
     m5.bus(RELEASE, idle=True)
     m5.run(20)
     assert b''.join(blocks(m5, t0)) == PRESS + RELEASE, blocks(m5, t0)
-    # 11. Unconfirmed image first 10 s: discarded early TX bytes are NOT counted in bus_sent.
+    # 11. Unconfirmed image first 10 s: queued early TX bytes are NOT counted in bus_sent.
     m6 = Machine(standalone(app), uart2_rate=3.84)
     m6.analog[1] = 110 << 4
     m6.run(3000)
@@ -374,7 +373,7 @@ def test_can_hardening_and_f5(app):
     m6.send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C)
     m6.run(50)
     d6 = diag(m6)
-    assert int.from_bytes(d6[45:49], 'big') == 0, 'discarded SWD-window TX counted as sent'
+    assert int.from_bytes(d6[45:49], 'big') == 0, 'queued SWD-window TX counted as sent'
     print('can hardening / F5 / auto-baud / loopback / vbox / formats / acc: ok', flush=True)
 
 

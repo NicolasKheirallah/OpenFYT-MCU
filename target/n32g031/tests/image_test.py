@@ -78,6 +78,20 @@ def brightness(m):
     return [p[2] for p in m.take() if p[:2] == b'\x0b\x04'][-1]
 
 
+def native_uart():
+    m = ready(machine())
+    m.take()
+    for request in [(0xF0,), (0xF1, 0), (0xF2,), (0xF3, 2), (0xF4, 2),
+                    (0xF4, 9), (0xF5, 0), (0xF6, 0)]:
+        m.send(0xF7, 79, 70, 1, *request)
+        m.run(120)
+        replies = [p for p in m.take() if p.startswith(b'\x1fOF\x01')]
+        assert len(replies) == 1 and replies[0][4] == request[0], (request, replies)
+    m.send(0xF2)
+    m.run(120)
+    assert any(p.startswith(b'\xf2\x01') for p in m.take()) and not m.junk
+
+
 def starts():
     m = ready(machine())
     assert not m.junk and m.driven('B', 14) and m.pin('B', 14)
@@ -218,14 +232,14 @@ def size_budget():
     return '%d B / 48 KiB (%.1f%%)' % (len(APP_BYTES), 100.0 * len(APP_BYTES) / (48 * 1024))
 
 
-def backlight_exact():
-    """VCOM percent maps to exact level*320/100 PWM counts with the 2-count floor."""
+def backlight_stock():
+    """VCOM duty captured from the stock image in the machine model."""
     m = ready(machine())
-    for level in (0, 1, 2, 33, 50, 75, 100):
+    for level, duty in ((0, 2), (1, 2), (2, 6), (33, 103), (50, 157), (75, 237), (100, 316)):
         m.send(0x0B, 3, level)
         m.run(20)
-        assert m.regs[0x40000434] == max(2, level * 320 // 100), (level, m.regs[0x40000434])
-    return '0..100 -> exact 320-count duty'
+        assert m.regs[0x40000434] == duty, (level, m.regs[0x40000434])
+    return 'stock VCOM duty'
 
 
 def pa3_adc_retry():
@@ -624,11 +638,43 @@ def host_arm_faults():
     return '%d PA3 arming faults counted' % (after - before)
 
 
-tests = [size_budget, backlight_exact, sleeps, host_serial_wake, pa3_adc_retry, out_save_guard,
+def trial_host_controls():
+    """A slow host can still blank, wake and explicitly restart during trial."""
+    m = machine()
+    m.set_input('B', 12, 0)
+    m.run(16000)
+    m.send(1, 0xAA, 0x60)
+    m.run(200)
+    m.send(1, 0, 0)
+    m.run(500)
+    for code, level in ((0xC7, 1), (0xC6, 0), (0xC7, 1)):
+        m.send(1, 0, code)
+        m.run(200)
+        assert m.pin('C', 13) == level, (code, m.pin('C', 13))
+    m.send(1, 0xAA, 0x70)
+    m.run(3000)
+    assert not m.pin('B', 14)
+    m.run(7000)
+    assert m.pin('B', 14) and m.pin('B', 3)
+
+
+def trial_waits_out_host_silence():
+    """Android must get an uninterrupted boot while trial recovery stays bounded."""
+    m = machine()
+    m.set_input('B', 12, 0)
+    m.run(45000)
+    for pin in ('B14', 'B3'):
+        levels = [x[2] for x in pins(m) if x[1] == pin]
+        assert 1 in levels and 0 not in levels[levels.index(1):], (pin, levels)
+    log = struct.unpack_from('<128I', bytes(m.flash), 0xE800)[4:]
+    assert log.count(0xFFFF0000) in (3, 4), 'trial clock stopped'
+
+
+tests = [size_budget, backlight_stock, sleeps, host_serial_wake, pa3_adc_retry, out_save_guard,
          high_baud_can_rx, battery_guard_asleep, message_in_two_reads, light_after_short_sleep,
-         starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx,
+         native_uart, starts, reset_accounting, settings_survive, pvd_blocks_flash, erase_latency_rx,
          power_cuts, waveforms, busy_link, handover, debug_port,
-         store_survey_cache, supply_at_freshness, host_arm_faults]
+         store_survey_cache, supply_at_freshness, host_arm_faults, trial_host_controls, trial_waits_out_host_silence]
 failures = 0
 for name, text in forked([(t.__name__, t) for t in tests if t.__name__ in sys.argv[2:] or not sys.argv[2:]], limit=4):
     failures += not text.startswith('ok')

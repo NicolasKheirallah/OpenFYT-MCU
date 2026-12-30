@@ -295,6 +295,9 @@ bool power_rap_applies(const Core *c) {
         !c->soft && !c->reboot && !c->soft_at;
 }
 bool power_rap_keep_on(const Core *c) { return !c->acc && power_rap_applies(c); }
+bool power_door_open(const Core *c) {
+    return c->can_door_driver || (c->veh_host_valid && (c->veh_host_flags&VEH_DOOR_DRIVER));
+}
 
 /* -- States ----------------------------------------------------------- */
 /* One authority for the host lifecycle: power state, PA10 hold, RAP closing and the one-shot
@@ -636,22 +639,39 @@ void power_on_acc(Core *c) {
     pm->rap_closing=false;
     if(!c->acc) { pm->last_run_s=age(c,pm->run_start_at)/1000u; return; }
     pm->run_start_at=c->now;
-    pm->event_limit=UINT32_MAX; pm->off_noticed=false; pm->host_grace=false;
+    pm->event_limit=UINT32_MAX; pm->off_noticed=false; pm->host_grace=false; pm->door_pending=false;
+    /* A 0x7F grace applies to one ignition-off only; returning ignition restores normal RAP. */
+    power_set_off_limit(c,pm->lim.rap_ms,SHUT_ACC_TIMEOUT);
     pm->adc_min=NONE;
     pm->bus_run=false;
     pm->park_total_s=0; pm->park_wakes=pm->host_wakes=0;
     pm->wake_lock_until=0; pm->wake_locks=0; pm->wake_win_cnt=0;
     if(!c->low && !crank_weak(c)) pm->low_batt_latched=false;
 }
-void power_on_door(Core *c) {
+static void door_shorten(Core *c) {
     PowerState *pm=&c->pm;
     const PowerPolicy *pp=power_cfg(c);
-    core_sat_inc16(&pm->door_events);
-    if(c->acc || c->power!=PWR_RUN || (pp->profile!=PWR_PROF_STOCK && !(pp->flags&PWR_FLAG_RAP_DOOR))) return;
+    if(c->power!=PWR_RUN || (pp->profile!=PWR_PROF_STOCK && !(pp->flags&PWR_FLAG_RAP_DOOR))) return;
     /* It only ever shortens, so a door that opens again adds nothing. */
     uint32_t soon=age(c,c->off_since)+pm->lim.door_ms;
     uint32_t limit=pm->event_limit<c->off_limit ? pm->event_limit : c->off_limit;
     if(soon<limit) power_set_event_limit(c,soon,SHUT_RAP_DOOR);
+}
+void power_on_door(Core *c) {
+    PowerState *pm=&c->pm;
+    if(c->acc) {
+        if(!pm->door_pending) { core_sat_inc16(&pm->door_events); pm->door_pending=true; }
+        return;
+    }
+    core_sat_inc16(&pm->door_events);
+    door_shorten(c);
+}
+void power_door_at_acc_loss(Core *c) {
+    PowerState *pm=&c->pm;
+    if(!pm->door_pending) return;
+    bool open=power_door_open(c);
+    pm->door_pending=false;
+    if(open) door_shorten(c);
 }
 
 /* -- Accounting ------------------------------------------------------- */

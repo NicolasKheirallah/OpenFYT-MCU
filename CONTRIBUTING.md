@@ -15,10 +15,12 @@ select the installed branch and camera setting.
 To build the archives locally, run
 `bash .github/scripts/package-mcu.sh build/ci-mcu` with the firmware toolchain.
 
-Release tags are independent. For 0.6, push `mcu-v0.6.0` and
-`companion-v0.6.0` on the same tested commit to publish both releases.
+Release tags are independent. For MCU releases, set `RELEASE` in
+`target/n32g031/build.py` to the full version and push the matching tag
+(for example, `mcu-v0.6.1`). Companion tags use the version in AndroidManifest.xml.
 Each tag starts its own run. Publication requires all tests and a matching
-version in build.py (major.minor with patch zero) or AndroidManifest.xml.
+version. The MCU packaging check compares each ZIP with its expected variant,
+version and, where available, the raw Companion download.
 Restrict release tag creation to trusted maintainers.
 
 Configure these GitHub Actions secrets before tagging.

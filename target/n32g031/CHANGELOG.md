@@ -2,6 +2,19 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
+## [mcu-v0.6.1] - 2026-12-30
+
+### Fixed
+- Restore stock display voltage duty scaling. Apply driver-door shutdown when the door opens during ignition debounce and clear host shutdown grace on the next ignition cycle.
+- Verify every release ZIP against the platform, branch, camera setting, full patch version and image integrity fields before signing.
+- Keep the host powered during an unconfirmed trial so a slow Android start can answer the MCU. Preserve the trial deadline, explicit host restart and bootloader recovery.
+- Queue early CAN-box setup bytes while PA14 is reserved for debugging. Drop pending startup bytes on ignition loss, low supply or host shutdown.
+- The bench installer reads back the OpenFYT image ID and trial status after transfer. Stock transfers still require independent version verification.
+
+### Added
+- Support wrapped maintenance requests over the FYT native UART bridge. Trial confirmation remains unavailable through this bridge.
+- **Night Panel display dark state from a listen-only CAN rule (`F5 06` target `7`, `night_panel`):** A configured CAN state frame now latches the panel dark (`PC13` low) on an ON edge and restores it on an OFF frame. Repeated ON frames do not toggle it; the host's existing panel-on (`01 00 C7`) or black-screen-off (`01 00 06`) command wakes the display and keeps the physical latch set, so touch wake works without re-darkening until the next OFF→ON cycle. Reverse camera temporarily takes precedence; audio is unaffected; ignition loss, bus reset and `F5 07` clear the state. The MCU transmits no CAN frame. `presets.py` accepts `night_panel` as a CAN-rule target and `control.py can-rule` accepts target `7`. Tested in the host core suite (including an SLCAN `0x451` ON/OFF/ON cycle); not yet run on a unit.
+
 ## [mcu-v0.6.0] - 2026-12-29
 
 ### Release, packaging and CI

@@ -87,6 +87,7 @@ Out-of-phase `5F`/`61`/`62` host replies have no effect on the power state; they
 - When `PowerPolicy` configures `rap_s > 0` (up to `1800 s` = 30 min) and `PWR_FLAG_RAP_CAN_ACC` is clear:
   - After ignition (`PB12`) goes inactive (counted at the first one-second tick after at least 500 ms), the controller enters `IPM_RETAINED_ACCESSORY` while keeping Android (`PB3`/`PB14`), display panel (`PC13`), and audio (`PB6`/`PA13`/`PB13`) operational.
   - Opening the driver door (reported via `F1 06` bit 3 `VEH_DOOR_DRIVER` or a configured `F5 06` CAN rule targeting `CAN_SIG_DOOR_DRIVER`) triggers suspend after `rap_door_grace_ds` (default 0.2 s in profiles).
+  - A door already reported open when ACC drops, or reported while the ACC-loss debounce is still running, also ends RAP after `rap_door_grace_ds`; it is not ignored for lacking a second rising edge.
   - Repeated door open/close events cannot extend the shortened deadline.
   - Stale `F1 06` / CAN vehicle states automatically expire after 5 s of silence.
   - Sustained undervoltage overrides RAP and forces `IPM_LOW_BATTERY_SHUTDOWN` **only when `PWR_FLAG_LOW_BATT_DEEP` (bit 5) is set** (`low_ends_run()`, `power_supply()`). With `PWR_PROF_STOCK` (`flags=0`), `c->low` is raised and `low_batt_events` counts the event, but RAP is not overridden and no low-battery latch is set.

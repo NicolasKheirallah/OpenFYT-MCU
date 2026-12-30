@@ -611,11 +611,6 @@ __attribute__((noinline)) static uint32_t duty_of(uint32_t level) {
     uint32_t duty=(level*5u)>>2;
     return duty<2 ? 2 : duty;
 }
-/* VCOM percent (0..100) as exact 320-count duty, with the same 2-count floor. */
-__attribute__((noinline)) static uint32_t duty_vcom(uint32_t percent) {
-    uint32_t duty=percent*320u/100u;
-    return duty<2 ? 2 : duty;
-}
 static void bus_tx_pin_enable(void) {
     if(brd.pa14_tx) return;
     if(!brd.slow && (UART2(0xC)&0x2000u)) {
@@ -684,7 +679,8 @@ __attribute__((noinline)) static void apply(Outputs *out) {
         }
     } else {
         /* Each time: speed_up() resets the timers. */
-        if(full || apply_shadow.sleep || out->vcom!=apply_shadow.vcom) t3[0]=duty_vcom(out->vcom);
+        /* Same 0..100 scaling as the stock image; 100 % maps to 316 of 320 timer counts. */
+        if(full || apply_shadow.sleep || out->vcom!=apply_shadow.vcom) t3[0]=duty_of(((uint32_t)out->vcom*166112u)>>16);
         if(full || apply_shadow.sleep || out->color[0]!=apply_shadow.color[0]) t3[1]=duty_of(out->color[0]);
         if(full || apply_shadow.sleep || out->color[1]!=apply_shadow.color[1]) t8[0]=duty_of(out->color[1]);
         if(full || apply_shadow.sleep || out->color[2]!=apply_shadow.color[2]) t8[1]=duty_of(out->color[2]);
@@ -944,7 +940,9 @@ __attribute__((noinline)) static void service_tick(Inputs *in) {
                                     core.tx_head==core.tx_tail && brd.host<0,core.heard);
         core.heard=0;
         if(verdict&TRIAL_PROMPT) core_prompt(&core);
-        core.steady=trial.state==TRIAL_RETRY;
+        /* Android may need much longer than T_ALIVE to answer. Keep prompting on
+         * uninterrupted power until proven or handed over. Explicit reboot still works. */
+        core.steady=trial.state!=TRIAL_PASSED;
         trial_report(&trial,core.trial);
         if(verdict&TRIAL_HANDOVER) {
             /* The bootloader needs the host powered, also if a power cycle was under way. */
@@ -993,13 +991,16 @@ _Noreturn void board_main(void) {
             if(brd.host<0) break;
             u1[1]=(uint32_t)brd.host; brd.host=-1;
         }
-        if(!brd.slow && core.bus_head!=core.bus_tail && (trial.state==TRIAL_PASSED || core.now>=PROBE_MS)) {
-            bus_tx_pin_enable();
+        /* Keep one-shot host setup in the bounded TX ring until PA14 is available.
+         * Never replay a previous host session's backlog after a cut or ACC loss. */
+        if(!brd.pa14_tx && core.bus_head!=core.bus_tail) {
+            if(!core.acc || core.power!=PWR_RUN || core.reboot || core.low) {
+                while(core_bus_tx(&core)>=0) core_bus_swd_dropped(&core);
+            } else if(!brd.slow && (trial.state==TRIAL_PASSED || core.now>=PROBE_MS)) {
+                bus_tx_pin_enable();
+            }
         }
-        if(!brd.pa14_tx) {
-            /* During the 10 s unconfirmed SWD window, do not claim discarded bytes as sent. */
-            while(core_bus_tx(&core)>=0) core_bus_swd_dropped(&core);
-        } else if(!brd.slow && bus_tx_ready()) {
+        if(brd.pa14_tx && !brd.slow && bus_tx_ready()) {
             IRQ_DISABLE();
             if(u2[0]&0x80u) {
                 int b=core_bus_tx(&core);

@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import presets  # noqa: E402
+from build import CHECK_AT, CHECK_END, MAGIC
 from update import Updater, UpdateError, blocks_of, frame, frames  # noqa: E402
 
 SETTINGS = {                                     # Name: command, allowed values, reply.
@@ -603,6 +604,22 @@ def install(link, update_file, progress=lambda text: None):
     link.exchange(data, 50)
 
 
+def verify_install(client, update_file):
+    """Check a validated OpenFYT transfer without manually confirming its trial."""
+    if update_file[CHECK_AT:CHECK_AT + len(MAGIC)] != MAGIC:
+        return 'Transfer finished. Verify the original firmware version after restart.'
+    expected = update_file[CHECK_END - 4:CHECK_END][::-1]
+    for _ in range(5):
+        status = client.ask(b'\xf4\x05', b'\xf4\x05', seconds=1)
+        if status and len(status) >= 21:
+            if status[2:6] != expected:
+                raise UpdateError('transfer finished but a different image is running')
+            health = client.ask(b'\xf0', b'\xf0\x01')
+            if health and len(health) >= 23:
+                return 'Running %s. %s.' % (expected.hex(), trial(*health[19:23]))
+    raise UpdateError('transfer finished but boot or trial status could not be verified')
+
+
 CONFIRM = 'BENCH UNIT'
 
 
@@ -760,7 +777,7 @@ def main(argv=None):
     cr.add_argument('offset', type=ranged_int(0, 15))
     cr.add_argument('mask', type=ranged_int(0, 255, 0))
     cr.add_argument('match', type=ranged_int(0, 255, 0))
-    cr.add_argument('target', type=ranged_int(0, 6))
+    cr.add_argument('target', type=ranged_int(0, 7), help='0=off 1=reverse 2=illum 3=handbrake 4=door 5=SWC 6=parking 7=night_panel')
     cr.add_argument('--arg', type=ranged_int(0, 255), default=0)
     cr.add_argument('--flags', type=ranged_int(0, 3), default=0)
     cre = actions.add_parser('can-replay', help='replay 0xE9 frames from a JSONL capture file')
@@ -955,7 +972,7 @@ def main(argv=None):
             return 0
         if args.action == 'install':
             install(link, new, print)
-            print('Installed.')
+            print(verify_install(client, new))
             return 0
         if args.action == 'send':
             for payload in client.poll(frame(args.payload), 500):

@@ -302,10 +302,13 @@ def split_by_power_cycle():
 
 
 def expiry_during_host_power_cycle():
-    """The trial ends while a silent host is switched off to restart it."""
+    """An explicit restart still cuts power and expiry restores it for recovery."""
     m = powered(machine(standalone(BRIEF)))
-    near(until_handover(m, 30000, every=5), 12000)
-    assert any(r == ['B3', 0] for t, k, *r in m.log if k == 'pin'), 'no power cycle was under way'
+    m.run(8000)
+    m.send(1, 0xAA, 0x70)
+    m.run(2500)
+    assert not m.pin('B', 3), 'restart ignored'
+    near(until_handover(m, 3000, every=5), 1500)
     host_powered_at_handover(m)
 
 

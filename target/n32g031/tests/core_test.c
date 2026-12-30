@@ -1613,6 +1613,64 @@ static void adapter_extended(void) {
     quiet=saved_q;
 }
 
+/* Night Panel is driven by a configured CAN state rule. The MCU only listens; the host's
+ * existing panel-on command wakes it, and repeated ON frames do not darken it again. */
+static void night_panel_rule(void) {
+    Inputs saved_q=quiet;
+    fresh();
+    quiet.illumination=true; run(10);
+    SEND(1,0,0); SEND(1,0,0xC7); run(10); drain();
+    CHECK(c.ready && c.panel_on && c.out.panel==PIN_HIGH);
+    SEND(0xF5,4,CAN_PROF_SLCAN,0,0,0,0,0,0,0);
+    SEND(0xF5,6,0,CAN_PROF_SLCAN,0x51,4,0x03,0x03,CAN_SIG_NIGHT_PANEL,0,0);
+    drain();
+    CHECK(SAID(0xF5,6,0,0));
+    uint8_t on[]="t4516000000006B00\r", off[]="t4516000000006800\r";
+    feed(on,sizeof on-1); run(2);
+    CHECK(c.can_night_panel && c.night_dark && c.out.panel==PIN_LOW && !(c.mute_reason&1));
+    CHECK(core_bus_tx(&c)==-1);                 /* Listen only: no frame is transmitted. */
+    /* A repeated ON frame does not toggle the screen back on. */
+    feed(on,sizeof on-1); run(2);
+    CHECK(c.night_dark && c.out.panel==PIN_LOW);
+    /* Panel-on wakes the display and leaves the physical latch set. Repeated ON frames
+     * after the wake must not darken it again. */
+    drain(); SEND(1,0,0xC7); run(2);
+    CHECK(!c.night_dark && c.out.panel==PIN_HIGH && c.can_night_panel);
+    feed(on,sizeof on-1); run(2);
+    CHECK(!c.night_dark && c.out.panel==PIN_HIGH && c.can_night_panel);
+    /* OFF clears the latch; the next ON -> OFF cycle works again. */
+    feed(off,sizeof off-1); run(2);
+    CHECK(!c.can_night_panel && !c.night_dark && c.out.panel==PIN_HIGH);
+    feed(on,sizeof on-1); run(2);
+    CHECK(c.can_night_panel && c.night_dark && c.out.panel==PIN_LOW);
+    /* Black-screen-off (01 00 06) is another host display wake, with the same latch rule. */
+    drain(); SEND(1,0,0x06); run(2);
+    CHECK(!c.night_dark && c.out.panel==PIN_HIGH && c.can_night_panel);
+    feed(on,sizeof on-1); run(2);
+    CHECK(!c.night_dark && c.out.panel==PIN_HIGH && c.can_night_panel);
+    feed(off,sizeof off-1); run(2);
+    feed(on,sizeof on-1); run(2);
+    CHECK(c.can_night_panel && c.night_dark && c.out.panel==PIN_LOW);
+    /* Reverse camera temporarily takes the panel, then Night Panel darkens it again. */
+    quiet.reverse=true; run(30);
+    CHECK(c.reverse && c.camera && c.night_dark && c.out.panel==PIN_HIGH);
+    quiet.reverse=false; run(2000);
+    CHECK(!c.reverse && !c.camera && c.night_dark && c.out.panel==PIN_LOW);
+    feed(off,sizeof off-1); run(2);
+    CHECK(!c.can_night_panel && !c.night_dark && c.out.panel==PIN_HIGH);
+    /* Ignition loss clears the latch and the dark state. */
+    feed(on,sizeof on-1); run(2); CHECK(c.night_dark && c.out.panel==PIN_LOW);
+    quiet.acc=false; run(1500);
+    CHECK(!c.can_night_panel && !c.night_dark);
+    quiet.acc=true; run(2000);
+    CHECK(c.power==PWR_RUN && c.out.panel==PIN_HIGH);
+    /* Target 8 is outside the supported CAN signal targets. */
+    fresh(); drain();
+    SEND(0xF5,6,0,CAN_PROF_SLCAN,0x51,4,0x03,0x03,8,0,0);
+    drain(); CHECK(SAID(0xF5,6,0,1));
+    quiet=saved_q;
+}
+
 /* -- Intelligent Power Management (0xF6) comprehensive tests ---------- */
 static void power_mgr_tests(void) {
     Inputs saved_q=quiet;
@@ -2224,6 +2282,37 @@ static void retained_end(void) {
         quiet.acc=true; CHECK(until(PWR_RUN,8000)); live(20000); CHECK(c.out.unmute==PIN_HIGH);
     }
 }
+/* A door already open when ACC drops, or reported while the ACC debounce is still running,
+ * must end RAP: its only rising edge happened while the ignition was still considered on. */
+static void door_open_at_acc_loss(void) {
+    for(unsigned during_debounce=0;during_debounce<2;++during_debounce) {
+        drive(PWR_PROF_BALANCED); SEND(1,0,0); SEND(1,0,0x57); live(9000);
+        CHECK(c.power==PWR_RUN && c.acc && c.out.amp==PIN_HIGH && c.out.unmute==PIN_HIGH);
+        if(!during_debounce) {
+            SEND(0xF1,6,VEH_DOOR_DRIVER,0,0); drain();
+            CHECK(c.power==PWR_RUN && c.acc && c.pm.event_limit==UINT32_MAX);
+        }
+        quiet.acc=false;
+        if(during_debounce) {
+            live(100);
+            CHECK(c.acc && c.power==PWR_RUN);
+            SEND(0xF1,6,VEH_DOOR_DRIVER,0,0); drain();
+        }
+        uint32_t from=c.now;
+        CHECK(until(PWR_ASK,2000));
+        CHECK(c.now-from<1500 && c.pm.shut_reason==SHUT_RAP_DOOR);
+        CHECK(c.out.panel==PIN_LOW && c.out.unmute==PIN_LOW && c.out.amp==PIN_LOW);
+        CHECK(c.pm.door_events==1);
+        quiet.acc=true; CHECK(until(PWR_RUN,8000)); live(9000);
+        CHECK(c.out.unmute==PIN_HIGH && c.pm.event_limit==UINT32_MAX);
+    }
+}
+static void host_grace_ends_with_ignition_cycle(void) {
+    drive(PWR_PROF_STOCK); SEND(0x7F,0,1); drain(); CHECK(c.off_limit==58000u && c.pm.host_grace);
+    acc_lost(); CHECK(!c.acc);
+    quiet.acc=true; run(600);
+    CHECK(c.acc && !c.pm.host_grace && c.off_limit==30000u);
+}
 static void power_settings(void) {
     quiet.acc=true; quiet.supply=140; fresh(); run(2500);
     /* A calibration alone changes nothing the original does and makes a custom policy. STOCK removes everything, but not while driving. */
@@ -2280,7 +2369,8 @@ static void power_settings(void) {
 }
 static void power_drives(void) {
     Inputs saved_q=quiet;
-    battery_protection(); crank_and_latch(); sleep_length(); timers_and_history(); retained_end(); power_settings();
+    battery_protection(); crank_and_latch(); sleep_length(); timers_and_history(); retained_end();
+    door_open_at_acc_loss(); host_grace_ends_with_ignition_cycle(); power_settings();
     quiet=saved_q;
 }
 
@@ -2895,6 +2985,22 @@ static void section2_regressions(void) {
 
     quiet=saved_q;
 }
+static void native_uart(void) {
+    start();
+    SEND(0xF2); drain();
+    uint8_t expected[FRAME_MAX+5], payload[FRAME_MAX]={0x1F,'O','F',1};
+    CHECK(out_length>6 && out_length<=FRAME_MAX);
+    if(out_length<=6 || out_length>FRAME_MAX) return;
+    memcpy(payload+4,out+4,out_length-5);
+    unsigned size=pack(expected,payload,out_length-1);
+    SEND(0xF7,'O','F',1,0xF2); drain();
+    CHECK(out_length==size && !memcmp(out,expected,size));
+    SEND(0xF7,'O','F',1); SEND(0xF7,'O','F',2,0xF2); SEND(0xF7,'O','F',1,0xEB,0,1); drain();
+    CHECK(!out_length && !c.out.bootloader && !c.native_reply);
+    SEND(0xF2); drain();
+    CHECK(out_length==size-4 && out[4]==0xF2);
+}
+
 int main(int argc, char **argv) {
     if(argc>1 && !strcmp(argv[1],"platform")) {
         platform_supply();
@@ -2904,10 +3010,11 @@ int main(int argc, char **argv) {
     bool power=argc<2 || !strcmp(argv[1],"power"), rest=argc<2 || !strcmp(argv[1],"rest");
     if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); power_hardening(); section2_regressions(); }
     if(rest) {
-        suspend_frames(); stock_options(); audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
+        native_uart(); suspend_frames(); stock_options(); audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();
         audio_regressions(); audio_hardening(); hardening(); clear_counters(); report_rotation(); fallback_ack();
         link_rules(); limits(); power_rules(); sound_and_lines(); storage(); start(); hostile_input(); extensions(); host_outputs(); amplifier(); muting();
         adapter_framing(); adapter_load(); adapter_filter(); adapter_commands(); adapter_extended(); more_host_commands(); regressions();
+        night_panel_rule();
     }
     if(failures) printf("%d failures\n",failures); else puts("core and storage: ok");
     return failures!=0;

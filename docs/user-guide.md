@@ -262,6 +262,15 @@ python3 target/n32g031/control.py PORT can-filter 0 0x24 2 --interval 10
 python3 target/n32g031/control.py PORT can-rule 0 1 0x24 0 0x01 0x01 1
 python3 target/n32g031/control.py PORT can-replay capture.jsonl --inject
 
+# Optional Night Panel from a passive CAN state frame, here in SLCAN profile.
+# CAN ID 0x451 -> low ID byte type 0x51; fifth byte is zero-based offset 4.
+# Recorded ON 0x6B / OFF 0x68: mask 0x03, match 0x03 tests the two bits that changed.
+# Use mask 0xFF, match 0x6B to require the exact recorded ON value instead.
+python3 target/n32g031/control.py PORT can-profile 9
+python3 target/n32g031/control.py PORT can-rule 0 9 0x51 4 0x03 0x03 7
+# Panel-on (C7) or black-screen-off (06) wakes a dark display; send it from Android on touch, never inject CAN.
+python3 target/n32g031/control.py PORT send 01 00 c7
+
 # Live non-intrusive decoded RX/TX CAN tap sniffer (F5 01)
 python3 target/n32g031/control.py PORT can-tap --rx --tx --duration 10
 
@@ -306,7 +315,7 @@ Query `0xF2` through `control.py PORT diag` or the Android companion app Dashboa
 `tx` and `queued` count what Android asked the MCU to send. `sent` counts what the MCU handed to its transmitter. Neither proves that the CAN-box received it.
 
 - **`rx` rises, `queued` stays `0`:** Android is not answering, so the wiring is not the first suspect. Check that the right CAN-box protocol is selected in FYT Factory Settings.
-- **`queued` and `sent` rise, but keys still repeat (4 times with a 4-5 s pause):** The acknowledgements (`0xFF`) may not reach the CAN-box. Check that `tx_pin` is `on`, then the `PA14` wire. An image that trial mode has not confirmed yet leaves `PA14` to the debug probe for the first 10 seconds after a start, as the original does.
+- **`queued` and `sent` rise, but keys still repeat (4 times with a 4-5 s pause):** The acknowledgements (`0xFF`) may not reach the CAN-box. Check that `tx_pin` is `on`, then the `PA14` wire. An image that trial mode has not confirmed yet leaves `PA14` to the debug probe for the first 10 seconds after a start. During that window the bounded transmit queue holds startup messages while ignition and host power remain on. Check for queue overflow if Android sends a burst.
 - **`rx_dropped` rises:** The CAN-box sends more than the 115200 baud link to Android can carry.
 - **`tx_dropped` rises:** Android sends faster than the CAN-box baud rate allows.
 - **`damaged` rises:** The checksum filter (`config 16 8`, off by default) is dropping frames that arrived damaged. If nothing from the car works with it on, the CAN-box uses another format: turn it off.
