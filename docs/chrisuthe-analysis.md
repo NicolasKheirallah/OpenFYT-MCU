@@ -201,3 +201,48 @@ for 2E framing. The nested 4E selector 5C resolves to callback 241
 via the inlined constant in i.a (2025 h.a). SYU discovery shows the
 last nested values and resets them on profile change or disconnect.
 They do not contribute to WK2 evidence or identify the outer 5C packet.
+
+## SYU 490 and vendor display evidence
+
+The 2025 and 2026 CAN APKs reference 490 in PAFordDoornumSetAct.
+The 2026 CAN app also uses it in Golf7FunctionalDriverAssistanceActi.
+These paths are independent. Both use decimal callback IDs.
+
+| Profile | Parser and UI evidence | Read-only interpretation |
+| --- | --- | --- |
+| PA Ford, base 374 variants 44–61 and 65–76 | i0.sc and k0.rc, 4C P0. ActivityLauncher selects PAFordAllIndexActi, whose keypad page listens to 490. | PAFordDoornumSetAct and PAFordDoornumWindow use 1 incorrect entry, 2 added, 3 erased, 4 edit selection, 13 factory entry view, 14 mismatch, 15 new entry view. These are status messages only. |
+| RZC Golf family, 2026 base 160 | k0.w4 routes type 40, P0 30, P3 bits 3–2 to 490. ConstGolf.isRZCGolf gates the listener. The driver assistance layout labels tv_text4 as attention warning sensitivity. | 0 low, 1 medium, 2 high. Leave 3 numeric. The inspected 2025 i0.y4 branch lacks this mapping. |
+| WK2, base 374 variant 41 | Same 4C byte extraction as Ford. No corresponding WK2 control established. | Retain the raw value. Neither other profile's label is evidence for WK2. |
+
+The companion displays these interpretations from validated frames.
+They do not count as direct callbacks. It does not collect keypad entries,
+send commands or change settings.
+
+### Shared base-374 display fields
+
+The 2026 CAN APK classes below are in com.syu.carinfo.xp.ziyouguang.
+The shared vendor UI documents a display convention. Actual equipment and
+live publication require separate evidence.
+
+| Types | UI evidence and limits |
+| --- | --- |
+| 12, 13 | Activity_374_TireInfo assigns 406–409 to FL, FR, RL, RR in tenths of kPa, psi or bar per 405. FFFF means unavailable. Activity_374_HybridInfo labels 410 values 0–11. Unlisted values remain numeric. |
+| 42, 63 | PAJeepRearSpeakers and its layout label CD states 0–6, shuffle 352, front/rear media 353 and source 356. PAJeepAllIndexActi checks 354 together with 353 but gives 354 no separate name. Activity_374_RearScreenSettings identifies 349–351. |
+| 49 | Activity_374_DriveModeSet and AdapterCarInfo index the displayed choices directly. Launch 508 uses 0–8 for 1500–3500 rpm. Shift lights 509–513 use 0–17 for 2000–6250 rpm, both in steps of 250. The final group covers gears 5–8. |
+| 53 | PAJeepESaveAct binds 239 to the second switch (Battery Charge) and 240 to the first (Battery Save). The bits are independent. |
+| 57 | PAJeepDriveMode and the drive mode layout identify transmission, paddles, AWD, stability, suspension, steering and Eco. The three tracksport icons for 383 highlight neither, Track or Sport. These value tables differ from type 49. |
+| 58, 59 | PAJeepShitLight, PAJeepLaunchControl, PAJeepLineLock and PAJeepRaceCoolDown show selection states. The latter binds 396 to Engine Off, both 397 and 398 to Hood Ajar, 399 to Battery Status and 400 to System Status. The two hood bits remain separate. No distinct Cooling Required binding was established. |
+
+### Firmware check for standalone 5C
+
+Checked both available stock MCU Intel HEX images. SHA-256 below covers
+address-ordered bytes from 08000000 through the last record with FF gap fill.
+
+- 20260608 `234a9686e008689e2dc87e2c4a0348dd412235b8249bc266cb29d1f65bdf2c51`
+- 20260721 `243dbd959ba94611d45ee63e9300fe3bf971978903d98b4d6b6e526b4efbe398`
+
+Neither image contains the literal 2E 5C prefix or the complete WK2 sample.
+This check cannot exclude dynamically parsed or constructed messages.
+The available MCU transport analysis describes E9 as a serial byte path.
+The CAN app's ic_sync_0x5c is a Focus Sync icon. No dedicated decoder-box
+firmware or alternative WK2 payload was available to establish the function.

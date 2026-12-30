@@ -14,7 +14,7 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | --- | --- |
 | 07 | Sub-IDs 1–10 decimal → 156–165. Big-endian 16 bits from P1, 24 bits for 5, 6, 9 and 10. |
 | 10, 11 | Source and key requests, audio source flag. Read-only. |
-| 12, 13 | P0 → 405 and four big-endian words → 406–409. Type 13 P0 → 410. |
+| 12, 13 | Tire unit 405 and pressure words 406–409 in tenths, FL/FR/RL/RR. Type 13 P0 → hybrid state 410. |
 | 14–16, 18, 1A, 30 | Radio frequency, RDS lines 1–4 and decoder version |
 | 19 | P0 selects frequency slot 1–10 → 430–439. Remaining bytes are UTF-8. |
 | 20 | P0 key identifier, P1 state or count. Page events 40, 41, 43 map to 310, 359, 384 when the corresponding vendor screen is active. |
@@ -28,14 +28,14 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 42 | CD state 181, repeat 182, random 183, P1 bits 2–4 → 352–354, P2 → 356 |
 | 43 | Current and total tracks at P0–1 and P8–9, big-endian. Total time P2–4, elapsed P5–7 in hours, minutes and seconds. |
 | 44 | UTF-16 from P4. P0 selects title, album, artist (1–3 → 192–194) or list (4 → 355, one-based P2–3 index). |
-| 4C | P0 → 490. Meaning unknown. |
+| 4C | P0 → 490. [Ford and Golf interpretations](chrisuthe-analysis.md#syu-490-and-vendor-display-evidence) do not establish WK2 meaning. |
 | 48 | P0 bits 7–2 → 42, 43, 86, 67, 46, 47. P1 low nibble → 44. P2 → 40. |
-| 49 | P0 bit pairs → 499–502. P1 top pair → 503 and bits 5–2 → 504–507. P2–7 → 508–513. |
+| 49 | Drive mode, transmission, traction, suspension, steering, paddles, Eco and race settings. P0 bit pairs → 499–502. P1 top pair → 503 and bits 5–2 → 504–507. P2–7 → 508–513. |
 | 52–56 | Vehicle gauges, hybrid power, driving history and charge schedule |
 | 57–5A, 60 | Drive setup, shift light, launch settings, dyno and G-force |
 | 5C | [Recurring WK2 sample](chrisuthe-analysis.md#cross-variant-5c-check) has payload 01. Reports flag other payloads. Function unknown. |
 | 5D, 5F | Microphone and panel settings, ambient lighting |
-| 63 | P0 bits 7, 6 and 5–4 → 349, 350, 351 |
+| 63 | Rear screen, remote lock and source. P0 bits 7, 6 and 5–4 → 349, 350, 351 |
 
 The matrix covers the 47 receive types in Chrisuthe’s wiki table plus the
 separately observed 5C. Coverage means the app can interpret documented

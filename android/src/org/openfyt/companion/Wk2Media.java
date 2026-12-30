@@ -59,7 +59,7 @@ final class Wk2Media {
                 return "CD state 181=" + a + " · repeat 182=" + (flags & 1)
                         + " · random 183=" + ((flags >> 1) & 1)
                         + " · 352=" + ((flags >> 2) & 1) + " 353=" + ((flags >> 3) & 1)
-                        + " 354=" + ((flags >> 4) & 1) + " 356=" + u(f,2);
+                        + " 354=" + ((flags >> 4) & 1) + " 356=" + u(f,2) + VendorFields.rearMedia(a, flags, u(f,2));
             case 0x43:
                 if (n < 10) return null;
                 return "CD track " + word(f,0) + " / " + word(f,8)
@@ -73,7 +73,7 @@ final class Wk2Media {
                 if (a == 4 && word(f,2) > 0) return "CD list (355) #" + word(f,2) + " · " + value;
                 return null;
             case 0x4C:
-                return "490=" + a;
+                return "490=" + a + " · WK2 meaning unverified";
             default:
                 return null;
         }

@@ -211,6 +211,12 @@ unchanged when traffic stops while connected.
 
 #### SYU signal discovery and motion correlation
 
+On supported PA Ford and RZC Golf profiles, **SYU signal discovery** shows
+[490 interpretations](../docs/chrisuthe-analysis.md#syu-490-and-vendor-display-evidence)
+from the latest matching frame. The Golf mapping comes from the 2026 build.
+WK2 retains the raw 4C value. Frame interpretations do not establish that
+a direct callback was received.
+
 On WK2 profile 2687350, open **SYU signal discovery** for a rolling view of
 the last 512 readings per stream. **Set baseline** clears the live fit.
 **Analyze capture** evaluates the saved events, and comparing JSONL files
@@ -369,6 +375,9 @@ Select **View 2E decoder fields** when additional frames arrive. Reopen the
 snapshot to see newer values. Frame identifiers are hexadecimal. SYU update
 codes, setting IDs and numeric values are decimal.
 
+- `12` shows vendor tire pressure in front-left, front-right, rear-left, rear-right order when the unit is recognized. FFFF displays as a dash. `13` shows the vendor hybrid state.
+- `49` shows drive and shift-light settings. `53` includes the Battery Charge and Battery Save flags. `57`–`59` include drive and cooldown indicators. The two hood bits share a vendor control and can disagree.
+- `63` shows rear screen, remote lock and media source. These optional features may be absent.
 - `10`, `11` and `20` show source requests, the audio source flag and key reports. The companion never replays these inputs.
 - `14`, `15`, `16`, `18` and `1A` show radio frequency and RDS text. `19` keeps ten frequency slots separately.
 - `41` shows the right and left indicator bits. `42`–`44` show CD state, track numbers, times, title, album, artist and the latest list item. `4C` shows raw SYU 490.

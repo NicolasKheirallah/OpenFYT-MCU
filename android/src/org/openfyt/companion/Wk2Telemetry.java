@@ -46,6 +46,10 @@ final class Wk2Telemetry {
         return String.format(Locale.US, "%.2f", word(f, offset) / 100.0);
     }
 
+    private static String switchLabel(int value) {
+        return value == 0 ? "off" : value == 1 ? "on" : "code " + value;
+    }
+
     private static String rpm(int b) { return b == 255 ? "—" : Integer.toString(b * 50); }
 
     private static String locker(int code) {
@@ -136,9 +140,19 @@ final class Wk2Telemetry {
                 if (n < 9) return null;
                 StringBuilder data = new StringBuilder("405=").append(u(f, 0));
                 for (int i = 0; i < 4; i++) data.append(' ').append(406 + i).append('=').append(word(f, 1 + 2*i));
+                int units = u(f,0);
+                if (units <= 2) {
+                    data.append("\nVendor tire pressure FL / FR / RL / RR · ");
+                    for (int i = 0; i < 4; i++) {
+                        int value = word(f, 1 + 2*i);
+                        if (i > 0) data.append(" / ");
+                        data.append(value == 65535 ? "—" : (value / 10) + "." + (value % 10));
+                    }
+                    data.append(new String[]{" kPa", " psi", " bar"}[units]);
+                }
                 return data.toString();
             case 0x13:
-                return n < 1 ? null : "410=" + u(f, 0);
+                return n < 1 ? null : "410=" + u(f, 0) + VendorFields.hybrid(u(f,0));
             case 0x33:
                 return n < 7 ? null : "195=" + word(f, 0) + " 196=" + word(f, 2) + " 197=" + triple(f, 4);
             case 0x48:
@@ -154,7 +168,7 @@ final class Wk2Telemetry {
                 for (int i = 0; i < 5; i++) packed.append(499 + i).append('=').append((u(f, i/4) >> (6 - 2*(i%4))) & 3).append(' ');
                 for (int i = 0; i < 4; i++) packed.append(504 + i).append('=').append((u(f, 1) >> (5-i)) & 1).append(' ');
                 for (int i = 2; i < 8; i++) packed.append(506 + i).append('=').append(u(f, i)).append(' ');
-                return packed.toString().trim();
+                return packed.toString().trim() + VendorFields.raceSettings(f);
             case 0x5C:
                 // Chrisuthe wiki page 15. Match only the observed payload.
                 return matches5C(f)
@@ -162,7 +176,7 @@ final class Wk2Telemetry {
             case 0x63:
                 if (n < 1) return null;
                 int flags63 = u(f, 0);
-                return "349=" + (flags63 >> 7) + " 350=" + ((flags63 >> 6) & 1) + " 351=" + ((flags63 >> 4) & 3);
+                return "349=" + (flags63 >> 7) + " 350=" + ((flags63 >> 6) & 1) + " 351=" + ((flags63 >> 4) & 3) + VendorFields.screen(flags63);
             case 0x4F:
                 if (n < 2) return null;
                 int left = u(f, 0), right = u(f, 1);
@@ -171,7 +185,7 @@ final class Wk2Telemetry {
             case 0x53:
                 return n < 7 ? null : "Hybrid kW · Engine / battery / climate " + (short) word(f, 1) + " / " + (short) word(f, 3) + " / " + (short) word(f, 5)
                         + "\n239=" + ((u(f,0) >> 1) & 1) + " 240=" + (u(f,0) & 1)
-                        + " 241=" + word(f,1) + " 242=" + word(f,3) + " 243=" + word(f,5);
+                        + " 241=" + word(f,1) + " 242=" + word(f,3) + " 243=" + word(f,5) + VendorFields.eSave(u(f,0));
             case 0x54: case 0x55:
                 if (n < 14) return null;
                 StringBuilder history = new StringBuilder("Driving history · Engine/battery");
@@ -188,19 +202,19 @@ final class Wk2Telemetry {
                 for (int i = 0; i < 8; i++)
                     drive.append(" ").append(327 + i).append('=').append((u(f,i/2) >> (4 - 4*(i%2))) & 15);
                 if (n >= 5) drive.append(" 383=").append(u(f,4) & 15);
-                return drive.toString();
+                return drive.append(VendorFields.driveSetup(f)).toString();
             case 0x58:
                 if (n < 6) return null;
-                StringBuilder shift = new StringBuilder("Shift light ").append((u(f, 0) & 15) == 1 ? "on" : "off").append(" · RPM");
+                StringBuilder shift = new StringBuilder("Shift light ").append(switchLabel(u(f, 0) & 15)).append(" · RPM");
                 for (int i = 1; i <= 5; i++) shift.append(" ").append(rpm(u(f, i)));
                 return shift + "\n335=" + (u(f,0) & 15) + " " + bytes(f, 1, 5, 336);
             case 0x59:
-                return n < 3 ? null : "Launch control code " + (u(f, 0) & 15) + " · RPM " + rpm(u(f, 1)) + " · Line lock code " + (u(f, 2) & 15)
-                        + " · Cooldown code " + (u(f, 2) >> 4)
+                return n < 3 ? null : "Launch control " + switchLabel(u(f, 0) & 15) + " · RPM " + rpm(u(f, 1)) + " · Line lock " + switchLabel(u(f, 2) & 15)
+                        + " · Cooldown " + switchLabel(u(f, 2) >> 4)
                         + "\n341=" + (u(f,0) & 15) + " 342=" + u(f,1) + " 362=" + (u(f,2) & 15) + " 387=" + (u(f,2) >> 4)
                         + (n < 4 ? "" : " · 396=" + (u(f,3) & 1) + " 397=" + ((u(f,3) >> 1) & 1)
                             + " 398=" + ((u(f,3) >> 2) & 1) + " 399=" + ((u(f,3) >> 3) & 1)
-                            + " 400=" + ((u(f,3) >> 4) & 1));
+                            + " 400=" + ((u(f,3) >> 4) & 1) + VendorFields.cooldown(u(f,3)));
             default: return null;
         }
     }

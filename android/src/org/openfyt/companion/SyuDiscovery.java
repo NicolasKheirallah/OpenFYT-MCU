@@ -20,7 +20,7 @@ final class SyuDiscovery {
 
     private final Map<Integer, Slot> slots = new TreeMap<>();
     private Integer profile;
-    private String nestedKey, nestedSetting;
+    private String nestedKey, nestedSetting, status490;
     private final MotionCorrelation motion = new MotionCorrelation(512);
 
     void frame(long time, byte[] frame) {
@@ -29,8 +29,11 @@ final class SyuDiscovery {
             motion.frame(time, frame);
             return;
         }
+        if (!DecoderStream.valid(frame, frame.length)) return;
+        String status = VendorFields.status490(profile, frame);
+        if (status != null) status490 = status;
         // LiJun k0.hb and k0.x3 switch on P0 inside these specific types.
-        if (frame.length < 6 || frame[3] != 0x5C || !DecoderStream.valid(frame, frame.length)) return;
+        if (frame.length < 6 || frame[3] != 0x5C) return;
         int base = profile & 0xFFFF, variant = profile >>> 16, value = frame[4] & 255;
         if (base == 334 && frame[1] == 0x20)
             nestedKey = "20 P0=5C · key value " + value;
@@ -43,7 +46,7 @@ final class SyuDiscovery {
     void reset() {
         motion.reset();
         profile = null;
-        nestedKey = nestedSetting = null;
+        nestedKey = nestedSetting = status490 = null;
         slots.clear();
     }
 
@@ -80,8 +83,9 @@ final class SyuDiscovery {
         StringBuilder out = new StringBuilder("Module 7 · Profile ")
                 .append(profile == null ? "unknown" : profile.toString())
                 .append("\nRaw integers · first 16 slots per callback\nBaseline → latest · changes");
-        if (nestedKey != null || nestedSetting != null) {
+        if (nestedKey != null || nestedSetting != null || status490 != null) {
             out.append("\n\nLast decoder fields · inferred from frames");
+            if (status490 != null) out.append('\n').append(status490);
             if (nestedKey != null) out.append('\n').append(nestedKey);
             if (nestedSetting != null) out.append('\n').append(nestedSetting);
         }

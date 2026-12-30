@@ -876,7 +876,47 @@ public final class CompanionTests {
         }
     }
 
+    private static void vendorFields() {
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        report(v, 0x12, 1, 1, 94, 255, 255, 1, 95, 1, 96);
+        report(v, 0x13, 10);
+        report(v, 0x42, 4, 12, 4);
+        report(v, 0x49, 0x1B, 0xBC, 8, 0, 1, 2, 17, 18);
+        report(v, 0x53, 2, 0, 0, 0, 0, 0, 0);
+        report(v, 0x57, 0x19, 0x14, 0x52, 0x31, 2);
+        report(v, 0x59, 1, 0, 0x11, 9);
+        report(v, 0x63, 0xE0);
+        report(v, 0x4C, 1);
+        String d = v.details();
+        for (String part : new String[]{"35.0 / — / 35.1 / 35.2 psi", "Hybrid 4WD", "Paused · Shuffle on",
+                "Rear media · Source HDMI 2", "Transmission Sport", "Traction Street", "Suspension code 3",
+                "Launch range 3500 rpm", "Gear 1 2000 rpm", "Gear 4 6250 rpm", "Gear 5–8 code 18",
+                "Battery Charge on · Battery Save off", "AWD 50/50", "Stability Rock", "Race indicator Sport",
+                "Launch control on", "Line lock on · Cooldown on", "Hood ajar (397/398) 0/0", "Battery status 1", "Rear screen on · Remote lock on · Front Aux",
+                "490=1 · WK2 meaning unverified"}) assert d.contains(part) : part;
+        assert !d.contains("Ford");
+        report(v, 0x12, 255, 1, 94, 0, 0, 0, 0, 0, 0);
+        assert !v.details().contains("Vendor tire pressure");
+        assert VendorFields.hybrid(255).contains("code 255");
+        assert VendorFields.screen(0x30).contains("code 3");
+        assert VendorFields.cooldown(2).contains("1/0") && VendorFields.cooldown(4).contains("0/1");
+
+        SyuDiscovery discovery = new SyuDiscovery();
+        int[] packets = {46,76,1,1,177, 46,64,4,48,0,0,8,131};
+        for (int id : new int[]{2883958,4981110,2687350,374+(62<<16),160,160+(6<<16),0}) {
+            discovery.accept(0,1000,new int[]{id});
+            new DecoderStream().accept(packets, f -> discovery.frame(1,f));
+            String summary = discovery.summary();
+            assert summary.contains("Ford door keypad · 490=1") == (id == 2883958 || id == 4981110) : summary;
+            assert summary.contains("490=2 · High") == (id == 160) : summary;
+        }
+        discovery.accept(0,1000,new int[]{2883958});
+        discovery.frame(2, new byte[]{46,76,1,1,0});
+        assert !discovery.summary().contains("490=");
+    }
+
     private static void telemetry() {
+        vendorFields();
         mediaAndInputs();
         nestedFields();
         int[] mapped = {10, 0, 2, 4, 6, 8, 9};

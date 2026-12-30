@@ -40,6 +40,7 @@ javac --release 8 -d "$out/test" \
   src/org/openfyt/companion/Wk2Motion.java \
   src/org/openfyt/companion/Wk2Vehicle.java \
   src/org/openfyt/companion/Wk2Media.java \
+  src/org/openfyt/companion/VendorFields.java \
   src/org/openfyt/companion/Wk2Telemetry.java \
   src/org/openfyt/companion/Wk2Settings.java \
   src/org/openfyt/companion/Wk2Reports.java \

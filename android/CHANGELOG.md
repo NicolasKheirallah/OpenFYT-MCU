@@ -6,6 +6,10 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Added profile-filtered SYU 490 frame labels for PA Ford keypad messages and 2026 RZC Golf attention warning sensitivity. WK2 still shows the raw byte.
+- Added vendor tire pressures, unavailable readings, hybrid operating states, E-Save flags, drive settings, bounded RPM selections, rear media and display controls. Preserve distinct cooldown bits where the vendor reuses a single indicator.
+- Added JVM checks for profile exclusions, invalid checksums, numeric fallbacks, pressure scaling, bit order and limits. Standalone 5C remains an observed packet with no assigned function.
+
 - Added read-only WK2 handling for 10, 11, 19, 20, 41–44 and 4C. Retain all ten frequency slots, separate UTF-16 title, album and artist fields, and the most recent indexed CD list entry. Preserve raw payloads for unknown selectors and malformed metadata.
 - Added SYU values for rear climate, hybrid flags, driving history, charging, drive configuration, shift and launch settings. Display the vendor target sentinels independently of the formatted temperature.
 - Added profile-specific nested 5C values to SYU discovery for base 334 and base 139 except variant 7. These are frame interpretations. No new vendor commands or subscriptions were added.
