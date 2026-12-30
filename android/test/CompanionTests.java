@@ -624,7 +624,26 @@ public final class CompanionTests {
         assert report.contains("523 · 40 80 P2 bit 6 · E-Save battery mode (vendor) · 3 / 2 / 1") : report;
     }
 
+    private static void decoder5C() {
+        DecoderAnalysis a = new DecoderAnalysis();
+        String[] frames = {"2E20025C0180", "2E28025C0178", "2E4E025C0152", // sub-IDs
+                "2E5C0101A1", "2E5C0101A1", "2E5C0101A0", // last checksum invalid
+                "2E5C020100A0", "2E5C0102A0", "2E5C00A3"};
+        for (int i = 0; i < frames.length; i++) {
+            a.event(i + 1, i, Wk2Reports.WK2, "frame", 0);
+            a.frame(frames[i]);
+        }
+        a.event(10, 10, 5308790, "frame", 0);
+        a.frame("2E5C0101A1");
+        String report = a.report(0);
+        assert report.contains("Frames 8") && report.contains("1 invalid") : report;
+        assert report.contains("2E 5C · payload 01 only 2 · other payloads 3") : report;
+        assert report.contains("First different 5C · event 7 · 2E5C020100A0") : report;
+        assert !a.hasFrames(370);
+    }
+
     private static void decoderAnalysis() {
+        decoder5C();
         DecoderAnalysis a = new DecoderAnalysis();
         int id = Wk2Reports.WK2;
         a.event(1, 0, id, "callback", 0);

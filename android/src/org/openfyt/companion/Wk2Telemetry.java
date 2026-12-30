@@ -104,6 +104,11 @@ final class Wk2Telemetry {
     // Base 374 service fields. Keep native integers until units are independently checked.
     private static int triple(byte[] f, int p) { return (word(f, p) << 8) | u(f, p + 2); }
 
+    // Called after frame validation. A payload sub-ID of 5C is unrelated.
+    static boolean matches5C(byte[] f) {
+        return f.length == 5 && f[1] == 0x5C && f[3] == 1;
+    }
+
     static String extra(int type, byte[] f) {
         int n = f.length - 4;
         switch (type) {
@@ -139,7 +144,7 @@ final class Wk2Telemetry {
                 return packed.toString().trim();
             case 0x5C:
                 // Chrisuthe wiki page 15. Match only the observed payload.
-                return n == 1 && u(f, 0) == 1
+                return matches5C(f)
                         ? "WK2 periodic sample match · function unknown" : null;
             case 0x63:
                 if (n < 1) return null;

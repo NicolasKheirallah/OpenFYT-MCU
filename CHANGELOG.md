@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- [Compared 5C across FYT decoder variants](docs/chrisuthe-analysis.md#cross-variant-5c-check). WK2 capture reports now flag payloads that differ from the documented sample.
+
 - Identified SYU 370 as a Jeep brake-service message and added read-only decoding. The companion also recognizes [Chrisuthe’s recurring 5C packet](docs/chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence) while retaining the raw payload.
 
 - Integrated read-only FYT module 7 decoder telemetry, motion calibration and capture comparison into [Companion 0.7.0 development builds](android/CHANGELOG.md#fyt-decoder-and-wk2-diagnostics). The MCU protocol is unchanged.

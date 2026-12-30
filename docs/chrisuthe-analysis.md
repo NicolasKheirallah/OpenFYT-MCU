@@ -145,3 +145,35 @@ base-374 receive path yielded a dedicated 5C mapping. The 2026 switch on
 tt.f10911c containing decimal 92 selects a variant, not a received type.
 Only the checksum-valid one-byte sample is annotated. Its repetition alone
 cannot establish a heartbeat, an equipment state or a link to code 370.
+
+## Cross-variant 5C check
+
+The two ProtocolUpdate APKs provide vehicle catalogs. The 2025 export
+(SHA-256 prefix `7c050786ed2f`) and the staged 2026 package
+(`b6e7c6941fa2`) both list Grand Cherokee 2014–2022 profile 2687350
+and its amplified sibling 5308790 in assets/canbus_sp.db. The catalog
+identifies vehicles, without specifying frame meanings. Both IDs have
+base 374. The app keeps the existing 2687350 scope.
+
+The following receive paths distinguish the outer type from payload
+byte P0. Numbers in the frame columns are hex. Service classes refer
+to the LiJun APKs identified above.
+
+| Outer type | P0 | 2025 / 2026 parser | Evidence |
+| --- | --- | --- | --- |
+| 20 | 5C | i0.jb / k0.hb | Base 334 checks a second byte and the foreground app. |
+| 28 | 5C | i0.jb / k0.hb | Base 334 forwards P1 to callback 233. |
+| 4E | 5C | i0.z3 / k0.x3 | The nested switch consumes P1. |
+| 5C | 01 | i0.sc / k0.rc | No dedicated handler identified for the WK2 sample. |
+
+To reproduce the distinction, follow the selector at the parser's type
+offset, then check whether the nested selector reads that offset plus
+two (P0 after the length byte). The CAN app constants ending in D28_D5C
+or D4E_D5C also describe nested fields. None of these matches establishes
+a callback for the outer 5C frame. The first three rows describe code
+paths, not packets observed on a WK2.
+
+Single-capture reports count validated 5C frames with exactly one byte
+01 separately from all other payloads. The first differing event number
+and complete frame allow comparison against the original JSONL. These
+counts have no effect on confidence scoring.

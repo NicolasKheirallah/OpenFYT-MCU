@@ -25,7 +25,7 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 49 | P0 bit pairs → 499–502. P1 top pair → 503 and bits 5–2 → 504–507. P2–7 → 508–513. |
 | 52–56 | Vehicle gauges, hybrid power, driving history and charge schedule |
 | 57–5A, 60 | Drive setup, shift light, launch settings, dyno and G-force |
-| 5C | Exact payload 01 matches the recurring WK2 sample. Other payloads remain raw. Function unknown. |
+| 5C | [Recurring WK2 sample](chrisuthe-analysis.md#cross-variant-5c-check) has payload 01. Reports flag other payloads. Function unknown. |
 | 5D, 5F | Microphone and panel settings, ambient lighting |
 | 63 | P0 bits 7, 6 and 5–4 → 349, 350, 351 |
 

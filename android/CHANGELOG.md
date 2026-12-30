@@ -6,6 +6,8 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Single-capture reports count exact 5C sample matches and other payloads separately, with the first differing event and frame. Tests cover nested 5C bytes in types 20, 28 and 4E, invalid checksums, empty and extended payloads, and the separate amplified profile.
+
 - Decoded SYU 370 (40 C0 P3) as a vendor brake-service message in frame details, with the direct callback shown separately. Values 1–8 have vendor labels, zero suppresses the vendor prompt and unknown values retain their number. No brake commands were added.
 - Recognize the exact recurring WK2 packet `2E 5C 01 01 A1`. Its function remains unknown. Added regression tests for changed payloads, checksum rejection and brake message values.
 

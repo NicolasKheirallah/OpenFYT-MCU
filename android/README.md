@@ -404,6 +404,8 @@ Code 370 is the following byte, a [vendor brake-service message](../docs/chrisut
 The last message can be stale. Use passive recordings only for 370.
 Frame 5C with payload 01 matches a recurring WK2 sample. Its purpose is unknown.
 
+Single-capture reports count exact matches and show the first different 5C frame with its event number. A [nested 5C byte](../docs/chrisuthe-analysis.md#cross-variant-5c-check) in another frame does not count.
+
 Panel checkboxes describe start/stop,
 stability control, hill descent, parking assist, Eco, Sport, collision warning
 and lane departure warning in that order. The shared vendor panel is hidden
