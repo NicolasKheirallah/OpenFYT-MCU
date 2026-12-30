@@ -106,7 +106,7 @@ final class Wk2Telemetry {
             "Trip B average consumption", "Trip B average speed", "Trip B distance", "Trip B time"};
 
     // Base 374 service fields. Keep native integers until units are independently checked.
-    private static int triple(byte[] f, int p) { return (word(f, p) << 8) | u(f, p + 2); }
+    static int triple(byte[] f, int p) { return (word(f, p) << 8) | u(f, p + 2); }
 
     // Called after frame validation. A payload sub-ID of 5C is unrelated.
     static boolean matches5C(byte[] f) {
@@ -154,7 +154,7 @@ final class Wk2Telemetry {
             case 0x13:
                 return n < 1 ? null : "410=" + u(f, 0) + VendorFields.hybrid(u(f,0));
             case 0x33:
-                return n < 7 ? null : "195=" + word(f, 0) + " 196=" + word(f, 2) + " 197=" + triple(f, 4);
+                return Decoder33.complete(f) ? Decoder33.raw374(f) + " · Unsigned 16/16/24-bit · Units unknown" : null;
             case 0x48:
                 if (n < 3) return null;
                 int r = u(f, 0);

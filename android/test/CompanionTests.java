@@ -876,7 +876,84 @@ public final class CompanionTests {
         }
     }
 
+    private static void observeFrame(SyuDiscovery live, int type, int... data) {
+        byte[] frame = new byte[data.length + 4];
+        frame[0] = 46;
+        frame[1] = (byte)type;
+        frame[2] = (byte)data.length;
+        int sum = type + data.length;
+        for (int i = 0; i < data.length; i++) {
+            frame[i+3] = (byte)data[i];
+            sum += data[i];
+        }
+        frame[frame.length-1] = (byte)~sum;
+        live.frame(0, frame);
+    }
+
+    private static void frame33AndPanel() {
+        SyuDiscovery live = new SyuDiscovery();
+        live.accept(0,1000,new int[]{Wk2Reports.WK2});
+        observeFrame(live,0x33,255,255,128,0,255,255,255);
+        observeFrame(live,0x33,0,0,0,0,0,0);
+        observeFrame(live,0x30,1,2,3,4,5,6,7);
+        observeFrame(live,0x40,112,0,255);
+        assert !live.summary().contains("Last 524");
+        observeFrame(live,0x40,112,0,255,127);
+        assert live.summary().contains("Last 524=0") && live.summary().contains("ON icon · standard");
+        observeFrame(live,0x40,112,0,0,128);
+        live.accept(1,197,new int[]{16777215});
+        live.accept(2,197,new int[]{16777216});
+        live.accept(3,524,new int[]{1});
+        live.accept(4,524,new int[]{2});
+        String text = live.summary();
+        assert text.contains("33 · Frames 1 · Last 195=65535 196=32768 197=16777215") : text;
+        assert text.contains("SYU 197 · Callbacks 1 · Last 16777215");
+        assert text.contains("SYU 524 · Callbacks 1 · Last 1") && text.contains("ON icon · highlighted");
+        assert !text.contains("Average fuel consumption");
+        live.accept(5,1000,new int[]{373});
+        observeFrame(live,0x19,32,0);
+        assert live.summary().contains("STEER_MAIN · 172=1") && !live.summary().contains("524=");
+        live.accept(6,1000,new int[]{786806});
+        observeFrame(live,0x40,112,0,0,128);
+        assert live.summary().contains("524=1") && !live.summary().contains("172=1");
+        live.accept(7,1000,new int[]{786856});
+        observeFrame(live,0x33,0,76,1,244,1,2,3);
+        assert live.summary().contains("7.6 (unit pending)") && live.summary().contains("50.0 km/h");
+        observeFrame(live,0x38,10,0,0,0,0,0,0,0,0,0);
+        assert live.summary().contains("7.6 mpg US") && live.summary().contains("6605.1 mi");
+        live.accept(8,1000,new int[]{(25<<16)|424});
+        observeFrame(live,0x33,1);
+        assert !live.summary().contains("Average speed");
+        observeFrame(live,0x33,255,255,255,255,255,255,255);
+        assert live.summary().contains("2026 layout") && live.summary().contains("Total distance —");
+        live.accept(9,1000,new int[]{(18<<16)|424});
+        observeFrame(live,0x33,0,1,0,2,0,0,3);
+        assert !live.summary().contains("Average fuel consumption");
+
+        DecoderAnalysis capture = new DecoderAnalysis();
+        capture.event(1,1,Wk2Reports.WK2,"frame",0);
+        capture.frame("2E330700010002000003BF");
+        capture.event(2,2,Wk2Reports.WK2,"frame",0);
+        capture.frame("2E400470000080CB");
+        capture.event(3,3,Wk2Reports.WK2,"callback",0);
+        capture.callback(195,1);
+        String report = capture.report(0);
+        assert report.contains("195=1 196=2 197=3") && report.contains("Last 524=1") : report;
+        assert report.contains("SYU 195 · Callbacks 1") && !report.contains("SYU 524 · Callbacks");
+        DecoderCapture recording = new DecoderCapture();
+        recording.callback(1000, new int[]{Wk2Reports.WK2});
+        recording.toggle();
+        int[] packets = {46,51,7,0,1,0,2,0,0,3,191,46,64,4,112,0,0,128,203};
+        new DecoderStream().accept(packets, recording::frame);
+        recording.callback(1000, new int[]{786856});
+        new DecoderStream().accept(packets, recording::frame);
+        String[] rows = recording.snapshot();
+        assert rows[2].contains("\"195\":1,\"196\":2,\"197\":3") && rows[3].contains("\"524\":1");
+        assert !rows[5].contains("\"195\":") && !rows[6].contains("\"524\":");
+    }
+
     private static void passiveVendorSignals() {
+        frame33AndPanel();
         SyuDiscovery live = new SyuDiscovery();
         live.accept(0, 1000, new int[]{Wk2Reports.WK2});
         DecoderStream stream = new DecoderStream();
@@ -1499,7 +1576,7 @@ public final class CompanionTests {
         SyuDiscovery live = new SyuDiscovery();
         java.util.Set<Integer> codes = new java.util.HashSet<>();
         for (int code : SyuDiscovery.subscriptions()) assert codes.add(code);
-        for (int code : new int[]{353,354,397,398,490}) assert codes.contains(code);
+        for (int code : new int[]{195,196,197,353,354,397,398,490,524}) assert codes.contains(code);
         assert codes.contains(1031) && codes.contains(1032) && codes.contains(1019);
         live.accept(0L, 1000, new int[]{Wk2Reports.WK2});
         live.accept(0L, 1019, new int[]{46});

@@ -22,7 +22,7 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 21, 27, 51 | Front climate, outside temperature and rear climate |
 | 22, 23, 24 | Rear and front parking levels, doors. Level 10 is the fallback. No distance units. |
 | 28, 29 | Raw road speed and RPM, steering angle. Check scale and sign independently. |
-| 33 | Two big-endian words and a 24-bit value → 195–197 |
+| 33 | P0–1 → 195, P2–3 → 196, P4–6 → 197, unsigned big-endian. WK2 units unknown. |
 | 40 | [Settings decoder](../android/src/org/openfyt/companion/Wk2Settings.java) for 00–03, 10, 20, 21, 30, 40, 41, 50, 51, 60, 70, 80, 90, A0, A1, B0, C0, D0, E0 |
 | 41 | P0 bits 6 and 7 are right and left indicator flags |
 | 42 | CD state 181, repeat 182, random 183, P1 bits 2–4 → 352–354, P2 → 356 |
@@ -59,7 +59,7 @@ for length checks and unit conversions.
 | 514–521 | 40 70 P2 bits 7–0 | Shared panel hidden on WK2 |
 | 522 | 40 80 P2 bit 7 | Vendor hybrid label Max Regeneration |
 | 523 | 40 80 P2 bit 6 | Vendor E-Save, 0 Battery Save, 1 Battery Charge |
-| 524 | 40 70 P3 bit 7 | Numeric only, outside the 12 trial targets |
+| 524 | 40 70 P3 bit 7 | 2026 steering-wheel ON icon highlight. WK2 publication and physical function unverified. |
 
 ## Hardware sign-off still required
 

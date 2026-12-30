@@ -72,10 +72,18 @@ final class DecoderCapture {
         StringBuilder hex = new StringBuilder(frame.length * 2);
         for (byte b : frame) hex.append(HEX.charAt((b & 255) >> 4)).append(HEX.charAt(b & 15));
         StringBuilder fields = new StringBuilder();
-        Wk2Reports.extract(frame, (code, value) -> {
+        Wk2Reports.FieldSink append = (code, value) -> {
             if (fields.length() > 0) fields.append(',');
             fields.append('"').append(code).append("\":").append(value);
-        });
+        };
+        Wk2Reports.extract(frame, append);
+        // Keep these out of guided scoring. Other profiles reuse both layouts.
+        if (wk2() && Decoder33.complete(frame)) {
+            append.accept(195, Wk2Vehicle.word(frame,0));
+            append.accept(196, Wk2Vehicle.word(frame,2));
+            append.accept(197, Wk2Telemetry.triple(frame,4));
+        }
+        if (wk2() && Wk2Observations.has524(frame)) append.accept(524, (frame[6] & 255) >> 7);
         add("frame", ",\"code\":1019,\"hex\":\"" + hex + "\""
                 + (fields.length() == 0 ? "" : ",\"wk2_layout\":{" + fields + "}"));
     }

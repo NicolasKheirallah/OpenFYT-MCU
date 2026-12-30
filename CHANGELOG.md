@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Traced frame 33 and panel callback 524 across two FYT releases. The Android companion now separates WK2 frame candidates from direct callback observations and decodes trip readings on supported base 424 profiles. See the [vendor evidence](docs/chrisuthe-analysis.md#frame-33-and-steering-panel-524).
+
 - Traced [WK2 media routing, cooldown indicators and local SYU 490 callbacks](docs/chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators). The companion now reports decoder frames and these callbacks separately. Standalone 5C remains unidentified.
 
 - Identified [two profile-specific uses of SYU 490](docs/chrisuthe-analysis.md#syu-490-and-vendor-display-evidence) and added tire, hybrid, drive, media and cooldown labels. Checked both stock MCU builds for standalone 5C. Its function remains unverified.

@@ -106,8 +106,7 @@ and **523 to E-Save**, with Battery Save and Battery Charge in that order.
 The hybrid page is shared. Its menu visibility cannot establish hardware support.
 Activity_374_Other excludes 2687350 from the 416 selector. Xp_374_FunctionlActi
 leaves panel item 26 hidden on this profile. Activity_374_PanelButton
-also associates 524 with btn_plus3 and a steering-wheel icon. Keep its
-bit numeric pending confirmation. The separate warning handler below identifies 370.
+binds 524 to the [steering-wheel ON icon](#frame-33-and-steering-panel-524). The separate warning handler below identifies 370.
 
 Saved source revisions used for scope and provenance include 7870-Projects
 6284954, its wiki 83a1a4e, wk2-climate 4a31226, 7870-bus-survey cb09539,
@@ -286,3 +285,47 @@ The companion subscribes to 353, 354, 397, 398 and 490 outside the
 scalar callback counts from valid WK2 frame counts. Totals describe the
 observations available in that recording. Cached events, capture gaps
 and missing callbacks prevent causal conclusions.
+
+## Frame 33 and steering panel 524
+
+The 2025 LiJun i0.sc and 2026 k0.rc services dispatch decimal 51 (hex 33)
+to three unsigned big-endian fields. P0–1 feed 195, P2–3 feed 196 and
+P4–6 feed 197. The D30 names in Callback_0374_XP1_ZiYouGuang conflict
+with both dispatchers. Type 30 carries the decoder version.
+Xp_374_OilDisplayActi reads 156–165, leaving the WK2 meanings, scales
+and unavailable values for 195–197 unresolved.
+
+The same seven bytes have documented uses in base 424. LiJun i0.qe and
+k0.oe, Callback_0424_XP_KeLeiAo and Xp_424_OilDisplayActi agree on variants
+12, 16, 17 and 22–24. The 2026 parser adds 25–30, where the 2025 parser
+used language callback 105. The companion labels these longer reports
+as the 2026 layout.
+
+| Payload | Base 424 callback | Reading in tenths | Unavailable |
+|---|---|---|---|
+| P0–1 | 101 | Average fuel consumption | FFFF |
+| P2–3 | 104 | Average speed in km/h | FFFF |
+| P4–6 | 102 | Total distance | FFFFFF |
+
+Frame 38 P0 bits 1–0 (100) select L/100 km, km/L, US mpg or UK mpg in
+order. Bit 3 (99) selects km or mi. The companion waits for a ten-byte
+unit report and clears cached readings on profile changes. Matching byte
+widths alone cannot establish these meanings on WK2.
+
+For 40 70 the 2025 service ends at P2 and callback 521. Its exclusive
+callback limit is 524. The 2026 k0.rc handler adds P3 bit 7 as 524
+(0x20C) and raises the limit to 525. Activity_374_PanelButton binds it
+to btn_plus3 in layout_0373_rzc_jeep_panelbutton. Xp_374_FunctionlActi
+shows panel 26 on variants 12, 13, 88, 90 and 91 and hides it on WK2.
+
+Both releases of RZC_Jeep_PanelButton use that view for base 373
+U_SET_STEER_MAIN (172), sourced from 19 P0 bit 5 in i0.rc and k0.qc.
+The ic_rzc_jeep_button3_n and _p assets match across releases. Both show
+a steering wheel and ON. Only the highlight changes. This establishes
+the display state. WK2 publication and the physical function remain open.
+
+A literal search for 2E 33 07 and 2E 40 04 70 found no matching samples in
+the six local MainServer, CAN and ProtocolUpdate APKs (including native
+libraries and databases), the checksum-checked Intel HEX reconstructions
+of stock MCU builds 20260608 and 20260721, or the saved Chrisuthe projects.
+Dynamic assembly remains possible. No decoder-box firmware was available.

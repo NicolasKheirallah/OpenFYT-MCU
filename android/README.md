@@ -211,6 +211,15 @@ unchanged when traffic stops while connected.
 
 #### SYU signal discovery and motion correlation
 
+WK2 discovery and individual recording reports count frame 33 and panel 40 70
+observations separately from direct callbacks 195–197 and 524. The three
+unsigned readings have no verified WK2 units. The 524 bit changes the
+highlight on an ON icon. The related base 373 screen uses STEER_MAIN (172).
+
+On supported base 424 profiles, discovery shows average fuel consumption,
+average speed and total distance from frame 33. Fuel and distance units
+appear after frame 38. See the [profile and year limits](../docs/chrisuthe-analysis.md#frame-33-and-steering-panel-524).
+
 On WK2, **SYU signal discovery** and single-recording analysis show the
 [media and cooldown observations](../docs/chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators).
 The 42 count shows how often 354 alone satisfied the Car UI condition.
@@ -414,7 +423,7 @@ codes, setting IDs and numeric values are decimal.
 | 32, 33, 48 | Lighting, locks and entry |
 | 64, 65, 80, 81 | Shutdown delays and trailer configuration |
 | 96, 144, 160, 161 | Parking, comfort, assistance and camera options |
-| 112 | Shared FYT panel selections 514–521 and raw 524 (P3 bit 7). WK2 applicability is unverified. |
+| 112 | Shared FYT panel selections 514–521 and 2026 steering-wheel ON icon highlight 524 (P3 bit 7). WK2 applicability is unverified. |
 | 128 | P2 bits 7 and 6 carry 522 Max Regeneration and 523 E-Save Battery Save/Charge in the 2026 shared hybrid UI. WK2 publication is unverified. |
 | 176, 192, 208, 224 | Compass, brakes, valet mode, suspension and AUX switches |
 
@@ -467,7 +476,7 @@ vehicle identifiers and text. Review exports before sharing.
 - `chunk` holds the original 1019 integer array, including noise and partial
   frames. A `frame` row records the complete checksum-valid hex, including
   header and checksum, after the chunk that completed it.
-- `wk2_layout` gives candidate values even when the profile is unknown.
+- `wk2_layout` includes some candidates with an unknown profile. Candidates 195–197 and 524 require profile 2687350 and complete fields.
   Restrict WK2 analysis to profile 2687350. Compare 40 C0 P3 with 370,
   40 80 P2 bits 7 and 6 with 522 and 523, 40 70 P2 with 514–521, and
   5D P1 with 416. P0 is the first payload byte.

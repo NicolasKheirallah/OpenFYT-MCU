@@ -6,6 +6,9 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Added passive WK2 subscriptions, discovery counts and JSONL analysis for 195–197 and 524. Display unsigned frame 33 values and the 2026 steering-wheel ON icon highlight. The 12 guided targets are unchanged.
+- Added base 373 STEER_MAIN and selected base 374 panel displays. Decode base 424 trip readings with frame 38 units and unavailable markers. Added tests for profile isolation, short frames, unsigned ranges and export.
+
 - Added passive module 7 subscriptions for 353, 354, 397, 398 and 490. WK2 discovery and individual JSONL reports count 354 acting alone, same-frame 397/398 disagreements and 4C frames separately from callbacks. A local vendor UI path can publish 490.
 - Show the vendor Car UI condition in 42 and flag conflicting hood indicator bits in 59. Keep the 12 guided targets unchanged. Added coverage for all four bit pairs, malformed frames, profile changes, baseline reset and callback-only evidence.
 

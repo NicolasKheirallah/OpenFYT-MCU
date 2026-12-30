@@ -10,6 +10,11 @@ final class Wk2Settings {
         "Eco mode", "Sport mode", "Collision warning", "Lane departure warning"
     };
 
+    static String panel524(int bit) {
+        return "2026 steering-wheel ON icon · " + (bit == 1 ? "highlighted" : "standard")
+                + " · Base 373 reference STEER_MAIN · function unverified";
+    }
+
     static String panelName(int code) { return PANEL[code - 514]; }
 
     static String hybridLabel(int code) {
@@ -188,7 +193,7 @@ final class Wk2Settings {
                 text.append("Shared FYT panel · WK2 mapping unverified");
                 for (int i = 0; i < PANEL.length; i++)
                     field(514 + i, PANEL[i], (b >> (7 - i)) & 1, "unchecked", "checked");
-                if (c >= 0) field(524, "Shared panel · steering-wheel icon (raw)", c >> 7);
+                if (c >= 0) field(524, panel524(c >> 7), c >> 7);
                 break;
             case 0x80:
                 if (b < 0) break;
