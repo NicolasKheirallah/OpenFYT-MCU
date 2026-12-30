@@ -221,6 +221,16 @@ voltage and current when available. Their units are unverified.
 
 #### SYU signal discovery and motion correlation
 
+On WK2, **Callback tables** compares [two vendor layouts](../docs/decoder-firmware.md#alternate-base-374-callback-table)
+in discovery and individual capture reports. Each column gives the callback
+ID and equal values / pairs. A dash means no pair. Each field retains the
+latest unmatched sample and pairs it once with the opposite source within
+250 ms, in either order. The same callback can test different fields under
+the two layouts. Capture gaps and disconnects discard pending pairs.
+Cached callbacks and constant readings can match by chance. Compare multiple
+changing fields before interpreting a table. Existing trial scores and
+vehicle labels still assume LiJun.
+
 Open **SYU signal discovery** to see the last 512 readings per stream on
 WK2 profile 2687350. Set baseline clears the live fit. Analyze capture
 reads saved events and shows each recording separately.

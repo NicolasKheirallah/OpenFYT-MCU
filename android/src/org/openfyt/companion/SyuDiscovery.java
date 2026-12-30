@@ -52,7 +52,7 @@ final class SyuDiscovery {
     void frame(long time, byte[] frame) {
         if (profile == null || !DecoderStream.valid(frame, frame.length)) return;
         if (profile == Wk2Reports.WK2) {
-            observations.frame(frame);
+            observations.frame(time, frame);
             motion.frame(time, frame);
             return;
         }
@@ -109,7 +109,7 @@ final class SyuDiscovery {
         }
         if (profile != null && profile == Wk2Reports.WK2 && values.length > 0) {
             motion.callback(time, code, values[0]);
-            if (values.length == 1) observations.callback(code, values[0]);
+            if (values.length == 1) observations.callback(time, code, values[0]);
         }
         // Keep the live list bounded. JSONL retains the original array.
         for (int i = 0; i < Math.min(16, values.length); i++) {

@@ -8,6 +8,8 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Compare eleven WK2 frame fields against LiJun and alternate FYT callback IDs in live discovery and individual capture reports. Keep the 12 guided targets and existing calibration unchanged.
+
 - Companion 0.7.0 (version code 7) reads module 7 update 1019. It reassembles split `2E` frames, checks each checksum and resumes at the next valid frame after corruption. Changing profiles clears partial frames and stale readings.
 - Added [WK2 readings](../docs/wk2-decoder.md) for profile 2687350, including climate, outside temperature, doors, parking levels, motion, audio, vehicle gauges and 22 settings groups. Frame `43` clears the track and both clocks when the track number is `FFFF`.
 - Added raw voltage and current to dashboard diagnostics when FYT main module 0 supplies callbacks 114 and 115. Disconnecting clears the readings.

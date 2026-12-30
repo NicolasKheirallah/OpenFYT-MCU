@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Located an unconfirmed XP-only WK2 update and documented its hashes. Added [two base 374 callback tables](docs/decoder-firmware.md#alternate-base-374-callback-table) to Android diagnostics.
+
 - Traced the [CAN decoder firmware selection path](docs/decoder-firmware.md). The companion now distinguishes the profile’s updater family from FYT’s reported ID and decoder version.
 
 - Added the [WK2 decoder matrix](docs/wk2-decoder.md) and [FYT protocol notes](docs/fyt-decoder.md). They list the frame layouts, differences between LiJun builds and checks that still need a vehicle.

@@ -87,6 +87,7 @@ final class DecoderAnalysis {
 
     private void boundary() {
         for (Stats s : codes.values()) s.finish();
+        observations.boundary();
         motion.boundary();
         guide.boundary();
         marker = 0;
@@ -138,7 +139,7 @@ final class DecoderAnalysis {
         }
         if (!DecoderStream.valid(f, f.length)) { invalid(); return; }
         frames++;
-        observations.frame(f);
+        observations.frame(lastTime, f);
         if (f[1] == 0x5C) {
             if (Wk2Telemetry.matches5C(f)) sample5C++;
             else if (++other5C == 1) firstOther5C = "event " + previous + " · " + hex;
@@ -149,7 +150,7 @@ final class DecoderAnalysis {
 
     void callback(int code, int value) {
         if (!wk2) return;
-        observations.callback(code, value);
+        observations.callback(lastTime, code, value);
         motion.callback(lastTime, code, value);
         if (!codes.containsKey(code)) return;
         if (value < 0 || value > (code >= 514 ? 1 : 255)) { invalid(); return; }

@@ -972,7 +972,44 @@ public final class CompanionTests {
         assert !rows[5].contains("\"195\":") && !rows[6].contains("\"524\":");
     }
 
+    private static void callbackLayouts() {
+        SyuDiscovery live = new SyuDiscovery();
+        live.accept(0,1000,new int[]{2687350});
+        live.accept(0,342,new int[]{1});
+        live.frame(250000000L,vendorFrame(0x42,0,16,0));
+        live.accept(250000001L,354,new int[]{0});
+        String row = "42 route flag · 354 0/1 | 342 1/1";
+        assert live.summary().contains(row) : live.summary();
+        live.accept(250000002L,342,new int[]{1});
+        assert live.summary().contains(row);
+        live.baseline();
+        assert !live.summary().contains("Callback tables");
+        live.frame(0,vendorFrame(0x59,0,0,0,2));
+        live.accept(250000001L,385,new int[]{1});
+        assert !live.summary().contains("Callback tables");
+        live.frame(300000000L,vendorFrame(0x40,0x70,0,0,1));
+        live.accept(300000001L,358,new int[]{1});
+        assert !live.summary().contains("40 C0 message");
+        live.frame(310000000L,vendorFrame(0x12,0,0,0,0,0,0,0,1,44));
+        live.accept(310000001L,397,new int[]{300});
+        assert live.summary().contains("12 rear right · 409 — | 397 1/1");
+        live.accept(400000000L,1000,new int[]{374});
+        assert !live.summary().contains("Callback tables");
+        DecoderAnalysis a = new DecoderAnalysis();
+        a.event(1,1,2687350,"frame",0);
+        a.frame("2E4C010DA5");
+        a.event(3,3,2687350,"callback",0);
+        a.callback(478,13);
+        assert !a.report(0).contains("4C status ·");
+        a.event(4,4,2687350,"callback",0);
+        a.callback(478,13);
+        a.event(5,5,2687350,"frame",0);
+        a.frame("2E4C010DA5");
+        assert a.report(0).contains("4C status · 490 — | 478 1/1");
+    }
+
     private static void passiveVendorSignals() {
+        callbackLayouts();
         frame33AndPanel();
         SyuDiscovery live = new SyuDiscovery();
         live.accept(0, 1000, new int[]{Wk2Reports.WK2});

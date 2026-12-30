@@ -6,22 +6,27 @@ import java.util.Arrays;
  * within a single frame. Vendor callbacks may be cached, local or reordered. */
 final class Wk2Observations {
     private static final int[] CODES = {195, 196, 197, 227, 353, 354, 369, 388, 397, 398, 490, 524};
-    static int[] subscriptions() { return CODES.clone(); }
+    static int[] subscriptions() { return Wk2Layouts.subscriptions(CODES); }
     private final int[] callbacks = new int[CODES.length];
     private final int[] last = new int[CODES.length];
+    private Wk2Layouts layouts = new Wk2Layouts();
     private String last33;
     private int frames28, speed, rpm;
     private int frames33, frames524, last524;
     private int media, carUi, only354, cooldown, different, frames490, last490;
 
     void reset() {
+        layouts = new Wk2Layouts();
         Arrays.fill(callbacks, 0);
         last33 = null;
         frames28 = frames33 = frames524 = 0;
         media = carUi = only354 = cooldown = different = frames490 = 0;
     }
 
-    void callback(int code, int value) {
+    void boundary() { layouts.boundary(); }
+
+    void callback(long time, int code, int value) {
+        layouts.callback(time, code, value);
         int max;
         switch (code) {
             case 197: max = 0xFFFFFF; break;
@@ -41,7 +46,8 @@ final class Wk2Observations {
     }
 
     // DecoderStream or DecoderAnalysis already verified length and checksum.
-    void frame(byte[] f) {
+    void frame(long time, byte[] f) {
+        layouts.frame(time, f);
         if (f.length == 8 && f[1] == 0x28) {
             frames28++;
             speed = Wk2Motion.littleEndian(f, 3);
@@ -94,6 +100,6 @@ final class Wk2Observations {
             if (CODES[i] == 388) s.append(" · Race cooldown ambient ").append(Wk2Telemetry.ambient388(last[i]));
             if (CODES[i] == 369) s.append(" km/h (vendor display)");
         }
-        return s.toString();
+        return s.append(layouts.summary()).toString();
     }
 }

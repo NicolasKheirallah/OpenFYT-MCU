@@ -55,6 +55,7 @@ javac --release 8 -d "$out/test" \
   src/org/openfyt/companion/Wk2Telemetry.java \
   src/org/openfyt/companion/Wk2Settings.java \
   src/org/openfyt/companion/Wk2Reports.java \
+  src/org/openfyt/companion/Wk2Layouts.java \
   src/org/openfyt/companion/Wk2Observations.java \
   src/org/openfyt/companion/Decoder33.java \
   src/org/openfyt/companion/DecoderAnalysis.java \

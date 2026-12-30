@@ -46,3 +46,54 @@ Counts exclude directory records. Only member metadata was available.
 The two nested names are raw-1024x768.zip and raw-2000x1200.zip.
 No visible member name identifies a WK2 image. Contents remain unverified
 without accessible extracts or the matching archive credentials.
+
+## Public WK2 update candidate
+
+[T’EYES lists a heated steering wheel update](https://teyes.nz/pages/heated-steering-wheel-canbus-update-jeep-grand-cherokee-wk2-2013-2020)
+for the 2013–2020 WK2 and explicitly marks it XP-only and unconfirmed.
+Its [published archive](https://drive.google.com/file/d/1FqqqiyLqF-GGGMtb3Nv_N1cIKEPziQ4B/view?usp=share_link)
+passed a ZIP integrity check. These identifiers document the inspected
+download and do not authenticate the publisher or prove compatibility.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| RP5-CH-002_V2.00.127BYPS_260420.zip | 42,592 | `f2e7aaea0ec6534d5f77edc490d8dc3c14ac2d939adc474bc4589fd3b9782e62` |
+| RP3CH002_V2.00.127BYPS_260420.UPDE | 67,648 | `7eebe844c391410777ac12fccf5eef78a886d1ecd4b5b95b1c5252805e356c26` |
+
+The RP5 and RP3 prefixes differ. No matching PA hardware revision was
+established. The payload contained no literal 2E 5C 01 01 A1, 2E 33 07,
+2E 40 04 70, 2E 42 03, 2E 59 04 or 2E 4C 01. This does not exclude
+dynamic frame construction. The update description does not establish
+a heated-wheel meaning for callback 524. No image was installed or
+included in the companion.
+
+## Alternate base 374 callback table
+
+A public [profile list](https://github.com/vasyl91/FYT-Launcher-Mod/blob/65fbd59a6bb6ac24196d6630770ab6246014f8bc/decompiled_com.syu.canbus/classes.dex/sources/com/syu/module/canbus/FinalCanbus.java)
+includes 2687350. The same repository contains separate
+[487-limit](https://github.com/vasyl91/FYT-Launcher-Mod/blob/65fbd59a6bb6ac24196d6630770ab6246014f8bc/decompiled_com.syu.canbus/classes.dex/sources/com/syu/module/canbus/Callback_0374_XP1_ZiYouGuang.java)
+and [524-limit](https://github.com/vasyl91/FYT-Launcher-Mod/blob/65fbd59a6bb6ac24196d6630770ab6246014f8bc/decompiled_com.syu.canbus/classes.dex.new/sources/com/syu/module/canbus/Callback_0374_XP1_ZiYouGuang.java)
+tables. The limits are exclusive. Profile number alone cannot select one.
+
+| Frame field | LiJun | Alternate (487) |
+| --- | --- | --- |
+| 42 P1 bits 3 and 4 | 353, 354 | 341, 342 |
+| 59 P3 bits 1 and 2 | 397, 398 | 385, 386 |
+| 4C P0 | 490 | 478 |
+| 5D P1 | 416 | 404 |
+| 40 C0 P3 | 370 | 358 |
+| 12 P7–8 | 409 | 397 |
+| 13 P0 | 410 | 398 |
+| 60 P4–5 and P6–7 | 365, 366 | 353, 354 |
+
+The alternate [cooldown screen](https://github.com/vasyl91/FYT-Launcher-Mod/blob/65fbd59a6bb6ac24196d6630770ab6246014f8bc/decompiled_com.syu.canbus/classes.dex/sources/com/syu/carinfo/xp/ziyouguang/PAJeepRaceCoolDown.java)
+also sends both bits to the same button. The alternate table names
+183–185 as D30 fields. Those names alone cannot prove a frame 33 mapping.
+Its 416 is an RDS field. Never apply a blanket offset across these tables.
+
+## Public resource search
+
+Exact archive names, inner ZIP names and distinctive asset names produced
+no verified unpacked copies. The [public Bluetooth skin notes](https://github.com/PimpinPumpkin/fyt7862-mods/blob/24c47f7ff4031c3ce14609754683f00211fffa4c/docs/07-skin-system.md)
+describe a different 190000002_yx package. The stock packs here belong
+to 190000011_2000x1200. A shared filename cannot establish a match.
