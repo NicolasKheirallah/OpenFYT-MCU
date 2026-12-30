@@ -1,35 +1,52 @@
-# Chrisuthe FYT findings for OpenFYT
+# FYT decoder protocol
 
-Based on Antigravity's saved checkouts. The WK2 observations describe one vendor build. No head unit was connected for this review.
+The CAN box converts vehicle traffic to serial messages. The MCU forwards
+the bytes in `E9` packets. Android receives them through FYT module 7,
+update 1019. The byte after `2E` identifies the decoder message type.
+Vehicle CAN identifiers belong to the bus on the other side of the box.
+
+See the [WK2 decoder matrix](wk2-decoder.md) for profile 2687350
+(base 374, variant 41). The captures and vendor builds described here
+do not establish which options a particular vehicle has.
 
 ## Decoder traffic
 
-The [7870 wiki raw stream notes](https://github.com/chrisuthe/7870-Projects/wiki/11-Raw-Frame-Stream) and [decoder protocol](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol) at wiki revision 83a1a4e trace vehicle CAN through a decoder box to serial bytes, MCU E9 messages and finally SYU module 7 update 1019. A 2E type identifies a decoder message. Treating it as a vehicle CAN identifier would mislabel the data.
+In [core.c](../target/n32g031/app/core.c), `bus_emit` sends as many
+buffered bytes as fit in an `E9` packet. The [native tests](../target/n32g031/tests/core_test.c)
+join those payloads in `host_takes`. Android's [DecoderStream](../android/src/org/openfyt/companion/DecoderStream.java)
+keeps partial frames across callbacks and processes every complete frame
+before waiting for more data. A disconnect clears the buffer.
 
-**Keep the existing transport.** In [core.c](../target/n32g031/app/core.c), bus_emit sends a buffered prefix in E9. The [native tests](../target/n32g031/tests/core_test.c) already concatenate E9 payloads in host_takes. Android consumers should likewise retain partial frames across callbacks and drain all complete frames before waiting for more. Reset partial state on disconnect. A missing callback alone cannot distinguish an unsupported vendor service from an idle decoder.
-
-The Android companion now subscribes to 1019 alongside codes 1000–1003. Its read-only DecoderStream tests use the existing adapter_framing fixture `2E 20 02 01 01 DB`. Replay it split at each byte boundary and twice in one callback. Expect one and two frames respectively. Reject a corrupted checksum, then recover on the next valid frame. Disconnect halfway through a frame and check that its suffix alone produces no event.
+Use the `adapter_framing` fixture `2E 20 02 01 01 DB` to check reassembly.
+Split it at each byte boundary and expect one frame. Send two copies in
+one callback and expect two. After a bad checksum the next valid frame
+must decode. After a disconnect, the suffix of a partial frame must
+produce no event.
 
 ## Android integration
 
-- [fyt-vendor-dsp a53a06e](https://github.com/chrisuthe/fyt-vendor-dsp/tree/a53a06e/hudsp/app/src/main/java/com/syu/ipc) corroborates [FytServiceClient](../android/src/org/openfyt/companion/FytServiceClient.java) registration order. Transaction 3 takes callback, update code and update flag. Transaction 4 omits the flag. This checks parcel layout only. Module 0 status callbacks cannot establish module 7 support.
-- [wk2-climate 4a31226](https://github.com/chrisuthe/wk2-climate/tree/4a31226) reports empty synchronous reads and late initial values. On reconnect, restore subscriptions and show unknown values until updates arrive. Avoid inferring zero or off from silence.
-- [7870-Projects 6284954](https://github.com/chrisuthe/7870-Projects/tree/6284954/probe) provides a comparison point for callback observations. Compare recorded bytes before interpreting climate fields.
+[FytServiceClient](../android/src/org/openfyt/companion/FytServiceClient.java)
+registers a callback with Binder transaction 3. The parcel contains the
+callback, update code and update flag, in that order. Transaction 4 omits
+the flag. Module 0 can report status even if module 7 is unavailable.
+
+On reconnect, restore subscriptions and wait for the first update.
+Synchronous reads can return empty and the decoder may be idle. Treat
+a missing reading as unknown.
 
 ## Hardware limits
 
-[7870-bus-survey cb09539](https://github.com/chrisuthe/7870-bus-survey/blob/cb09539/HARDWARE_MAP.md) reports ttyS2 at 115200 with 88 55 framing and a vendor N32P48F64 string. The speed and header agree with [OpenFYT's host protocol](protocol.md). Neither establishes pin compatibility, firmware compatibility or a portable Android device path.
-
-[wk2-bridge 0108365](https://github.com/chrisuthe/wk2-bridge/tree/0108365) observes direct vehicle CAN. [wk2DashCam 6b7bef4](https://github.com/chrisuthe/wk2DashCam/tree/6b7bef4) handles reverse video in Android. Neither establishes MCU pin assignments. The separate truck survey checklist was excluded from the repository per its handling instructions.
+One 7870 unit reported `ttyS2` at 115200 baud, `88 55` framing and
+the vendor string `N32P48F64`. The baud rate and header match the
+[host protocol](protocol.md). Check the UART path, pin assignments and
+firmware compatibility on each board.
 
 ## WK2 telemetry evidence
 
-The local FYT7870-SAAB 2025 LiJun export supplied two additional references.
-The following class names refer to these builds only.
+The class names in this section refer to the 2025 LiJun APKs in the FYT7870-SAAB export.
 
 - `com.syu.ms`, SHA-256 `2805d487d54ebf6896b80eef227cbd939a5a22236ffb3a873d392b935844f18d`.
-  The `i0.sc` parser matches the wiki layouts for 374/41. Its variant check
-  includes 41. Cases 34 and 35 apply `j0.b0.D1` to each rear and front byte.
+  The `i0.sc` parser handles base 374, variant 41. Cases 34 and 35 apply `j0.b0.D1` to each rear and front byte.
   Rear outputs correspond to MAIN 18–21. No metric distance thresholds appear
   in this lookup. Retain the raw codes until measured positions can be paired
   with individual sensors on the actual decoder.
@@ -101,22 +118,18 @@ decompile, so absence of a match is inconclusive.
 In the service, k0/wt.java line 2683 selects rc for base 374. See
 k0/rc.java lines 1081–1216, 1302–1334 and 2128–2160 for dispatch and
 field extraction. In the CAN app, com/syu/carinfo/xp/ziyouguang/
-Activity_374_EVHybird.java lines 40–69 binds **522 to Max Regeneration**
-and **523 to E-Save**, with Battery Save and Battery Charge in that order.
+Activity_374_EVHybird.java lines 40–69 binds 522 to Max Regeneration
+and 523 to E-Save, with Battery Save and Battery Charge in that order.
 The hybrid page is shared. Its menu visibility cannot establish hardware support.
 Activity_374_Other excludes 2687350 from the 416 selector. Xp_374_FunctionlActi
 leaves panel item 26 hidden on this profile. Activity_374_PanelButton
-binds 524 to the [steering-wheel ON icon](#frame-33-and-steering-panel-524). The separate warning handler below identifies 370.
+binds 524 to the [steering-wheel ON icon](#frame-33-and-steering-panel-524).
 
-Saved source revisions used for scope and provenance include 7870-Projects
-6284954, its wiki 83a1a4e, wk2-climate 4a31226, 7870-bus-survey cb09539,
-wk2-bridge 0108365, wk2DashCam 6b7bef4 and fyt-vendor-dsp a53a06e.
 See the [decoder matrix and verification checklist](wk2-decoder.md).
 
 ## Brake service and periodic 5C evidence
 
-The warning handler resolves the earlier uncertainty about 370. Both
-service parsers forward the unsigned byte P3 of 40 C0 to module 7 update
+Both service parsers forward the unsigned byte P3 of 40 C0 to module 7 update
 370 (2025 i0.sc and 2026 k0.rc). In the CAN apps, the DEX instructions in
 `com.syu.canbus.warn.DataPack$33.onNotify` (2025) and
 `DataPack$36.onNotify` (2026) check for 370 and pass its nonzero value to
@@ -137,13 +150,11 @@ This establishes vendor registration. Physical publication remains untested.
 The companion only displays the messages. It does not reproduce the dialog's
 command path. A cached report cannot establish the present brake state.
 
-[Chrisuthe’s decoder notes](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol)
-at 83a1a4e record 18 identical `2E 5C 01 01 A1` packets in 20 seconds.
-The wiki describes the parser dropping that type. Neither inspected LiJun
-base-374 receive path yielded a dedicated 5C mapping. The 2026 switch on
-tt.f10911c containing decimal 92 selects a variant, not a received type.
-Only the checksum-valid one-byte sample is annotated. Its repetition alone
-cannot establish a heartbeat, an equipment state or a link to code 370.
+A 20-second WK2 capture contains 18 identical `2E 5C 01 01 A1` packets.
+Neither LiJun base-374 parser has a dedicated handler for this type.
+Decimal 92 in the 2026 switch on `tt.f10911c` selects a variant.
+The companion marks only the checksum-valid one-byte sample. Its
+repetition does not establish a heartbeat, equipment state or link to 370.
 
 ## Cross-variant 5C check
 
@@ -180,7 +191,7 @@ counts have no effect on confidence scoring.
 ## Remaining base-374 receive paths
 
 The 2026 k0.rc receive switch at lines 1217–1301, 1429–1464, 1468–1662
-and 2439–2500 covers the remaining input, preset, indicator, CD and 4C
+and 2439–2500 covers input, preset, indicator, CD and 4C
 reports. The 2025 i0.sc switch gives the same frequency, indicator, CD
 and 490 coordinates. The CAN app's Callback_0374_XP1_ZiYouGuang names
 the radio frequency slots, RDS, CD track, time and text callbacks.
@@ -327,7 +338,7 @@ the display state. WK2 publication and the physical function remain open.
 A literal search for 2E 33 07 and 2E 40 04 70 found no matching samples in
 the six local MainServer, CAN and ProtocolUpdate APKs (including native
 libraries and databases), the checksum-checked Intel HEX reconstructions
-of stock MCU builds 20260608 and 20260721, or the saved Chrisuthe projects.
+of stock MCU builds 20260608 and 20260721, or the reference captures.
 Dynamic assembly remains possible. No decoder-box firmware was available.
 
 ## Motion callbacks and steering overlay
@@ -393,29 +404,26 @@ and June 2025 and July 2026 SHTU updates. None contained literal 2E 5C,
 
 ## Recursive firmware review
 
-The August 2026 6318_1.zip payload yielded 23 partitions. SHA-256 matched
-the manifest for every reconstructed image. The six EROFS filesystems
-were odm, product, system, system_ext, vendor and vendor_dlkm. The first
-product extraction stopped on case-colliding notification names. The
-full verification and retry succeeded. Both Arcturus.ogg and arcturus.ogg
-were read separately from the image and identified as Ogg audio.
+All 23 partition hashes in the August 2026 `6318_1.zip` matched the OTA
+manifest. Six partitions use EROFS (`odm`, `product`, `system`, `system_ext`,
+`vendor` and `vendor_dlkm`). On a case-insensitive filesystem, read
+`Arcturus.ogg` and `arcturus.ogg` separately. Both contain notification audio.
 
-The review traversed the boot and vendor_boot LZ4 ramdisks, 27 APEX
-payload filesystems, nested APKs, JARs, skins and 143 Chromium resource
-packs. The September LiJun AllAppUpdateA13.bin and companion configuration
-archives were also traversed. File signatures identified ZIP containers
-including cabinet.data and Can_Back.ogg. The latter holds two WebP assets
-and can_1573316.xml for a different profile. The four launcher skins share
-identical DEX content. A byte sequence resembling profile 2687350 alone
-does not establish a handler.
+The scan covered the boot and vendor boot LZ4 ramdisks, 27 APEX filesystems,
+143 Chromium resource packs and the nested APKs, JARs and skins in the
+system and LiJun app packages. Both `cabinet.data` and `Can_Back.ogg` are
+ZIP archives. The latter contains two WebP files and `can_1573316.xml`
+for a different profile. All four launcher skins contain the same DEX.
+A byte match for 2687350 alone cannot identify a callback handler.
 
-Four encrypted resource ZIPs inside AllAppUpdateA13.bin could be listed
-but their 6,031 entries could not be read with the available access.
-They are res_doublecamera.ogg, res_fourcamera2.ogg and the two res_bt.ogg
-files under core_ogg and core_ogg/UI1. No standalone decoder-box firmware
-or new WK2 mapping for 5C, 195–197, 354, 397, 398, 490 or 524 was confirmed
-in the readable files. The scan does not rule out code constructing frames
-at runtime or data in unrecognized proprietary formats.
+Four encrypted resource archives in `AllAppUpdateA13.bin` list 6,031
+entries. Their contents remain unread. The files are `res_doublecamera.ogg`,
+`res_fourcamera2.ogg` and the two copies of `res_bt.ogg` under `core_ogg`
+and `core_ogg/UI1`.
+
+The readable files yielded no separate CAN box image or further WK2
+mappings for `5C`, 195–197, 354, 397, 398, 490 or 524. Literal searches
+can miss frames that the software assembles at runtime.
 
 ### Factory diagnostics and display conventions
 

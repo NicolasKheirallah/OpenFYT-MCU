@@ -183,7 +183,7 @@ final class Wk2Telemetry {
                 for (int i = 2; i < 8; i++) packed.append(506 + i).append('=').append(u(f, i)).append(' ');
                 return packed.toString().trim() + VendorFields.raceSettings(f);
             case 0x5C:
-                // Chrisuthe wiki page 15. Match only the observed payload.
+                // Match only the observed WK2 payload.
                 return matches5C(f)
                         ? "WK2 periodic sample match · function unknown" : null;
             case 0x63:

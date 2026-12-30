@@ -11,28 +11,9 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 - Traced the [CAN decoder firmware selection path](docs/decoder-firmware.md). The companion now distinguishes the profile’s updater family from FYT’s reported ID and decoder version.
 
-- Reviewed all 23 OTA partitions and nested LiJun resources. Added passive factory voltage and current readings, Jeep gauge labels and profile-specific A/C selector values. See the [firmware review](docs/chrisuthe-analysis.md#recursive-firmware-review) for coverage and unread resources.
-
-- Show 514–521 in discovery on panel-enabled base 374 profiles, including Grand Cherokee 786806 and 852342. Clear 524 when P3 is absent. Treat track FFFF in frame 43 as unavailable and hide both clocks.
-
-- Reject the standard Android debug alias and certificate name in release builds. Pass signing passwords through environment variables. Added a disposable-key release test that verifies the APK signer and embedded update key.
-
-- Verified the FYT motion callback layout in two service releases. WK2 discovery and JSONL exports now include the duplicate raw speed channel 369 alongside 1031 and RPM 1032.
-
-- Traced frame 33 and panel callback 524 across two FYT releases. The Android companion now separates WK2 frame candidates from direct callback observations and decodes trip readings on supported base 424 profiles. See the [vendor evidence](docs/chrisuthe-analysis.md#frame-33-and-steering-panel-524).
-
-- Traced [WK2 media routing, cooldown indicators and local SYU 490 callbacks](docs/chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators). The companion now reports decoder frames and these callbacks separately. Standalone 5C remains unidentified.
-
-- Identified [two profile-specific uses of SYU 490](docs/chrisuthe-analysis.md#syu-490-and-vendor-display-evidence) and added tire, hybrid, drive, media and cooldown labels. Checked both stock MCU builds for standalone 5C. Its function remains unverified.
-
-- Added the nine remaining receive types in [Chrisuthe’s 47-type base-374 table](docs/wk2-decoder.md), including radio, CD, inputs and indicator flags. Added separate nested 5C readouts for bases 334 and 139. Physical equipment support remains unverified.
-
-- [Compared 5C across FYT decoder variants](docs/chrisuthe-analysis.md#cross-variant-5c-check). WK2 capture reports now flag payloads that differ from the documented sample.
-
-- Identified SYU 370 as a Jeep brake-service message and added read-only decoding. The companion also recognizes [Chrisuthe’s recurring 5C packet](docs/chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence) while retaining the raw payload.
-
-- Integrated read-only FYT module 7 decoder telemetry, motion calibration and capture comparison into [Companion 0.7.0 development builds](android/CHANGELOG.md#fyt-decoder-and-wk2-diagnostics). The MCU protocol is unchanged.
-- Compared [Chrisuthe’s saved projects and two LiJun builds](docs/chrisuthe-analysis.md). The [WK2 matrix](docs/wk2-decoder.md) lists provisional layouts, shared hybrid labels for 522 and 523, and outstanding vehicle checks.
+- Added the [WK2 decoder matrix](docs/wk2-decoder.md) and [FYT protocol notes](docs/fyt-decoder.md). They list the frame layouts, differences between LiJun builds and checks that still need a vehicle.
+- Added read-only module 7 diagnostics, capture comparison and motion calibration to [Companion 0.7.0 development builds](android/CHANGELOG.md#fyt-decoder-and-wk2-diagnostics). The MCU protocol is unchanged.
+- Updated the [Android release checks](android/README.md#signed-updates) to reject standard debug keys and verify the APK signer and embedded update key in a test build.
 
 ### [0.6.0] - 2026-12-29
 - **Release packaging and signed CI publishing (`.github/scripts/package-mcu.sh`, `.github/workflows/test.yml`, [CONTRIBUTING.md](CONTRIBUTING.md)):** CI now packages all 16 MCU firmware variants (`L7870` and `L6315` × `NOR`, `SHTU`, `YIN`, `AYI` × `standard` and `E60`) alongside the Android Companion APK and publishes signed component releases on tags.

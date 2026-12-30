@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /** WK2 variant 41, after DecoderStream has checked framing and checksum.
- * Layouts from Chrisuthe's 7870 wiki, "The decoder box protocol".
+ * Frame layouts are documented in docs/wk2-decoder.md.
  * Unnamed values use SYU update numbers, never inferred physical units.
  */
 final class Wk2Vehicle {

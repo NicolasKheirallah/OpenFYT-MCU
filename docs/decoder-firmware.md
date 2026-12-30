@@ -14,9 +14,8 @@ ID alone cannot establish that an image is compatible.
 - The 2025 k0.d and 2026 m0.d selectors use the low 16 bits for the
   base and the high 16 bits for the variant. Base 374 variants 14–18
   select 15 (BNR). Other base 374 variants, including 41 and 81, select
-  3 (XP). This describes the vendor transfer handler. Chrisuthe's
-  [vehicle list](https://github.com/chrisuthe/7870-Projects/wiki/14-Supported-Vehicles)
-  identifies the WK2 box as PA.
+  3 (XP). XP identifies the transfer handler. The WK2 box is listed
+  as PA.
 - ConnectionCanUp listens on module 14 callback 100. FinalCanUp names
   IDs 1–23. The 2026 m0.e service can replay the current ID, including
   zero before selection. OpenFYT subscribes passively and preserves

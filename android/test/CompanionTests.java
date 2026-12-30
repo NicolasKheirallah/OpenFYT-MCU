@@ -1177,7 +1177,7 @@ public final class CompanionTests {
     private static void wk2Motion() {
         Wk2Motion motion = new Wk2Motion();
         DecoderStream stream = new DecoderStream();
-        // Chrisuthe wiki pages 15 and 11. Idle followed by full left in one callback.
+        // One callback contains idle followed by full left steering.
         stream.accept(new int[]{46, 40, 4, 0}, motion::accept);
         assert motion.summary().isEmpty();
         stream.accept(new int[]{0, 178, 2, 31, 46, 41, 2, 75, 235, 158}, motion::accept);
@@ -1261,7 +1261,7 @@ public final class CompanionTests {
         stream = new DecoderStream(); // reconnect
         stream.accept(new int[]{1, 1, 219}, frames::add);
         assert frames.isEmpty();
-        // Chrisuthe 7870 wiki, page 15, observed module 7/1019 split.
+        // Replay the observed split across module 7 callbacks (1019).
         stream.accept(new int[]{0x2E, 0x52, 0x17, 0xFF, 0xA5, 0, 0x10, 0x80, 0xC9,
                 0x80, 0xC9, 0x80, 0x93, 0, 0xBF, 0x92, 0x80, 0x5D}, frames::add);
         assert frames.isEmpty();

@@ -6,44 +6,27 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 - SYU signal discovery now displays cached decoder version 7/1005 and optional updater ID 14/100. It identifies the expected handler for base 374 separately and clears stale values on disconnect or profile change. No update commands are sent.
 
-- Added optional main-module 114/115 raw voltage and current readings to dashboard diagnostics. Clear readings on disconnect.
-- Show vendor steering direction for 227 and race-cooldown temperature for 388. Export WK2 frame candidates separately from callbacks. Document the 369 km/h label without altering calibration. Decode 416 choices only on supported PA Ford profiles.
-
-- Show 514–521 in discovery on panel-enabled base 374 profiles, including Grand Cherokee 786806 and 852342. Clear 524 when P3 is absent. Treat track FFFF in frame 43 as unavailable and hide both clocks.
-
-- Reject the standard Android debug alias and certificate name in release builds. Pass signing passwords through environment variables. Added a disposable-key release test that verifies the APK signer and embedded update key.
-
 ### FYT decoder and WK2 diagnostics
 
-- Subscribe to 369 and report received values separately from frame 28. Export the two unsigned little-endian words as 369/1031 and 1032 on WK2. Added tests for byte order, profile changes and callback limits.
+- Companion 0.7.0 (version code 7) reads module 7 update 1019. It reassembles split `2E` frames, checks each checksum and resumes at the next valid frame after corruption. Changing profiles clears partial frames and stale readings.
+- Added [WK2 readings](../docs/wk2-decoder.md) for profile 2687350, including climate, outside temperature, doors, parking levels, motion, audio, vehicle gauges and 22 settings groups. Frame `43` clears the track and both clocks when the track number is `FFFF`.
+- Added raw voltage and current to dashboard diagnostics when FYT main module 0 supplies callbacks 114 and 115. Disconnecting clears the readings.
+- Added steering direction (227) and race cooldown temperature (388). The Jeep G-force screen labels 369 in km/h. The companion keeps raw speed for calibration and exports 369 and 1031 separately from engine RPM (1032).
+- Added read-only brake-service messages (370), Max Regeneration (522) and E-Save (523). The app keeps unknown values numeric. [Vendor labels](../docs/fyt-decoder.md#2026-lijun-cross-check) alone cannot confirm equipment on a particular WK2.
+- Added panel selections 514–521 for supported base 374 profiles, including Grand Cherokee 786806 and 852342. The steering-wheel ON icon (524) clears when the frame omits P3. Base 373 uses STEER_MAIN (172).
+- Added [profile-specific readings](../docs/fyt-decoder.md#syu-490-and-vendor-display-evidence) for PA Ford A/C selection (416) and keypad status (490), and 2026 RZC Golf warning sensitivity (490). WK2 keeps the raw values. Supported base 424 profiles use frame `38` for trip units. WK2 reports frame `33` as three unsigned values (195–197).
 
-- Added passive WK2 subscriptions, discovery counts and JSONL analysis for 195–197 and 524. Display unsigned frame 33 values and the 2026 steering-wheel ON icon highlight. The 12 guided targets are unchanged.
-- Added base 373 STEER_MAIN and selected base 374 panel displays. Decode base 424 trip readings with frame 38 units and unavailable markers. Added tests for profile isolation, short frames, unsigned ranges and export.
+### Recording and calibration
 
-- Added passive module 7 subscriptions for 353, 354, 397, 398 and 490. WK2 discovery and individual JSONL reports count 354 acting alone, same-frame 397/398 disagreements and 4C frames separately from callbacks. A local vendor UI path can publish 490.
-- Show the vendor Car UI condition in 42 and flag conflicting hood indicator bits in 59. Keep the 12 guided targets unchanged. Added coverage for all four bit pairs, malformed frames, profile changes, baseline reset and callback-only evidence.
+- Added labeled JSONL recordings and comparison of up to 12 exports. Duplicate recording IDs count once. Reports distinguish frame values from direct callbacks and flag changes to the recurring `2E 5C 01 01 A1` packet. Nested `5C` selectors have separate readouts on base 334 and on base 139 except variant 7.
+- Added counts for media flag 354 acting alone, conflicting hood bits 397 and 398, and frame `4C`. The vendor UI can generate 490 locally.
+- Added motion correlation, optional GPS calibration and drift checks. Road speed and parking distances still need independent measurements.
+- Added guided trials with separate scores for callback publication and action. The saved queue tracks retries and follow-ups. Session reports show how confidence changed across recordings.
+- Tested the decoder and capture tools on the JVM. An API 33 emulator test covered a same-signer upgrade from 0.6.0, JSONL export, comparison of three synthetic recordings and text report export. Physical FYT testing is still open.
 
-- Added profile-filtered SYU 490 frame labels for PA Ford keypad messages and 2026 RZC Golf attention warning sensitivity. WK2 still shows the raw byte.
-- Added vendor tire pressures, unavailable readings, hybrid operating states, E-Save flags, drive settings, bounded RPM selections, rear media and display controls. Preserve distinct cooldown bits where the vendor reuses a single indicator.
-- Added JVM checks for profile exclusions, invalid checksums, numeric fallbacks, pressure scaling, bit order and limits. Standalone 5C remains an observed packet with no assigned function.
+### Release builds
 
-- Added read-only WK2 handling for 10, 11, 19, 20, 41–44 and 4C. Retain all ten frequency slots, separate UTF-16 title, album and artist fields, and the most recent indexed CD list entry. Preserve raw payloads for unknown selectors and malformed metadata.
-- Added SYU values for rear climate, hybrid flags, driving history, charging, drive configuration, shift and launch settings. Display the vendor target sentinels independently of the formatted temperature.
-- Added profile-specific nested 5C values to SYU discovery for base 334 and base 139 except variant 7. These are frame interpretations. No new vendor commands or subscriptions were added.
-- Tested short payloads, byte order, Unicode, independent slots, profile changes and nested versus outer 5C in the JVM companion suite.
-
-- Single-capture reports count exact 5C sample matches and other payloads separately, with the first differing event and frame. Tests cover nested 5C bytes in types 20, 28 and 4E, invalid checksums, empty and extended payloads, and the separate amplified profile.
-
-- Decoded SYU 370 (40 C0 P3) as a vendor brake-service message in frame details, with the direct callback shown separately. Values 1–8 have vendor labels, zero suppresses the vendor prompt and unknown values retain their number. No brake commands were added.
-- Recognize the exact recurring WK2 packet `2E 5C 01 01 A1`. Its function remains unknown. Added regression tests for changed payloads, checksum rejection and brake message values.
-
-- Companion 0.7.0 (version code 7) reassembles module 7 update 1019 across callback boundaries, checks 2E checksums and recovers after corruption. WK2 display requires profile 2687350. Profile changes clear stale readings and partial frames.
-- Added climate, outside temperature, doors, parking levels, speed, RPM, steering, text, settings and optional vehicle gauges. The [decoder matrix](../docs/wk2-decoder.md) covers the 22 settings groups and provisional 07, 12, 13, 33, 48, 49 and 63 layouts.
-- Added [2026 LiJun hybrid labels](../docs/chrisuthe-analysis.md#2026-lijun-cross-check) for 522 Max Regeneration and 523 E-Save. Retained raw bits and exposed 524 separately. WK2 publication of 370, 416 and 514–524 needs vehicle evidence.
-- Added live SYU change tracking, motion correlation, opt-in GPS calibration, session history and drift checks. Road speed scaling and metric parking distances remain unverified.
-- Grouped advanced controls under **Recording, calibration and trials**. Record bounded JSONL with labeled markers, import up to 12 exports and compare validated frames with callbacks. Duplicate recording IDs count once.
-- Added guided baseline, action, restore and idle trials with separate publication and action scores. Saved comparisons flag noise and correlated signals. A persistent queue tracks progress, recommends follow-ups and supports optional progression, pauses and guided retries. Session history and exportable reports show confidence trends and recovery outcomes.
-- Verified JVM tests and an API 33 emulator upgrade from a same-key 0.6.0 debug build, JSONL export, three-file synthetic import and text report export. Physical FYT testing remains open.
+- Release builds reject the standard Android debug alias and certificate name. The signing tools read passwords from environment variables. The release test uses temporary keys to verify the APK signer and embedded update key.
 
 ### Installation and release status
 

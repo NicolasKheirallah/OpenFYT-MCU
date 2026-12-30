@@ -193,12 +193,10 @@ They stay separate from MCU tap exports and raw vehicle CAN identifiers.
 
 #### WK2 climate and outside temperature
 
-CAN-Box Health shows the last readings when module 7 delivers a valid eight-byte
-`2E 21` payload or two-byte `2E 27` payload. The companion applies Chrisuthe's
-[WK2 variant 41 layout](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol)
-only after FYT confirms profile 2687350. Profile changes clear partial frames
-and WK2 readings. Expand **Recording, calibration and trials** for advanced
-tools. See the [decoder matrix](../docs/wk2-decoder.md) for evidence and limits.
+CAN-Box Health uses the [WK2 layout](../docs/wk2-decoder.md) once FYT
+reports profile 2687350. Module 7 sends eight payload bytes for climate
+(`2E 21`) and two for outside temperature (`2E 27`). Changing profiles
+clears partial frames and the last readings.
 
 Left and right temperatures are targets. LO is confirmed, while 254 and 255
 display as a dash. The companion respects `persist.fyt.reversetemp=true`.
@@ -209,56 +207,50 @@ the FYT service disconnects. The display sends no climate commands.
 
 #### WK2 speed, RPM and steering
 
-CAN-Box Health displays the latest module 7 readings independently of climate.
-The four payload bytes of `2E 28` contain unsigned little-endian road speed
-and engine RPM. **Speed (raw)** retains the decoder value because the available
-stationary capture cannot establish its units or scale. The two payload bytes
-of `2E 29` give signed little-endian steering wheel angle in tenths of a degree.
-In [Chrisuthe's WK2 measurements](https://github.com/chrisuthe/7870-Projects/wiki/11-Raw-Frame-Stream#decoded-2e-29--steering-angle),
-negative means left and positive means right. The display preserves the
-measured center offset. Readings clear on FYT disconnect and can remain
-unchanged when traffic stops while connected.
+Frame `2E 28` carries speed and engine RPM as two unsigned little-endian
+words. The Jeep G-force screen shows speed in km/h. CAN-Box Health keeps
+the raw value. Check the scale against an independent speed measurement.
+
+Frame `2E 29` carries a signed little-endian steering angle in tenths of a
+degree. In the WK2 capture, left was negative and right was positive.
+The display keeps the measured center offset. If traffic stops, the last
+readings stay on screen until FYT disconnects.
 
 Dashboard raw diagnostics show FYT main-module 114 and 115 as DeviceTest
 voltage and current when available. Their units are unverified.
 
 #### SYU signal discovery and motion correlation
 
-The Jeep G-force screen labels 369 in km/h. Road calibration remains
-independent. WK2 discovery shows steering direction for 227 and the race
-cooldown screen’s ambient temperature for 388. Its Celsius reading is
-0.5 °C lower than the main climate screen by vendor convention.
-PA Ford variants 44–61 and 65–76 show the vendor A/C choices for 416.
+Open **SYU signal discovery** to see the last 512 readings per stream on
+WK2 profile 2687350. Set baseline clears the live fit. Analyze capture
+reads saved events and shows each recording separately.
 
-WK2 discovery and individual recording reports count frame 33 and panel 40 70
-observations separately from direct callbacks 195–197 and 524. The three
-unsigned readings have no verified WK2 units. The 524 bit changes the
-highlight on an ON icon. The related base 373 screen uses STEER_MAIN (172).
+The [Jeep gauges](../docs/fyt-decoder.md#factory-diagnostics-and-display-conventions)
+use 227 for steering direction and 388 for ambient temperature during
+race cooldown. The cooldown screen reads 0.5 °C lower than the main
+climate screen because the two formulas use different offsets.
 
-On supported base 424 profiles, discovery shows average fuel consumption,
-average speed and total distance from frame 33. Fuel and distance units
-appear after frame 38. See the [profile and year limits](../docs/chrisuthe-analysis.md#frame-33-and-steering-panel-524).
+Discovery and recording reports count [frame `33` and panel `40 70`](../docs/fyt-decoder.md#frame-33-and-steering-panel-524)
+separately from callbacks 195–197 and 524. WK2 units for 195–197 remain
+unknown. Bit 524 highlights the steering-wheel ON icon. Base 373 uses
+STEER_MAIN (172) for the same icon.
 
-On WK2, **SYU signal discovery** and single-recording analysis show the
-[media and cooldown observations](../docs/chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators).
-The 42 count shows how often 354 alone satisfied the Car UI condition.
-The 59 count shows how often the two bits assigned to one vendor indicator
-differed. A 490 callback can come from the vendor UI, so check the 4C
-frame count separately. Resetting the live baseline clears these counts.
-These subscriptions do not affect guided confidence scores.
+For [media and cooldown](../docs/fyt-decoder.md#wk2-callback-provenance-and-shared-indicators),
+check how often 354 alone selects Car UI in frame `42` and how often the
+two hood bits disagree in `59`. Compare `4C` frames with 490 callbacks
+because the vendor UI can send 490 locally. Set baseline resets these
+counts. They do not affect guided trial scores.
 
-On supported PA Ford and RZC Golf profiles, **SYU signal discovery** shows
-[490 interpretations](../docs/chrisuthe-analysis.md#syu-490-and-vendor-display-evidence)
-from the latest matching frame. The Golf mapping comes from the 2026 build.
-WK2 retains the raw 4C value. Frame interpretations do not establish that
-a direct callback was received.
+Other profiles use different labels. PA Ford variants 44–61 and 65–76
+use 416 for the A/C selector. [Callback 490](../docs/fyt-decoder.md#syu-490-and-vendor-display-evidence)
+reports Ford keypad status or 2026 RZC Golf warning sensitivity. WK2
+keeps the raw byte. On supported base 424 profiles, frame `33` carries
+average fuel consumption, average speed and total distance. Frame `38`
+supplies the fuel and distance units.
 
-On WK2 profile 2687350, open **SYU signal discovery** for a rolling view of
-the last 512 readings per stream. **Set baseline** clears the live fit.
-**Analyze capture** evaluates the saved events, and comparing JSONL files
-shows each file separately. [Dashwheel's FYT definitions](https://github.com/deviloufr-ai/Dashwheel/blob/main/unitproto/src/main/kotlin/com/openauto/unitproto/fyt/FytProtocol.kt)
-suggest speed for 1031 and engine RPM for 1032. OpenFYT tests both possibilities
-for the first integer in each callback.
+The [FYT definitions](https://github.com/deviloufr-ai/Dashwheel/blob/main/unitproto/src/main/kotlin/com/openauto/unitproto/fyt/FytProtocol.kt)
+associate 1031 with speed and 1032 with engine RPM. OpenFYT compares
+the first integer in each callback with both words in frame `28`.
 
 Each callback uses the nearest remaining chronological 2E 28 frame within
 250 ms in either direction, independently per code. Pairing stops at gaps,
@@ -391,8 +383,7 @@ block a new scale after the saved one has recovered.
 
 #### WK2 doors, parking sensors and decoder fields
 
-CAN-Box Health shows the last reports for the WK2 variant 41 layout from
-[Chrisuthe's decoder table](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol#other-frames).
+CAN-Box Health shows the latest [WK2 reports](../docs/wk2-decoder.md) for variant 41.
 
 | Frame | Display |
 | --- | --- |
@@ -448,11 +439,11 @@ codes, setting IDs and numeric values are decimal.
 
 The compass point (142) is an index. The vendor calls 147 `WIN_LIST` and
 also extracts side-step settings 218 and 223 from its two low bits.
-Code 370 is the following byte, a [vendor brake-service message](../docs/chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence).
+Code 370 is the following byte, a [vendor brake-service message](../docs/fyt-decoder.md#brake-service-and-periodic-5c-evidence).
 The last message can be stale. Use passive recordings only for 370.
 Frame 5C with payload 01 matches a recurring WK2 sample. Its purpose is unknown.
 
-Single-capture reports count exact matches and show the first different 5C frame with its event number. A [nested 5C byte](../docs/chrisuthe-analysis.md#cross-variant-5c-check) in another frame does not count.
+Single-capture reports count exact matches and show the first different 5C frame with its event number. A [nested 5C byte](../docs/fyt-decoder.md#cross-variant-5c-check) in another frame does not count.
 
 Panel checkboxes describe start/stop,
 stability control, hill descent, parking assist, Eco, Sport, collision warning

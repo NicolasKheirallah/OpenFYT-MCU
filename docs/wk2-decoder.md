@@ -7,7 +7,7 @@ evidence collection. Keep raw exports private and review marker text before shar
 Module 7 update 1019 carries fragments of the decoder serial stream.
 Validate the checksum after reassembly. Frame types and sub-IDs below are
 hexadecimal, SYU callbacks decimal, and P0 is the first payload byte.
-[Vendor sources and example captures](chrisuthe-analysis.md) establish
+[Vendor sources and example captures](fyt-decoder.md) establish
 layouts. A decoded value alone does not demonstrate a live SYU callback.
 
 | 2E type | Companion readout or provisional callback mapping |
@@ -29,22 +29,21 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 42 | CD state 181, repeat 182, random 183, P1 bits 2–4 → 352–354, P2 → 356 |
 | 43 | Current and total tracks at P0–1 and P8–9, big-endian. Total time P2–4, elapsed P5–7 in hours, minutes and seconds. |
 | 44 | UTF-16 from P4. P0 selects title, album, artist (1–3 → 192–194) or list (4 → 355, one-based P2–3 index). |
-| 4C | P0 → 490. [Ford and Golf interpretations](chrisuthe-analysis.md#syu-490-and-vendor-display-evidence) do not establish WK2 meaning. |
+| 4C | P0 → 490. [Ford and Golf interpretations](fyt-decoder.md#syu-490-and-vendor-display-evidence) do not establish WK2 meaning. |
 | 48 | P0 bits 7–2 → 42, 43, 86, 67, 46, 47. P1 low nibble → 44. P2 → 40. |
 | 49 | Drive mode, transmission, traction, suspension, steering, paddles, Eco and race settings. P0 bit pairs → 499–502. P1 top pair → 503 and bits 5–2 → 504–507. P2–7 → 508–513. |
 | 52–56 | Vehicle gauges, hybrid power, driving history and charge schedule |
 | 57–5A, 60 | Drive setup, shift light, launch settings, dyno and G-force |
-| 5C | [Recurring WK2 sample](chrisuthe-analysis.md#cross-variant-5c-check) has payload 01. Reports flag other payloads. Function unknown. |
+| 5C | [Recurring WK2 sample](fyt-decoder.md#cross-variant-5c-check) has payload 01. Reports flag other payloads. Function unknown. |
 | 5D, 5F | Microphone and panel settings, ambient lighting |
 | 63 | Rear screen, remote lock and source. P0 bits 7, 6 and 5–4 → 349, 350, 351 |
 
-The matrix covers the 47 receive types in Chrisuthe’s wiki table plus the
-separately observed 5C. Coverage means the app can interpret documented
-fields. Some fields retain only the vendor number. The table does not
-establish that every feature is installed or active on any particular WK2.
-See [media and input parsing](../android/src/org/openfyt/companion/Wk2Media.java).
+The companion reads 47 documented frame types and reports the recurring
+`5C` packet separately. Fields with unknown meanings keep their vendor
+numbers. Check the vehicle before assuming it has the equipment listed
+here. See [media and input parsing](../android/src/org/openfyt/companion/Wk2Media.java).
 
-[Callback evidence](chrisuthe-analysis.md#wk2-callback-provenance-and-shared-indicators)
+[Callback evidence](fyt-decoder.md#wk2-callback-provenance-and-shared-indicators)
 shows that 353 or 354 selects the Car UI branch, 397 and 398 share a
 vendor indicator, and 490 can be locally generated. The companion
 reports the two 59 bits independently and preserves 4C P0 as raw on WK2.
@@ -56,10 +55,10 @@ for length checks and unit conversions.
 | SYU | Source | Current evidence |
 | --- | --- | --- |
 | 227 | 52 P0–1 | Signed big-endian degrees. Vendor labels negative left and positive right. |
-| 388 | 27 P0–1 | [Race cooldown ambient](chrisuthe-analysis.md#factory-diagnostics-and-display-conventions). P0 zero suppresses publication. |
-| 370 | 40 C0 P3 | [Brake-service message](chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence). WK2 vendor registration confirmed, live publication unverified. |
+| 388 | 27 P0–1 | [Race cooldown ambient](fyt-decoder.md#factory-diagnostics-and-display-conventions). P0 zero suppresses publication. |
+| 370 | 40 C0 P3 | [Brake-service message](fyt-decoder.md#brake-service-and-periodic-5c-evidence). WK2 vendor registration confirmed, live publication unverified. |
 | 416 | 5D P1 | A/C selector on PA Ford variants 44–61 and 65–76. Excluded on WK2. |
-| 514–521 | 40 70 P2 bits 7–0 | [Panel](chrisuthe-analysis.md#full-lijun-application-and-system-package-review) hidden on 2687350 and 5308790, shown on Grand Cherokee 786806 and 852342 |
+| 514–521 | 40 70 P2 bits 7–0 | [Panel](fyt-decoder.md#full-lijun-application-and-system-package-review) hidden on 2687350 and 5308790, shown on Grand Cherokee 786806 and 852342 |
 | 522 | 40 80 P2 bit 7 | Vendor hybrid label Max Regeneration |
 | 523 | 40 80 P2 bit 6 | Vendor E-Save, 0 Battery Save, 1 Battery Charge |
 | 524 | 40 70 P3 bit 7 | 2026 steering-wheel ON icon highlight. WK2 publication and physical function unverified. |
