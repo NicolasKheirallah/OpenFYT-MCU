@@ -4,6 +4,8 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ## Unreleased
 
+- SYU signal discovery now displays cached decoder version 7/1005 and optional updater ID 14/100. It identifies the expected handler for base 374 separately and clears stale values on disconnect or profile change. No update commands are sent.
+
 - Added optional main-module 114/115 raw voltage and current readings to dashboard diagnostics. Clear readings on disconnect.
 - Show vendor steering direction for 227 and race-cooldown temperature for 388. Export WK2 frame candidates separately from callbacks. Document the 369 km/h label without altering calibration. Decode 416 choices only on supported PA Ford profiles.
 

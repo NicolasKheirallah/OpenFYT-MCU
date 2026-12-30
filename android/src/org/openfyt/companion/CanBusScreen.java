@@ -1111,6 +1111,9 @@ public final class CanBusScreen {
         button.postDelayed(refresh, 500);
     }
 
+    void decoderVersion(String version) { discovery.decoderVersion(version); }
+    void decoderUpdater(int id) { discovery.decoderUpdater(id); }
+
     void captureCallback(int code, int[] values) {
         discovery.accept(android.os.SystemClock.elapsedRealtimeNanos(), code, values);
         boolean previous = capture.wk2();

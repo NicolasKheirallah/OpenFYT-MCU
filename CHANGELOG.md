@@ -9,6 +9,8 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Traced the [CAN decoder firmware selection path](docs/decoder-firmware.md). The companion now distinguishes the profile’s updater family from FYT’s reported ID and decoder version.
+
 - Reviewed all 23 OTA partitions and nested LiJun resources. Added passive factory voltage and current readings, Jeep gauge labels and profile-specific A/C selector values. See the [firmware review](docs/chrisuthe-analysis.md#recursive-firmware-review) for coverage and unread resources.
 
 - Show 514–521 in discovery on panel-enabled base 374 profiles, including Grand Cherokee 786806 and 852342. Clear 524 when P3 is absent. Treat track FFFF in frame 43 as unavailable and hide both clocks.

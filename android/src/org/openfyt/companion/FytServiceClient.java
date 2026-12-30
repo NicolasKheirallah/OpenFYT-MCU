@@ -38,6 +38,8 @@ public final class FytServiceClient implements ServiceConnection {
         void onFytStatus(String status, boolean connected);
         void onMcuVersion(String version);
         void onMainSignal(int code, String value);
+        default void onDecoderVersion(String version) {}
+        default void onDecoderUpdater(int id) {}
         default void onDecoderChunk(int[] ints) {}
         default void onDecoderFrame(byte[] frame) {}
         default void onCanModuleSignal(int code, int[] ints) {}
@@ -171,7 +173,8 @@ public final class FytServiceClient implements ServiceConnection {
         IO.execute(() -> {
             try {
                 IBinder m = subscribeMain(kit, g);
-                boolean canOk = subscribeCan(kit, g);
+                boolean canOk = subscribeCan(kit, g, 7);
+                if (canOk && generation == g) subscribeCan(kit, g, 14);
                 ui.post(() -> {
                     if (g == generation) {
                         mainModule = m;
@@ -401,14 +404,14 @@ public final class FytServiceClient implements ServiceConnection {
         return sb.toString();
     }
 
-    /** Optional binding to FYT's CAN-bus module (module index 7 on standard FYT com.syu.ms). */
-    private boolean subscribeCan(IBinder kit, int g) {
+    /** Read-only CAN data (7) and optional decoder updater identity (14). */
+    private boolean subscribeCan(IBinder kit, int g, int module) {
         Parcel p = Parcel.obtain();
         Parcel r = Parcel.obtain();
         IBinder service;
         try {
             p.writeInterfaceToken(KIT);
-            p.writeInt(7);
+            p.writeInt(module);
             if (!kit.transact(1, p, r, 0)) return false;
             r.readException();
             service = r.readStrongBinder();
@@ -435,7 +438,14 @@ public final class FytServiceClient implements ServiceConnection {
                     int code = in.readInt();
                     int[] ints = in.createIntArray();
                     in.createFloatArray();
-                    in.createStringArray();
+                    String[] strings = in.createStringArray();
+                    if (module == 14) {
+                        if (code == 100 && ints != null && ints.length > 0)
+                            ui.post(() -> { if (generation == g) listener.onDecoderUpdater(ints[0]); });
+                        return true;
+                    }
+                    if (code == 1005 && strings != null && strings.length > 0)
+                        ui.post(() -> { if (generation == g) listener.onDecoderVersion(strings[0]); });
                     if (ints != null && ints.length > 0) {
                         ui.post(() -> {
                             if (generation != g) return;
@@ -453,7 +463,7 @@ public final class FytServiceClient implements ServiceConnection {
                 }
             };
             boolean subscribed = false;
-            for (int code : SyuDiscovery.subscriptions()) {
+            for (int code : module == 14 ? new int[]{100} : SyuDiscovery.subscriptions()) {
                 if (generation != g) break;
                 try {
                     register(service, cb, code, true);

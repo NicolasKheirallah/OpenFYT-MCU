@@ -1904,6 +1904,9 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         dashboardScreen.updateMainSignal(code, value);
     }
 
+    @Override public void onDecoderVersion(String version) { canBusScreen.decoderVersion(version); }
+    @Override public void onDecoderUpdater(int id) { canBusScreen.decoderUpdater(id); }
+
     @Override
     public void onDecoderChunk(int[] ints) {
         canBusScreen.captureCallback(DecoderStream.CODE, ints);

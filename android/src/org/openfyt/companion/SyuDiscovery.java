@@ -21,7 +21,29 @@ final class SyuDiscovery {
     }
 
     private final Map<Integer, Slot> slots = new TreeMap<>();
-    private Integer profile;
+    private Integer profile, updaterId;
+    private String version;
+
+    void decoderVersion(String value) {
+        version = value == null ? null : DecoderCapture.cleanLabel(value);
+    }
+
+    void decoderUpdater(int id) {
+        updaterId = id < 0 ? null : id;
+    }
+
+    // FinalCanUp constants are shared by both LiJun releases. These identify
+    // the selected transfer handler, not a compatible firmware image.
+    private static final String[] UPDATERS = {
+        "none selected", "SBD", "WC", "XP", "AY", "DongJian", "DaoJun", "XFY",
+        "MCL", "OD", "KeSaiWei", "LZ", "RZC", "ZHTD", "XinCheng", "BNR",
+        "LZ2", "CYT", "CYT_LHT", "WY", "TD", "SW", "Bagu", "LCD"
+    };
+
+    private static String updaterName(int id) {
+        return id < UPDATERS.length ? id + " (" + UPDATERS[id] + ")" : Integer.toString(id);
+    }
+
     private final Wk2Observations observations = new Wk2Observations();
     private String nestedKey, nestedSetting, status490, ac416, panel;
     private final Decoder33 trip = new Decoder33();
@@ -69,7 +91,8 @@ final class SyuDiscovery {
     void reset() {
         motion.reset();
         observations.reset();
-        profile = null;
+        profile = updaterId = null;
+        version = null;
         nestedKey = nestedSetting = status490 = ac416 = panel = null;
         trip.reset();
         slots.clear();
@@ -79,7 +102,9 @@ final class SyuDiscovery {
         if (code == DecoderStream.CODE) return;
         if (code == 1000 && values.length != 1) { reset(); return; }
         if (code == 1000) {
-            if (profile == null || profile != values[0]) reset();
+            // Module 14 and cached version replies may precede the initial profile.
+            if (profile != null && profile != values[0]) reset();
+            else if (profile == null) slots.clear();
             profile = values[0];
         }
         if (profile != null && profile == Wk2Reports.WK2 && values.length > 0) {
@@ -109,8 +134,15 @@ final class SyuDiscovery {
 
     String summary() {
         StringBuilder out = new StringBuilder("Module 7 · Profile ")
-                .append(profile == null ? "unknown" : profile.toString())
-                .append("\nRaw integers · first 16 slots per callback\nBaseline → latest · changes");
+                .append(profile == null ? "unknown" : profile.toString());
+        if (profile != null && (profile & 65535) == 374) {
+            int variant = profile >>> 16;
+            out.append("\nProfile updater family · ").append(updaterName(variant >= 14 && variant <= 18 ? 15 : 3));
+        }
+        if (updaterId != null) out.append("\nModule 14/100 · Last updater ID ").append(updaterName(updaterId));
+        if (version != null && !version.isEmpty())
+            out.append("\nModule 7/1005 · Decoder version (may be cached) · ").append(version);
+        out.append("\nRaw integers · first 16 slots per callback\nBaseline → latest · changes");
         out.append(trip.summary424());
         if (nestedKey != null || nestedSetting != null || status490 != null || ac416 != null || panel != null) {
             out.append("\n\nLast decoder fields · inferred from frames");
