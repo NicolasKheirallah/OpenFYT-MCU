@@ -354,3 +354,39 @@ NOR_53_L6315_N32P48F64_E60_V:1.0_FYT mcuall6315.bin is 42,819 bytes
 The packaged entry contains no literal 2E 5C, 2E 33 07 or 2E 40 04 70.
 This search cannot resolve dynamically assembled frames. The CAN APK
 entry in FYTBACKUP.7z is zero bytes and supplies no additional parser.
+
+## Full LiJun application and system package review
+
+Verified the September 2026 AllAppUpdateA13.bin against the project's
+recorded SHA-256. Scanned all 43 APKs for Jeep identifiers, callback names,
+the complete 5C sample and potential firmware assets. The bundled CAN
+and MainServer APKs match the previously inspected stock copies byte for
+byte. The packaged ProtocolUpdate APK (SHA-256 prefix 20cb01e27acb)
+differs from the staged copy. Its canbus_sp.db and canbus_hsp.db match
+the earlier databases, while canbus.db differs.
+
+| Grand Cherokee profile | Stock catalog labels | Xp_374_FunctionlActi panel 26 |
+| --- | --- | --- |
+| 786806 | DVD in canbus.db and canbus_hsp.db, Low in canbus_sp.db | Shown |
+| 852342 | DVD AMP in canbus.db and canbus_hsp.db, High.AMP in canbus_sp.db | Shown |
+| 2687350 and 5308790 | 2014–2022 and 2014–2022.Amp in canbus_sp.db | Hidden |
+
+The companion displays 40 70 P2 selections on the panel-enabled profiles.
+A report ending at P2 clears the previous P3 icon. These are frame values,
+not proof of physical equipment or direct callback delivery.
+
+In com.syu.carui (SHA-256 prefix 1edccc46f707), ActivityPA_Peep_RearSpeaker
+registers 353 and 354 but has no individual onNotify case for either.
+Callback_0374_XP_Jeep_All provides byte and bit names for 354, 397, 398
+and 490 and repeats the D30 names for 195–197. The rear-speaker handler
+clears the track and both clocks when 190 is FFFF. MainServer k0.rc
+case 67 maps 190 to 43 P0–1, big-endian.
+
+Scanned decompressed operations in 23 partitions of the August 2026
+6318_1.zip payload for the full 5C sample and vehicle identifiers.
+No exact sample appeared. The scan checked available operation hashes.
+It did not unpack every compressed file inside partition filesystems.
+Additional checks covered the November 2022 L6315 container, October
+2025 and January 2026 NOR binaries and checksum-checked HEX records,
+and June 2025 and July 2026 SHTU updates. None contained literal 2E 5C,
+2E 33 07 or 2E 40 04 70. These searches cannot exclude dynamic parsing.

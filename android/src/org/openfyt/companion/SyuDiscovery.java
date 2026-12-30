@@ -41,9 +41,17 @@ final class SyuDiscovery {
         if (base == 373 && frame[1] == 0x19 && frame.length >= 6)
             panel = "19 · STEER_MAIN · 172=" + ((frame[3] >> 5) & 1);
         if (base == 374 && (variant == 12 || variant == 13 || variant == 88 || variant == 90 || variant == 91)
-                && Wk2Observations.has524(frame)) {
-            int bit = (frame[6] & 255) >> 7;
-            panel = "40 70 · 524=" + bit + " · " + Wk2Settings.panel524(bit);
+                && frame.length >= 7 && frame[1] == 0x40 && frame[3] == 0x70) {
+            StringBuilder states = new StringBuilder("40 70 · ");
+            if (variant == 12 || variant == 13) states.append("Grand Cherokee · ");
+            states.append("Panel selections");
+            Wk2Reports.extract(frame, (code, value) -> states.append('\n').append(code).append('=')
+                    .append(value).append(" · ").append(Wk2Settings.panelName(code)));
+            if (Wk2Observations.has524(frame)) {
+                int bit = (frame[6] & 255) >> 7;
+                states.append("\n524=").append(bit).append(" · ").append(Wk2Settings.panel524(bit));
+            }
+            panel = states.toString();
         }
         // LiJun k0.hb and k0.x3 switch on P0 inside these specific types.
         if (frame.length < 6 || frame[3] != 0x5C) return;

@@ -62,6 +62,8 @@ final class Wk2Media {
                         + " 354=" + ((flags >> 4) & 1) + " 356=" + u(f,2) + VendorFields.rearMedia(a, flags, u(f,2));
             case 0x43:
                 if (n < 10) return null;
+                // ActivityPA_Peep_RearSpeaker clears track and both clocks when 190 is FFFF.
+                if (word(f,0) == 0xFFFF) return "CD track unavailable";
                 return "CD track " + word(f,0) + " / " + word(f,8)
                         + " · elapsed " + time(f,5) + " · total " + time(f,2);
             case 0x44:

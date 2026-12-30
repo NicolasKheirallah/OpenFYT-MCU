@@ -57,7 +57,7 @@ for length checks and unit conversions.
 | --- | --- | --- |
 | 370 | 40 C0 P3 | [Brake-service message](chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence). WK2 vendor registration confirmed, live publication unverified. |
 | 416 | 5D P1 | Shared selector excluded on WK2 |
-| 514–521 | 40 70 P2 bits 7–0 | Shared panel hidden on WK2 |
+| 514–521 | 40 70 P2 bits 7–0 | [Panel](chrisuthe-analysis.md#full-lijun-application-and-system-package-review) hidden on 2687350 and 5308790, shown on Grand Cherokee 786806 and 852342 |
 | 522 | 40 80 P2 bit 7 | Vendor hybrid label Max Regeneration |
 | 523 | 40 80 P2 bit 6 | Vendor E-Save, 0 Battery Save, 1 Battery Charge |
 | 524 | 40 70 P3 bit 7 | 2026 steering-wheel ON icon highlight. WK2 publication and physical function unverified. |

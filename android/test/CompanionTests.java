@@ -843,6 +843,11 @@ public final class CompanionTests {
         assert v.details().contains("title (192) · Z");
         report(v, 0x44, 1, 0, 0, 0, 65);
         report(v, 0x44, 4, 0, 0, 0, 0, 65);
+        report(v, 0x43, 255, 255, 1, 12, 34, 0, 3, 5, 2, 0);
+        assert v.details().contains("CD track unavailable");
+        assert !v.details().contains("elapsed 00:03:05") && !v.details().contains("total 01:12:34");
+        report(v, 0x43, 255, 254, 1, 12, 34, 0, 3, 5, 2, 0);
+        assert v.details().contains("CD track 65534 / 512");
         report(v, 0x43, 1, 2);
         report(v, 0x42, 1);
         report(v, 0x20, 33);
@@ -916,6 +921,16 @@ public final class CompanionTests {
         live.accept(6,1000,new int[]{786806});
         observeFrame(live,0x40,112,0,0,128);
         assert live.summary().contains("524=1") && !live.summary().contains("172=1");
+        observeFrame(live,0x40,112,0,129);
+        assert live.summary().contains("Grand Cherokee · Panel selections") && !live.summary().contains("524=");
+        assert live.summary().contains("514=1 · Auto start/stop") && live.summary().contains("515=0");
+        assert live.summary().contains("521=1 · Lane departure warning");
+        live.accept(6,1000,new int[]{852342});
+        observeFrame(live,0x40,112,0,64);
+        assert live.summary().contains("515=1") && live.summary().contains("514=0");
+        live.accept(6,1000,new int[]{5308790});
+        observeFrame(live,0x40,112,0,64);
+        assert !live.summary().contains("Panel selections");
         live.accept(7,1000,new int[]{786856});
         observeFrame(live,0x33,0,76,1,244,1,2,3);
         assert live.summary().contains("7.6 (unit pending)") && live.summary().contains("50.0 km/h");
