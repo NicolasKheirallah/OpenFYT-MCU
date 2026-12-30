@@ -9,6 +9,48 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ### Unreleased
 
+- Traced the [0x3FC prefix word](docs/decoder-firmware.md#prefix-tail-counter) to a 24-bit byte countdown in three paired releases. The generic inspector checks both 64-byte step calls and the conditional fallback for an all-ones word. It leaves the actual length unset.
+
+- Resolved [RP5CH004 full-port masks](docs/decoder-firmware.md#full-port-masks) in the generic inspector. The two-sample path tests GPIOB collectively, clears GPIOC and controls PA15. Three matched pairs also expose a separate [final UPDE prefix word comparison](docs/decoder-firmware.md#upde-prefix-read-boundaries) at 0x3FC.
+
+- Added [table-driven transceiver startup](docs/decoder-firmware.md#table-driven-transceiver-startup) to generic BIN inspection. RP5CH001 and CHSS07 use PB0 status with PC13 and PA15 control on the two-sample path. The inspector rejects ambiguous multi-bit pin masks.
+
+- Added [UPDE prefix read boundaries](docs/decoder-firmware.md#upde-prefix-read-boundaries) to paired BIN inspection. Three matched pairs show 64-byte reads at offsets 0x000 and 0x240. The inspector withholds this evidence for unmatched or standalone images.
+
+- Added [BIN header read evidence](docs/decoder-firmware.md#bin-header-read-evidence) to the generic inspector. Four reference images confirm 20-byte build slots. Three also copy 12-byte AIAP slots, while FDSSD3 copies a 20-byte startup slot.
+
+- Added [paired GPIO output analysis](docs/decoder-firmware.md#paired-gpio-outputs) to generic BIN reports. FDSSD3 drives the PA2/PB0 output and PB5 from one selector. Documented the software version difference between the vendor photo and the reference BIN.
+
+- Added [PA5 output routing](docs/decoder-firmware.md#pa5-and-the-shared-output) to generic BIN inspection. The inspector expands the FDSSD3 startup record to verify the default PA2 output and traces the PA5-low override to PB0 before LIN setup.
+
+- Added [LIN board selection](docs/decoder-firmware.md#lin-board-selection) to generic BIN reports. FDSSD3 samples PA5 low to enter USART2 LIN setup, then configures PA5 as an output and writes it high.
+
+- Resolved [GPIO state 2](docs/decoder-firmware.md#startup-reset-classification) as the second startup check in FDSSD3. The generic BIN inspector links both PA7 samples to the diagnostic status byte and reports the power-on, wake and normal branches.
+
+- Added [sleep and wake GPIO analysis](docs/decoder-firmware.md#sleep-and-wake-gpio-evidence) to the generic BIN inspector. The FDSSD3 sample exposes four PA15/PB4 output combinations and a PA7 low wake check in driver state 1. Reports distinguish these writes from physical PCB routing and reset status codes.
+
+- Added [transceiver diagnostics](docs/decoder-firmware.md#transceiver-diagnostics) to generic BIN reports. Four reference applications expose reset status labels. RP5CH004 also links High, Fault-tolerant and Det... to individual CAN1 timing calls. The exact V2.00.127BYPS archive still contains only an UPDE.
+
+- Added [nominal CAN1 timing analysis](docs/decoder-firmware.md#nominal-can1-bit-rates) to the generic BIN inspector. Four public images show 125, 83⅓ and 500 kbit/s paths. The scanner reports rates only when it recognizes both clock setup and CAN timing writes.
+
+- Added [CAN1 and USART2 LIN evidence](docs/decoder-firmware.md#can-and-lin-peripheral-evidence) to generic decoder inspection and BIN comparison. Four public BINs show two different CAN pin pairs. One also configures 9,600 baud LIN with 11-bit break detection. Physical board compatibility remains unverified.
+
+- Added [decoder startup labels and build-date checks](docs/decoder-firmware.md#startup-label-and-independent-build-date) to the generic BIN inspector. Candidate comparisons now report missing or ambiguous dates separately from version mismatches. Rechecked four vendor pairs and the standalone distribution ZIP.
+
+- Added [standalone BIN comparison](docs/decoder-firmware.md#matching-a-standalone-update-to-a-bin) with separate build label, size and prefix checks. Recorded the original ZIP boundaries and the differences from four published releases. No compatible board was confirmed.
+
+- Identified [Artery MCU comparisons and the serial setting](docs/decoder-firmware.md#artery-target-checks-and-serial-settings) in four decoder BINs. The generic scanner reports candidate AT32F413/F415 parts, flash and SRAM options, and the 38,400 baud field when referenced. Hardware compatibility stays unverified.
+
+- Compared [four vendor BIN/UPDE pairs](docs/decoder-firmware.md#comparing-vendor-packages). The generic scanner accepts paired ZIPs and `--compare`, identifies duplicate payloads, and distinguishes matching prefixes from size estimates. Added detection of shared-handler Cortex-M vectors and readable build labels.
+
+- Added [generic executable layout checks](docs/decoder-firmware.md#executable-and-memory-layout-checks) for ELF load segments, PE signatures and Cortex-M vector candidates. Documented the UPDE sample results and the limits of the two FYT XP handlers for hardware identification.
+
+- Generalized [decoder image inspection](docs/decoder-firmware.md#model-evidence-and-file-layout) for single-UPDE ZIPs and raw images. The scanner derives sample offsets and uniform spans from the input without assuming a vehicle model.
+
+- Traced a [possible false SYU 524 reading](docs/fyt-decoder.md#frame-33-and-steering-panel-524) to the checksum on short 40 70 frames. Android reports now flag the condition.
+
+- Added a [decoder image comparison tool](prototype/tools/decoder_image.py) and documented the [XP transfer counters and file checks](docs/decoder-firmware.md#xp-transfer-observations).
+
 - Located an unconfirmed XP-only WK2 update and documented its hashes. Added [two base 374 callback tables](docs/decoder-firmware.md#alternate-base-374-callback-table) to Android diagnostics.
 
 - Traced the [CAN decoder firmware selection path](docs/decoder-firmware.md). The companion now distinguishes the profile’s updater family from FYT’s reported ID and decoder version.
