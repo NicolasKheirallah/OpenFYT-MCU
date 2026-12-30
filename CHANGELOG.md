@@ -7,6 +7,11 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ## Repository & Documentation
 
+### Unreleased
+
+- Integrated read-only FYT module 7 decoder telemetry, motion calibration and capture comparison into [Companion 0.7.0 development builds](android/CHANGELOG.md#fyt-decoder-and-wk2-diagnostics). The MCU protocol is unchanged.
+- Compared [Chrisuthe’s saved projects and two LiJun builds](docs/chrisuthe-analysis.md). The [WK2 matrix](docs/wk2-decoder.md) lists provisional layouts, shared hybrid labels for 522 and 523, and outstanding vehicle checks.
+
 ### [0.6.0] - 2026-12-29
 - **Release packaging and signed CI publishing (`.github/scripts/package-mcu.sh`, `.github/workflows/test.yml`, [CONTRIBUTING.md](CONTRIBUTING.md)):** CI now packages all 16 MCU firmware variants (`L7870` and `L6315` × `NOR`, `SHTU`, `YIN`, `AYI` × `standard` and `E60`) alongside the Android Companion APK and publishes signed component releases on tags.
 - **CI and build hardening:** Renamed `target/n32g031/app/features.h` to `parts.h` to fix Linux builds against glibc, pinned Clang 23 in CI, added the flash/RAM budget guard (`.github/workflows/check_flash_budget.py`), and fixed host-only CI by importing the emulator rig lazily in `audio_conformance_test.py`.

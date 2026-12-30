@@ -65,7 +65,7 @@ The vendor's service uses these keys only for a DVD drive, a TV tuner or a radio
 | Diagnostics | Health report, live inputs, CAN-box counters, fault address and event log (`0xF0`–`0xF4`) |
 | Tools | `control.py`, `bench.py`, Android companion app, variant tags, MIT-licensed source with tests |
 
-Newer features, such as the macros, are not in the `companion-v0.2.0` release.
+See the [WK2 decoder matrix](docs/wk2-decoder.md) for Companion 0.7.0 development features and outstanding hardware checks.
 
 ## Quick start
 
@@ -126,7 +126,7 @@ python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
 
 > **The app can flash the MCU.** Flashing is at your own risk and can leave the unit unusable. Read the [warnings](#warnings-read-before-flashing) first.
 
-Download the latest prebuilt APK from [GitHub Releases (`companion-v0.2.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.2.0), or build it locally (requires JDK 21 and Android SDK platform 35 `build-tools/35.0.1`, no Gradle needed):
+Download the latest prebuilt APK from [GitHub Releases](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases), or build it locally (requires JDK 21 and Android SDK platform 35 `build-tools/35.0.1`, no Gradle needed):
 
 ```sh
 ./android/build.sh

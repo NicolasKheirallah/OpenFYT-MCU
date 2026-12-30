@@ -1,0 +1,115 @@
+# Chrisuthe FYT findings for OpenFYT
+
+Based on Antigravity's saved checkouts. The WK2 observations describe one vendor build. No head unit was connected for this review.
+
+## Decoder traffic
+
+The [7870 wiki raw stream notes](https://github.com/chrisuthe/7870-Projects/wiki/11-Raw-Frame-Stream) and [decoder protocol](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol) at wiki revision 83a1a4e trace vehicle CAN through a decoder box to serial bytes, MCU E9 messages and finally SYU module 7 update 1019. A 2E type identifies a decoder message. Treating it as a vehicle CAN identifier would mislabel the data.
+
+**Keep the existing transport.** In [core.c](../target/n32g031/app/core.c), bus_emit sends a buffered prefix in E9. The [native tests](../target/n32g031/tests/core_test.c) already concatenate E9 payloads in host_takes. Android consumers should likewise retain partial frames across callbacks and drain all complete frames before waiting for more. Reset partial state on disconnect. A missing callback alone cannot distinguish an unsupported vendor service from an idle decoder.
+
+The Android companion now subscribes to 1019 alongside codes 1000–1003. Its read-only DecoderStream tests use the existing adapter_framing fixture `2E 20 02 01 01 DB`. Replay it split at each byte boundary and twice in one callback. Expect one and two frames respectively. Reject a corrupted checksum, then recover on the next valid frame. Disconnect halfway through a frame and check that its suffix alone produces no event.
+
+## Android integration
+
+- [fyt-vendor-dsp a53a06e](https://github.com/chrisuthe/fyt-vendor-dsp/tree/a53a06e/hudsp/app/src/main/java/com/syu/ipc) corroborates [FytServiceClient](../android/src/org/openfyt/companion/FytServiceClient.java) registration order. Transaction 3 takes callback, update code and update flag. Transaction 4 omits the flag. This checks parcel layout only. Module 0 status callbacks cannot establish module 7 support.
+- [wk2-climate 4a31226](https://github.com/chrisuthe/wk2-climate/tree/4a31226) reports empty synchronous reads and late initial values. On reconnect, restore subscriptions and show unknown values until updates arrive. Avoid inferring zero or off from silence.
+- [7870-Projects 6284954](https://github.com/chrisuthe/7870-Projects/tree/6284954/probe) provides a comparison point for callback observations. Compare recorded bytes before interpreting climate fields.
+
+## Hardware limits
+
+[7870-bus-survey cb09539](https://github.com/chrisuthe/7870-bus-survey/blob/cb09539/HARDWARE_MAP.md) reports ttyS2 at 115200 with 88 55 framing and a vendor N32P48F64 string. The speed and header agree with [OpenFYT's host protocol](protocol.md). Neither establishes pin compatibility, firmware compatibility or a portable Android device path.
+
+[wk2-bridge 0108365](https://github.com/chrisuthe/wk2-bridge/tree/0108365) observes direct vehicle CAN. [wk2DashCam 6b7bef4](https://github.com/chrisuthe/wk2DashCam/tree/6b7bef4) handles reverse video in Android. Neither establishes MCU pin assignments. The separate truck survey checklist was excluded from the repository per its handling instructions.
+
+## WK2 telemetry evidence
+
+The local FYT7870-SAAB 2025 LiJun export supplied two additional references.
+The following class names refer to these builds only.
+
+- `com.syu.ms`, SHA-256 `2805d487d54ebf6896b80eef227cbd939a5a22236ffb3a873d392b935844f18d`.
+  The `i0.sc` parser matches the wiki layouts for 374/41. Its variant check
+  includes 41. Cases 34 and 35 apply `j0.b0.D1` to each rear and front byte.
+  Rear outputs correspond to MAIN 18–21. No metric distance thresholds appear
+  in this lookup. Retain the raw codes until measured positions can be paired
+  with individual sensors on the actual decoder.
+- `com.syu.canbus`, SHA-256 `e0d521a0f9e103dfbb0561b4042193d7a24e433a7c9cfc06e645ccc2e4278459`.
+  The PA Jeep activities and their 0374 layouts associate update numbers with
+  gauge labels, units and scale factors. The G-force screen labels code 369
+  km/h, but the available stationary capture cannot confirm moving speed.
+  The companion retains raw speed for 28. The separate 5A dyno speed has
+  unit bits. Optional equipment can emit placeholders, even plausible values.
+
+Replaying the published 52 payload yields 14.6 V, 161 °F coolant and 19.1 psi
+oil pressure under these conventions. No independent instrument readings
+were available. See the [companion field guide](../android/README.md#wk2-doors-parking-sensors-and-decoder-fields).
+
+### Settings reports for base 374, variant 41
+
+The service's `i0.sc` case 64 selects 22 sub-IDs for this variant. The
+companion uses the corresponding `Activity_374_*` value lists in the CAN-bus
+APK. It keeps wire bytes separate from normalized update values. For example,
+in sub-ID 64 the second data byte 20 maps to update 123 value 2, displayed
+as a five-minute engine-off power delay. Unknown sub-IDs stay raw.
+
+For `5D`, `Activity_374_Other` selects the beeper label for 358 on vehicle ID
+2687350. The door-shutdown label applies to different IDs. Its list for 416
+excludes this vehicle. For `5F`, `Activity_374_AmbientLightSet` assigns codes
+199–206 from most to least significant bit, followed by color preset and RGB.
+Tests use synthetic settings packets.
+
+### Additional SYU labels in the 2025 LiJun CAN-bus APK
+
+The table uses zero-based payload offsets including the settings sub-ID at P0.
+The sub-IDs in the middle column are hexadecimal.
+
+| SYU | Frame and source | Evidence and limits |
+| --- | --- | --- |
+| 142 | 40 B0, low nibble of P1 capped at 8 | `Callback_0374_XP1_ZiYouGuang.U_CARINDO_COMPASS_POINT`. The app shows the index without guessing its orientation. |
+| 147 | 40 C0, P2 | `U_CARINFO_WIN_LIST`. The service also maps bits 0 and 1 to 218 and 223. The Safety and Brakemode activities associate these with side steps. Other bits have no confirmed interpretation. |
+| 370 | 40 C0, P3 | `U_CARSET_D40_DC0_D3_B70` identifies only the byte. |
+| 416 | 5D, P1 | `Activity_374_Other` offers A/C configuration on selected variants. ID 2687350 is absent from that branch. |
+| 514–521 | 40 70, P2 bits 7 to 0 | `Activity_374_PanelButton` binds the eight callback constants to controls. `AdapterCarInfo` checks the switch for value 1. `Xp_374_FunctionlActi` hides menu item 26 for the WK2 profile, so these labels are provisional. |
+| 522–523 | 40 80, P2 bits 7 and 6 | The callback constants specify offsets only. No matching WK2 control was found. |
+
+### WK2 support check and passive verification
+
+In the inspected 2025 LiJun service, the factory in i0.ht selects i0.sc for
+base 374. The 5D branch forwards P1 to 416 without a variant test. Variant
+41 enters the 40 branch containing sub-IDs 70, 80 and C0 (hex). The vendor
+callback accepts update numbers below 524. The service caches scalar updates
+and suppresses repeats in i0.ht.w0. These paths establish parser support only.
+
+In the CAN-bus app, Activity_374_Other registers for 416 but excludes ID
+2687350 from the selector. Xp_374_FunctionlActi starts with item 26 hidden
+and the 2687350 branch leaves it hidden. The eight checkbox labels in
+Activity_374_PanelButton therefore remain cross-profile references.
+The constants for 370, 522 and 523 contain only byte and bit coordinates.
+No matching vehicle controls were identified. The new comparison view can
+check publication on a connected unit without transmitting decoder commands.
+
+## 2026 LiJun cross-check
+
+The preceding control search and callback limit apply to the 2025 APKs.
+The 20260918 stock backup adds two labels. The following references are
+to JADX output for these exact APKs. Some unrelated methods failed to
+decompile, so absence of a match is inconclusive.
+
+- com.syu.ms SHA-256 `227ea578354ac728991521c653f19d3476c525c278ddcae2f13f165eeb80c0ac`
+- com.syu.canbus SHA-256 `a0d7a6610b6d65b73d948a78a21403dee43a919b3c98d08132fe9930ecdd97a1`
+
+In the service, k0/wt.java line 2683 selects rc for base 374. See
+k0/rc.java lines 1081–1216, 1302–1334 and 2128–2160 for dispatch and
+field extraction. In the CAN app, com/syu/carinfo/xp/ziyouguang/
+Activity_374_EVHybird.java lines 40–69 binds **522 to Max Regeneration**
+and **523 to E-Save**, with Battery Save and Battery Charge in that order.
+The hybrid page is shared. Its menu visibility cannot establish hardware support.
+Activity_374_Other excludes 2687350 from the 416 selector. Xp_374_FunctionlActi
+leaves panel item 26 hidden on this profile. Activity_374_PanelButton
+also associates 524 with btn_plus3 and a steering-wheel icon. Keep its
+bit numeric pending confirmation. No named control was found for 370.
+
+Saved source revisions used for scope and provenance include 7870-Projects
+6284954, its wiki 83a1a4e, wk2-climate 4a31226, 7870-bus-survey cb09539,
+wk2-bridge 0108365, wk2DashCam 6b7bef4 and fyt-vendor-dsp a53a06e.
+See the [decoder matrix and verification checklist](wk2-decoder.md).

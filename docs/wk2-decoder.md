@@ -1,0 +1,63 @@
+# WK2 decoder matrix and verification checklist
+
+Open **CAN-Box Health**. Live WK2 readings require FYT profile 2687350
+(base 374, variant 41). Expand **Recording, calibration and trials** for
+evidence collection. Keep raw exports private and review marker text before sharing.
+
+Module 7 update 1019 carries fragments of the decoder serial stream.
+Validate the checksum after reassembly. Frame types and sub-IDs below are
+hexadecimal, SYU callbacks decimal, and P0 is the first payload byte.
+[Vendor sources and example captures](chrisuthe-analysis.md) establish
+layouts. A decoded value alone does not demonstrate a live SYU callback.
+
+| 2E type | Companion readout or provisional callback mapping |
+| --- | --- |
+| 07 | Sub-IDs 1–10 decimal → 156–165. Big-endian 16 bits from P1, 24 bits for 5, 6, 9 and 10. |
+| 12, 13 | P0 → 405 and four big-endian words → 406–409. Type 13 P0 → 410. |
+| 14–16, 18, 1A, 30 | Text fields and decoder version |
+| 17, 4D, 4E, 4F | Amplifier, vehicle attitude, tire targets and camera flags |
+| 21, 27, 51 | Front climate, outside temperature and rear climate |
+| 22, 23, 24 | Rear and front parking levels, doors. Level 10 is the fallback. No distance units. |
+| 28, 29 | Raw road speed and RPM, steering angle. Check scale and sign independently. |
+| 33 | Two big-endian words and a 24-bit value → 195–197 |
+| 40 | [Settings decoder](../android/src/org/openfyt/companion/Wk2Settings.java) for 00–03, 10, 20, 21, 30, 40, 41, 50, 51, 60, 70, 80, 90, A0, A1, B0, C0, D0, E0 |
+| 48 | P0 bits 7–2 → 42, 43, 86, 67, 46, 47. P1 low nibble → 44. P2 → 40. |
+| 49 | P0 bit pairs → 499–502. P1 top pair → 503 and bits 5–2 → 504–507. P2–7 → 508–513. |
+| 52–56 | Vehicle gauges, hybrid power, driving history and charge schedule |
+| 57–5A, 60 | Drive setup, shift light, launch settings, dyno and G-force |
+| 5C | Raw only. No verified layout. |
+| 5D, 5F | Microphone and panel settings, ambient lighting |
+| 63 | P0 bits 7, 6 and 5–4 → 349, 350, 351 |
+
+The numeric layouts for 07, 12, 13, 33, 48, 49 and 63 are provisional.
+See [field extraction](../android/src/org/openfyt/companion/Wk2Telemetry.java)
+for length checks and unit conversions.
+
+| SYU | Source | Current evidence |
+| --- | --- | --- |
+| 370 | 40 C0 P3 | Byte only. Function unknown. |
+| 416 | 5D P1 | Shared selector excluded on WK2 |
+| 514–521 | 40 70 P2 bits 7–0 | Shared panel hidden on WK2 |
+| 522 | 40 80 P2 bit 7 | Vendor hybrid label Max Regeneration |
+| 523 | 40 80 P2 bit 6 | Vendor E-Save, 0 Battery Save, 1 Battery Charge |
+| 524 | 40 70 P3 bit 7 | Numeric only, outside the 12 trial targets |
+
+## Hardware sign-off still required
+
+- [ ] Record decoder model, trim, service build and profile. Check cold start, sleep,
+  reconnect and profile switching on the physical FYT unit. Confirm no stale readings.
+- [ ] Save an idle capture and repeat one labeled action and reversal at a time
+  while parked. Compare independent recordings against direct callbacks.
+  Mark missing equipment or silent callbacks as unobserved. Keep 370 unnamed
+  until repeated isolated changes and a matching control identify it.
+- [ ] Check climate units, door sides, steering centre and direction, RPM and
+  individual parking sensor bands against independent references. Measure
+  stationary targets before publishing any distance conversion.
+- [ ] Review passenger-recorded speed data against an independent speed reference
+  at several steady speeds. Check 1031 and 1032 separately from 28.
+- [ ] Bench-check board identity, UART routing, E9 byte order and loss under
+  load, F2 discovery, USB fallback and reconnect. Keep the existing MCU protocol.
+- [ ] Verify a same-signer upgrade with retained settings on the target unit.
+  Run the release build with the trusted update public key and APK signing
+  credentials. Verify the signer and rejection of invalid update packages
+  before publishing. Do not use the debug build to flash firmware.

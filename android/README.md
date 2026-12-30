@@ -6,7 +6,7 @@
 >
 > OpenFYT Companion is an independent hobby project. It is not certified, and not affiliated with or approved by FYT or Google.
 
-**Download:** Get the latest APK from [GitHub Releases (`companion-v0.2.0`)](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases/tag/companion-v0.2.0).
+**Download:** Get the latest APK from [GitHub Releases](https://github.com/NicolasKheirallah/OpenFYT-MCU/releases).
 
 ## Screenshots
 
@@ -33,7 +33,7 @@ These images predate the Power destination and the removal of the estimated volt
 - **Audio & Amplifier (`0xF4 09`–`0C`):** Says in words what keeps the sound off, edits the audio options (short mute on a source change, amplifier delays, mute after reverse, beeps), offers three starting points for common installations, tests each line in turn, shows the last 40 changes by the millisecond with counters, and copies or restores a backup. Only edited values are written, and each write is read back.
 - **Crash Black-Box (`0xF3` / `0xF4`):** Displays retained Cortex-M0 fault `PC` and `LR`, `USART2` bus error count (`ORE`/`FE`/`NE`), host `USART1` error/reset/save-failure status, all 24 decoded firmware capability chips (`0xF4 02`), two-step bench trial confirmation (`0xF4 04`), raw settings hex dump (`0xF4 08`), a hairline-divided 16-entry lifecycle event timeline (including `AMP`, `MUTE`, decoded `BUS_ERR` classes, `BUS_LOST`, `BUS_BAUD`, `BUS_DROP`, and `BUS_BAD` events) with humanized units, and one-tap log copy.
 - **Route B Updater:** Stepped two-column safety workflow with live vehicle/service readiness checks (`com.syu.ms`, ACC, and supply voltage gating), 5-point `Stm32ud.bin` pre-flight verification, `SHA-256` fingerprint, mandatory variant-warning acknowledgment, and a locked `FLASH MCU` confirmation dialog.
-- **USB-UART Host Support:** Automatic Android USB permission prompt, hot-plug attach/detach handling, and `115200 8N1` initialization for CP210x, CH340/CH341, FTDI, and CDC-ACM adapters.
+- **Optional USB-UART bench mode:** Android USB permission prompt, hot-plug attach/detach handling, and `115200 8N1` initialization for CP210x, CH340/CH341, FTDI, and CDC-ACM adapters.
 
 ## Intelligent Power Management
 
@@ -126,7 +126,7 @@ adb install -r android/OpenFYT-Companion.apk
 | `src/org/openfyt/companion/FytServiceClient.java` | `com.syu.ms` Binder client and locked Route B `cmd(27, {3, 0, 0}, path)` trigger |
 | `src/org/openfyt/companion/Power.java`, `PowerSession.java` | F6 codec, policy validation and transactions |
 | `src/org/openfyt/companion/PowerScreen.java`, `PowerChart.java` | Power settings, diagnostics, exports and calibrated session chart |
-| `src/org/openfyt/companion/SerialLink.java` | Shared USB-UART `115200 8N1` link (CP210x/CH340/FTDI/CDC-ACM) with permission prompt and hot-plug |
+| `src/org/openfyt/companion/SerialLink.java` | Shared FYT internal UART or USB-UART `115200 8N1` link (CP210x/CH340/FTDI/CDC-ACM) with permission prompt and hot-plug |
 | `src/org/openfyt/companion/ThermalFeedService.java` | Foreground service feeding SoC temperature (`0xF1 02`) every 5s while running in the background |
 | `src/org/openfyt/companion/ThermalReader.java` | Reads `/sys/class/thermal/thermal_zone*/temp` in degrees Celsius |
 | `src/org/openfyt/companion/M3Tokens.java` | Material 3 automotive dark color roles, type scale, spacing, shape, and motion tokens |
@@ -157,9 +157,658 @@ Publish the `.sig` file beside its update file, with the same name plus `.sig`. 
 
 ## Behavior worth knowing
 
-- USB adapters: CP210x, CH340/CH341, FTDI and CDC-ACM. PL2303 is not supported.
+- USB adapters: CP210x, CH340/CH341, FTDI and CDC-ACM. PL2303 support is experimental.
+
+- **FYT Ready** means the Android service is available for Main callbacks and Route B. Code 34 may be empty. The app can also read a version from OpenFYT feature discovery.
+- **FYT UART** appears after a verified F2 response through the internal UART. This requires OpenFYT firmware implementing the [native bridge](../docs/protocol.md#native-fyt-uart). Installing the APK alone cannot add this capability to older firmware. The updater polls F2 even when dashboard auto-poll is off.
+- **UART options** lets you retry Internal FYT UART or choose USB bench adapter. USB permission prompts start only in USB mode. Use USB for the Stock MCU screen, bench heartbeat and bench confirmation. Disconnect the SoC transmitter before driving the same UART on the bench.
 - A picked update file is copied to the shared Download folder (Android 10 and later), because `com.syu.ms` cannot read this app's private files. To check a signature, select the update file and its `.sig` file together. For a file you give by path, the `.sig` must be beside it.
 - A flash needs ACC on and a supply reading of at least 125 (about 11 V) no older than 5 s. After one is sent the button stays locked until the app restarts, and polling and the thermal feed stop.
-- `com.syu.ms` reports no result. After an OpenFYT update the app compares the image ID that the MCU reports (`F4 05`) with the ID in the file, also after a restart. This needs the USB-UART link. Without it, read the version after the unit restarts.
+- `com.syu.ms` reports no result. After an OpenFYT update the app compares the image ID that the MCU reports (`F4 05`) with the ID in the file, also after a restart. This needs a verified native or USB link. Without one, read the version after the unit restarts.
 - GitHub updates are only offered if the release has a file for the installed branch and camera tag: `Stm32ud.bin` (NOR), `Stm32ud_E60.bin`, `Stm32ud_SHTU.bin`, `Stm32ud_SHTU_E60.bin` and so on. If the installed version is unknown, nothing is offered.
 - The app does not detect whether the car is moving; it is not an Android Automotive app and has no driving state to ask.
+
+### FYT decoder stream
+
+On supported head units, the CAN-Box Health panel shows the number of valid
+`2E` frames received from FYT module 7, update 1019, and the last decoded frame.
+The companion subscribes automatically when it connects to `com.syu.ms`.
+No tap or transmit command is required. An empty display can mean an idle
+decoder, another framing protocol or a vendor service without this update.
+
+Each subscription starts with an empty buffer. The companion joins split
+frames, separates consecutive frames and checks the checksum before recording
+each frame under code 1019 in FYT telemetry. These are decoder messages.
+They stay separate from MCU tap exports and raw vehicle CAN identifiers.
+
+#### WK2 climate and outside temperature
+
+CAN-Box Health shows the last readings when module 7 delivers a valid eight-byte
+`2E 21` payload or two-byte `2E 27` payload. The companion applies Chrisuthe's
+[WK2 variant 41 layout](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol)
+only after FYT confirms profile 2687350. Profile changes clear partial frames
+and WK2 readings. Expand **Recording, calibration and trials** for advanced
+tools. See the [decoder matrix](../docs/wk2-decoder.md) for evidence and limits.
+
+Left and right temperatures are targets. LO is confirmed, while 254 and 255
+display as a dash. The companion respects `persist.fyt.reversetemp=true`.
+Outside temperature uses its own unit byte. Zero in the temperature byte clears
+that reading. The Fahrenheit example was captured on a WK2, while Celsius
+uses the vendor code formula. Values persist independently until updated or
+the FYT service disconnects. The display sends no climate commands.
+
+#### WK2 speed, RPM and steering
+
+CAN-Box Health displays the latest module 7 readings independently of climate.
+The four payload bytes of `2E 28` contain unsigned little-endian road speed
+and engine RPM. **Speed (raw)** retains the decoder value because the available
+stationary capture cannot establish its units or scale. The two payload bytes
+of `2E 29` give signed little-endian steering wheel angle in tenths of a degree.
+In [Chrisuthe's WK2 measurements](https://github.com/chrisuthe/7870-Projects/wiki/11-Raw-Frame-Stream#decoded-2e-29--steering-angle),
+negative means left and positive means right. The display preserves the
+measured center offset. Readings clear on FYT disconnect and can remain
+unchanged when traffic stops while connected.
+
+#### SYU signal discovery and motion correlation
+
+On WK2 profile 2687350, open **SYU signal discovery** for a rolling view of
+the last 512 readings per stream. **Set baseline** clears the live fit.
+**Analyze capture** evaluates the saved events, and comparing JSONL files
+shows each file separately. [Dashwheel's FYT definitions](https://github.com/deviloufr-ai/Dashwheel/blob/main/unitproto/src/main/kotlin/com/openauto/unitproto/fyt/FytProtocol.kt)
+suggest speed for 1031 and engine RPM for 1032. OpenFYT tests both possibilities
+for the first integer in each callback.
+
+Each callback uses the nearest remaining chronological 2E 28 frame within
+250 ms in either direction, independently per code. Pairing stops at gaps,
+invalid rows, profile changes, disconnects and recording boundaries.
+The multiplier estimates callback value divided by frame value using a
+least-squares fit through zero. Error is RMS residual divided by the callback
+standard deviation. A candidate needs at least six pairs, four distinct
+values on each side, error at most 10% and alternative error at least 25%
+or no positive alternative fit. These are exploratory thresholds. If speed
+and RPM move together, compare another recording in which they vary
+independently. A multiplier alone cannot establish road-speed units.
+
+**Multi-capture confidence.** Use **Open / compare JSONL** to compare WK2
+recordings. Clear the capture buffer between recordings after exporting.
+A capture ID contributes at most one fit per callback. The comparison favors
+the snapshot with the most pairs, then the lowest error. Files without an ID,
+with gaps, invalid rows, truncation or dropped events are excluded. At least
+80% of each callback's samples must pair. Ambiguous or sparse results add no
+support. A well-paired, varied capture that fails both fits blocks verification.
+
+| Score | Evidence for each callback |
+| --- | --- |
+| 0/3 | Insufficient evidence or conflicting mappings |
+| 1/3 | One candidate, or repeat observations with inconsistent scaling |
+| 2/3 | Two agreeing IDs pass the scale and prediction checks |
+| 3/3 | Three or more agreeing IDs pass both checks |
+
+The report estimates the median multiplier across IDs. The largest eligible
+multiplier must be at most 1.02 times the smallest, including repeated
+snapshots. Each selected fit must predict its callback within 10% normalized
+error using the median of the *other* IDs. These scores describe repeatability
+in the selected files. Different IDs alone cannot prove independent drives.
+
+#### Saved motion mappings
+
+Choose **Save mappings** in a comparison report to apply the listed 3/3
+results. Use recordings from this head unit and decoder. Each saved callback
+replaces its own previous mapping. Opening a report leaves existing choices
+intact. Tap the motion row at the top of the dashboard to review the saved
+divisors or **Forget mappings**. Clearing trial recordings does not clear
+these app-private settings.
+
+After profile 2687350 appears, the dashboard divides SYU slot 0 by the
+saved multiplier and rounds to the nearest 2E 28 count. Speed stays in raw
+units until a GPS scale is saved. The source appears beside each value. The newest valid callback or
+direct frame wins. A callback within 250 ms after a frame is ignored if it
+differs by more than both two counts and 10% of the frame value. Readings
+expire after two seconds and clear on profile changes and FYT disconnects.
+Only mappings and the optional GPS scale persist across restarts.
+
+#### GPS speed calibration
+
+On WK2 profile 2687350, open **GPS speed calibration** in CAN-Box Health.
+Start while parked, grant precise location and leave the dialog open.
+Collection is automatic. When parked again, select **Finish** to stop GPS
+and review the two results. Leaving the app, changing profiles or losing
+the FYT connection cancels the session. GPS is optional. The companion
+stores no coordinates or GPS fixes in preferences or capture exports.
+
+Each non-mock GPS fix needs speed of at least 3 m/s, reported speed
+uncertainty at most 0.5 m/s and age at most two seconds. Devices without
+speed accuracy reports cannot qualify. Each source independently pairs its
+nearest unused reading within 400 ms. The two fits use 2E 28 speed counts
+and unscaled SYU 1031 slot 0. Each needs 20 pairs and a 20 km/h span in
+both alternating groups. The group scales must agree within 3% and predict
+each other within 2 km/h RMS. A common unit label means the measured
+multiplier is within 2% of that unit, including decimal subdivisions.
+
+#### GPS history and multi-session confidence
+
+**Finish** automatically saves a summary under **GPS history** in CAN-Box
+Health. Review the latest 20 finished WK2 sessions without starting GPS or
+granting location access. Each entry contains a session ID, completion time
+and per-source pair counts and fit statistics. Canceled sessions, individual
+fixes, coordinates and raw time series are excluded.
+
+The companion scores 2E 28 and SYU 1031 independently. Each session ID
+contributes at most one scale per source. Insufficient samples or a narrow
+speed range add no evidence. A varied session that fails the fit blocks
+verification for that source while it remains in history.
+
+| Score | Evidence for that source |
+| --- | --- |
+| 0/3 | Missing, failed or conflicting evidence |
+| 1/3 | One provisional fit |
+| 2/3 | Two sessions pass the cross-checks |
+| 3/3 | At least three sessions pass the cross-checks |
+
+The highest multiplier must be within 3% of the lowest. For each session,
+the median multiplier from all other qualifying sessions must predict GPS
+speed with at most 2 km/h RMS error. Separate sessions can come from the
+same drive. Check repeatability on different drives before relying on a fit.
+
+**Save scale** applies the median 2E 28 multiplier to the WK2 dashboard.
+One or two qualifying sessions allow an explicitly provisional scale.
+The dashboard converts saved SYU speed mappings to frame counts first.
+GPS alone cannot activate a SYU mapping. A qualifying 1031 fit that disagrees
+with the saved mapping on meaning or by more than 5% on scale blocks saving.
+Missing 1031 evidence still permits direct frame calibration.
+
+**Clear history** deletes summaries and resets the scores. Saved settings
+and drift pauses survive. **Forget mappings** removes the settings and
+pauses while leaving session history intact.
+
+#### GPS drift and revalidation
+
+Finishing an opt-in GPS session automatically checks saved speed conversions.
+The companion also checks retained summaries when settings are restored or
+replaced. No background GPS access is needed. Open **GPS history** or tap
+the dashboard motion row for the latest qualifying scale change, prediction
+error and progress toward three matching sessions.
+
+| Saved conversion | What pauses it | Dashboard fallback |
+| --- | --- | --- |
+| 2E 28 counts to km/h | Scale change above 3% or saved-scale RMS error above 2 km/h | Fresh raw 2E 28 counts |
+| SYU 1031 speed | Scale or frame ratio change above 5%, or saved-scale RMS error above 2 km/h | Fresh 2E 28 reading |
+
+For 1031, the expected km/h multiplier is the saved frame multiplier divided
+by the SYU mapping factor. Without a saved km/h multiplier, the check needs
+a qualifying frame fit from the same session. RPM mappings are unaffected.
+Missing or narrow-range samples do not count. A varied session with no
+reliable fit resets progress without declaring drift.
+
+A pause keeps the original coefficients. Three subsequent qualifying
+sessions matching the saved conversion restore it automatically. Reviewing
+the same report adds no votes. This check tests an existing scale against
+recent sessions. The separate history score evaluates a proposed replacement
+across all retained sessions, so an older conflicting session can still
+block a new scale after the saved one has recovered.
+
+#### WK2 doors, parking sensors and decoder fields
+
+CAN-Box Health shows the last reports for the WK2 variant 41 layout from
+[Chrisuthe's decoder table](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol#other-frames).
+
+| Frame | Display |
+| --- | --- |
+| `24` | Open doors, hood and tailgate. The property `persist.syu.reversefrontdoor=true` swaps the two front doors. |
+| `22`, `23` | Rear and front parking sensor levels and raw bytes, left to right. |
+| `30` | Decoder version text |
+| `51` | Reported rear climate mode, target, fan, vents and lock. A decoder can send this even without a rear climate zone. |
+
+For variant 41 the vendor service uses the same lookup on all four positions.
+Raw values 1, 2, 3, 4, 5 and 6 map to FYT levels 0, 2, 4, 6, 8 and 9 respectively.
+Every other byte, including 0 and 255, maps to the default 10. The service can
+also suppress reports. These are diagnostic levels with no verified physical
+distance calibration. A default reading does not establish a clear path.
+
+Select **View 2E decoder fields** when additional frames arrive. Reopen the
+snapshot to see newer values. Frame identifiers are hexadecimal. SYU update
+codes, setting IDs and numeric values are decimal.
+
+- `14`, `15`, `16`, `18` and `1A` show payload text interpreted as UTF-8.
+- `17` shows amplifier and EQ settings. Fade and balance are centered at zero.
+- `4D` shows signed pitch and roll. `4E` reports tire fill targets, distinct
+  from measured tire pressure. `4F` shows the packed camera mode flags.
+- `52` shows drivetrain and suspension settings, gauge temperatures, oil and
+  boost pressures, battery voltage, air/fuel ratio and cooldown target.
+- `53`–`56` cover hybrid power, engine/battery history pairs and charging.
+  History units remain unknown. `57`–`59` cover drive setup, shift light
+  thresholds, launch RPM, line lock and cooldown codes.
+- `5A` shows gear, dyno speed, pressure, torque and power. Only this speed
+  field has explicit unit bits. `60` shows current and peak G-force.
+- `5D` shows built-in or OEM microphone, steering wheel A/C control and beeper.
+  Code 416 shows the raw byte. The vendor identifies it as A/C mode only on other variants.
+- `5F` shows the eight ambient light effects, color preset and individual
+  red, green and blue intensities. The vendor sliders use 0–31.
+- `40` stores the latest report for each settings sub-ID. The snapshot shows
+  the decimal sub-ID, raw data bytes in hex, then SYU code=value and the
+  setting name when known. Unknown sub-IDs retain raw bytes.
+
+| Decimal setting IDs | WK2 variant 41 fields |
+| --- | --- |
+| 0, 1, 2, 3, 16 | Cluster theme, units, fuel saver, Trip B, hill start |
+| 32, 33, 48 | Lighting, locks and entry |
+| 64, 65, 80, 81 | Shutdown delays and trailer configuration |
+| 96, 144, 160, 161 | Parking, comfort, assistance and camera options |
+| 112 | Shared FYT panel selections 514–521 and raw 524 (P3 bit 7). WK2 applicability is unverified. |
+| 128 | P2 bits 7 and 6 carry 522 Max Regeneration and 523 E-Save Battery Save/Charge in the 2026 shared hybrid UI. WK2 publication is unverified. |
+| 176, 192, 208, 224 | Compass, brakes, valet mode, suspension and AUX switches |
+
+The compass point (142) is an index. The vendor calls 147 `WIN_LIST` and
+also extracts side-step settings 218 and 223 from its two low bits.
+Code 370 is the following raw byte. Panel checkboxes describe start/stop,
+stability control, hill descent, parking assist, Eco, Sport, collision warning
+and lane departure warning in that order. The shared vendor panel is hidden
+for the Grand Cherokee profile in the inspected build.
+
+These are last-reported preferences. A setting does not establish that the
+corresponding equipment is installed or operating. Compare values with the
+vehicle's own settings screen. No settings are written by this view.
+
+The companion clears stored reports on disconnect. An open snapshot remains
+a static record. This listener only reads FYT callbacks and sends no replies.
+
+#### Compare WK2 service reports
+
+Open **CAN-Box Health → View 2E decoder fields → Compare SYU**. The comparison
+starts when module 7 code 1000 reports profile 2687350 (374/41). It compares
+the latest decoded 1019 frame value with the latest direct callback for
+370, 416 and 514–523. Reopen to refresh. Changing profile or disconnecting
+clears the comparison. A dash means no valid sample since identification.
+The service can replay cached values and suppress unchanged updates. The two
+columns are asynchronous, so equality alone cannot verify a feature or a label.
+
+#### Record and export FYT traffic
+
+Under **CAN-Box Health → 2E + SYU**, select **Record**. Enter an optional label and press **Mark** immediately before the action.
+The label stays in the field for reuse. Blank labels create numbered markers.
+Record a baseline and repeat one observation at a time. Select **Stop** and
+**Export JSONL**, then choose a local destination. The export snapshots
+the buffer when you press Export. Recording again appends to the buffer.
+**Clear** discards the in-memory history. Export before closing the activity.
+
+The rolling buffer retains up to 2 MiB of ASCII event lines. The first JSON
+object gives the format, recording state and number of evicted rows. Following
+lines include sequence, wall time in milliseconds, monotonic nanoseconds,
+module and profile from code 1000 (null until known). Times are companion
+processing times. A disconnect resets the profile. Raw data may contain
+vehicle identifiers and text. Review exports before sharing.
+
+- `chunk` holds the original 1019 integer array, including noise and partial
+  frames. A `frame` row records the complete checksum-valid hex, including
+  header and checksum, after the chunk that completed it.
+- `wk2_layout` gives candidate values even when the profile is unknown.
+  Restrict WK2 analysis to profile 2687350. Compare 40 C0 P3 with 370,
+  40 80 P2 bits 7 and 6 with 522 and 523, 40 70 P2 with 514–521, and
+  5D P1 with 416. P0 is the first payload byte.
+- `callback` holds the integer arrays for subscribed module 7 codes 1000–1003,
+  370, 416 and 514–523. Check changes on both sides of a marker because
+  callbacks may arrive before the corresponding frame. Missing updates do
+  not rule out support. Repeated changes with a known action provide stronger
+  evidence than matching initial values.
+
+#### Analyze a WK2 capture
+
+In CAN-Box Health choose **Analyze capture** for the current snapshot or
+**Open / compare JSONL** for a saved OpenFYT-2E-v1 export. **Report → Copy report** copies the
+results. Analysis runs locally and leaves the recording unchanged.
+
+Only profile 2687350 contributes evidence. The analyzer checks complete
+frame hex, length and checksum, then extracts the 12 candidate fields again.
+It ignores precomputed mappings and avoids counting the 1019 chunks twice.
+Each scalar callback is matched in order to the nearest unused frame value
+for that code within 250 ms either side. Gaps, invalid rows, profile changes,
+disconnects and recording boundaries end a matching segment.
+
+Mark each observation and keep notes. A marker lists changes up to five
+seconds later, until the next marker, when the same source has a baseline
+within five seconds of the change. The summary highlights codes with two
+or more changes between matching pairs and no mismatched pairs. These are
+analysis heuristics. Neither agreement nor a silent callback proves what
+equipment is installed. The marker timeline is capped at roughly 16,000
+characters. Import limits are 4 MiB of ASCII JSONL, 30,000 lines and 64 KiB
+per line.
+
+#### Compare labeled recordings
+
+1. Under **CAN-Box Health**, record a baseline. Enter a short label such as
+   “Door open” and press **Mark** just before the action. Use separate labels
+   for opposite actions. Labels are saved in plain text, up to 64 characters.
+2. Stop and export. After saving, clear the buffer before recording the next
+   independent run. Stopping and restarting alone keeps the recording ID.
+3. Repeat with the same spelling and case. Include an idle control if possible.
+4. Choose **Open / compare JSONL** and select 2–12 files together in the
+   document picker. Select one file for the single-capture report.
+
+The report groups the same label, code and before/after frame values. Each
+recording counts once per transition. The denominator counts recordings
+with that label, including those without a recent baseline. SYU agreement
+requires an equal callback paired to that frame in the same marker window.
+Callbacks are paired separately within each file. A recording may contain
+both equal and conflicting pairs. Compare control runs and other labels
+before attributing a function to a field.
+
+The optional v1 fields are `capture_id` on snapshots and `label` on markers.
+Legacy exports use the first retained event time as a fallback ID, so avoid
+comparing overlapping legacy files. Unlabeled observations contribute to
+callback counts only. Each file retains up to 256 labels and 512 transition
+patterns for comparison. Reports flag omitted patterns.
+
+#### Guided WK2 capture
+
+With the vehicle parked and profile 2687350 connected, open **CAN-Box Health →
+Guided WK2 capture**. Export and clear earlier recordings first. Name one
+reversible action in up to 40 characters. The guide sends no vehicle commands.
+
+1. Leave controls unchanged for five seconds. Tap **Mark action** immediately
+   before performing the named action.
+2. Hold that state for five seconds. Tap **Mark restore** immediately before
+   restoring the original state.
+3. Wait five seconds for automatic analysis. Queued runs save and compare automatically.
+   For manual trials, export the recording, clear it,
+   then repeat with the same label. Capture a separate idle control and compare
+   all three JSONL files together using **Open / compare JSONL**.
+
+The four numbered markers use the reserved prefixes `Guide idle · `,
+`Guide action · `, `Guide restore · ` and `Guide end · `. A guide measures
+all 12 candidate fields. No observations means insufficient evidence.
+The scores are heuristics, not probabilities.
+
+- **SYU publication, 0–3 per code.** Zero means no direct callback. One
+  means a callback was seen, two requires an equal frame/callback pair,
+  and three requires matched value changes in two distinct clean recordings
+  with explicit capture IDs. Legacy timestamps cannot earn the third point.
+  A disagreeing pair caps the score at one. Replayed callbacks are possible.
+- **Action association, 0–4 per label, code and transition.** One point
+  for a change after a stable baseline, one for returning to baseline in
+  every responding recording, one for matching SYU callbacks in every
+  responding recording without disagreement, and one for repetition across
+  recordings. Inconsistent responses across eligible trials cap the score
+  at two. No qualifying changes earns zero.
+- Baseline samples must span at least two seconds. Action and return windows
+  last five seconds. A changing baseline or multiple action values prevent
+  a positive result. Missing baseline coverage is excluded. Incomplete,
+  disconnected, dropped, malformed or discontinuous trials do not earn action
+  points. Earlier manual recordings still contribute to publication scores.
+- If other codes always change with the candidate, vary one factor at a time
+  before assigning a meaning. A high score alone cannot identify 370, 522
+  or 523, or prove that WK2 equipment supports 416 or 514–521.
+
+
+#### Idle controls and automatic signal isolation
+
+In **Guided WK2 capture**, enter exactly the same action label and select
+**Idle control**. Start in the same state as the action trials. Leave the
+controls unchanged. Three five-second windows advance automatically, then
+the recording stops and analysis opens. The control markers use the prefixes
+`Control idle`, `Control hold`, `Control check` and `Control end`. Earlier
+manual no-action recordings lack these markers and cannot serve as controls.
+
+For off-queue trials, export and clear between runs. The comparison groups controls by label,
+code and initial value. Each qualifying recording counts once. A code needs
+baseline samples spanning at least two seconds and a frame observation in
+each window. The idle line shows how many qualifying controls changed out
+of the total. If any changed, the action score becomes zero for that starting
+value. This flags a possible background change, without ruling out a real
+response to the action.
+
+- **Unresolved with** lists codes that changed during a responding trial
+  and never stayed stable through another fully observed response. Repeat
+  the action while keeping those other inputs fixed, if possible.
+- **Separated from** lists codes observed to stay stable in at least one
+  trial where the candidate changed. Missing frames cannot establish separation.
+- **Isolated among observed codes** requires all four action points, a quiet
+  matching idle control, at least one stable comparison signal and no unresolved
+  peers. Otherwise the score is capped at three or lower. These checks do
+  not affect the separate SYU publication score.
+
+Only the 12 target codes are compared. Isolation within this set cannot
+exclude unobserved inputs or establish what a vehicle feature does.
+
+#### Recommended follow-up trials
+
+**Analyze capture** and **Open / compare JSONL** show the first three suggestions
+under **Recommended follow-ups**. Select **Follow-ups** to see all suggestions.
+Select one or more suggestions and tap **Pin selected**. Pinned trials
+stay ahead of automatic suggestions in selection-list order. Pinning an
+automatic suggestion promotes the existing entry. Each entry keeps
+its trial mode, action label, target codes and instructions. The queue holds
+up to 64 trials. Each session starts with an explicit tap.
+
+The planner groups identical steps across codes and checks for missing
+profile data, interrupted trials, idle changes, absent controls, callback
+disagreements, signals that moved together, incomplete reversals and missing
+repeat observations. It uses only the files in the current analysis. Include
+the previous controls and action recordings when comparing the next run.
+
+For example, if 522 and 370 changed together, a follow-up can request a
+repeat from the same raw value while 370 stays steady. Keep recording both
+signals. A missing 370 frame cannot show that it stayed steady. If an idle
+control also changed, investigate the background activity before collecting
+a new matched set. The earlier noisy control remains evidence in any
+comparison that includes it.
+
+Use only reversible controls that are safe to operate while parked. No trial
+sends vehicle commands. A recommendation describes an evidence gap and does
+not establish a vehicle function or installed equipment.
+
+#### WK2 session summaries and confidence exports
+
+The guide summarizes each session automatically. **CAN-Box Health → Last
+session** reopens the latest summary and its last available confidence report.
+The summary lists completed actions, idle controls, interruptions, missing-frame
+retries, individual observations, the stop reason and the queue at that time.
+Changes in threshold status are relative to the session’s first comparison.
+A checkpoint with an unfinished run can remain after an unexpected restart.
+An interrupted run adds no completed trial. Its report may show the prior
+successful comparison from that session.
+
+Choose **Export TXT** in **Last session**, or **Report → Export confidence TXT**
+in any analysis or comparison, then choose a destination. The UTF-8 report
+names its source. A queued session compares up to 12 saved recordings, which
+can include earlier sessions. A single off-queue guide uses its current
+recording. Opening other JSONL files leaves the saved session unchanged.
+
+For each of 370, 416 and 514–523, counts show how many distinct recording
+IDs contained frames, callbacks, equal pairs, tracked changes or disagreements.
+Review publication scores, labeled action responses, idle noise, unresolved
+peers and recommended follow-ups alongside these counts. Shared vendor labels
+are provisional. A threshold alone cannot verify equipment or name a signal.
+
+Reports include action labels but omit raw JSONL event rows. Review labels
+before sharing.
+
+#### Guided WK2 retries
+
+When a queued trial is interrupted, misses target frames or pauses for
+review, the queue keeps the step and its recovery advice across restarts.
+The next step in the session summary includes the advice. Check the listed
+2E frame groups for missing targets, compare callback timing for disagreements,
+or review prior baselines and idle noise for reopened thresholds.
+
+Open **CAN-Box Health → Guided WK2 capture** with the paused step first.
+Export and clear any partial recording first. **Retry baseline** starts one
+fresh run with the original mode, targets and label. Supply a label if blank.
+**Resume after recovery** is off by default. **Separate trial** leaves the retry
+queued while you run a different action or an idle control.
+
+For a retry with listed targets, the companion keeps the step pinned until
+it analyzes the saved recording. **Last session** and the TXT report show
+each target’s publication score and retry outcome. A prior high score alone
+cannot clear a retry.
+
+- Every target must meet its existing confidence thresholds in the rolling
+  comparison. An action retry must also show a matched frame and callback
+  change in the new recording. Codes 370, 522 and 523 require a paired,
+  restored 4/4 response for the retry label.
+- An idle retry needs quiet coverage in the new recording. For 370, 522 and
+  523, the label and baseline must match a recorded action.
+- A failed check keeps the retry paused. If another action or idle control
+  is needed first, move it to the front in **Trial queue**. An interrupted
+  comparison leaves the retry available after restart.
+
+A successful retry clears the queued step. Enabling **Resume after recovery**
+also allows the next eligible baseline to start after the five-second
+countdown. The retry counts toward the six-run limit. Existing trend pauses
+and manual action markers still apply. A general retry without target codes
+uses frame coverage alone and cannot start automatic progression.
+
+#### WK2 confidence trends
+
+With **Auto-advance labeled trials** enabled, the guide checks trends after
+each comparison. It keeps pinned work, retries and stream checks first.
+Eligible labeled automatic trials can proceed ahead of targets needing
+review. A group pauses if any target needs review. The queued trial remains
+available for a manual restart. The guide still requires manual action and
+restore markers and keeps the six-run limit.
+
+Review is required for callback disagreements, a newly reopened threshold,
+falling publication or action confidence, or a missing earlier action.
+The guide also pauses when the latest session adds no new recording IDs.
+Three consecutive scored sessions with fresh recording IDs and unchanged
+publication, matched-change counts and selected action score trigger review
+for unresolved targets with observations. Each session can include older
+recordings. The trend report lists affected codes and reasons. A pause is
+not a finding about installed equipment.
+
+After two scored sessions with different recording sets, each successful
+guided analysis automatically refreshes the **Auto** queue entries, including
+after an off-queue guide. The report shows **trends applied**. **Compare all**
+uses trends when the archive recording IDs match the latest scored session.
+Otherwise it uses the archive recommendations alone. Manual imports and
+opening the trend report leave the queue unchanged.
+
+Pinned work and started retries stay first. The automatic list keeps frame
+stream checks ahead of trend recommendations for disagreements, idle noise,
+reopened targets and stalled responses. Those recommendations replace routine
+steps for the same codes. Grouped recommendations keep the remaining codes
+and their baseline instructions. Targets meeting the latest thresholds drop
+out of automatic work. Trend analysis does not change confidence scores or
+enable auto-advance.
+
+Open **CAN-Box Health → Confidence trends** for a TXT export or choose
+**Follow-ups → Pin selected** to queue a recommendation. Guided summaries
+automatically include the trend summary and highest priority suggestion.
+Pinning a trial leaves recording under your control.
+
+The analyzer needs two scored sessions with different recording sets.
+It keeps the newest occurrence of each identical set within the latest
+20 sessions. Scores appear in session order. Rising and falling indicate
+one direction of change, mixed indicates both, and unchanged indicates
+no change. A dash means the labeled transition had no qualifying response.
+The analyzer skips missing observations when calculating direction.
+
+Overlapping sessions can reuse recordings. Switching between a single run
+and the rolling archive or losing earlier recordings can change scores.
+The analyzer never adds scores together. It prioritizes disagreements,
+idle noise, missing responses and reopened thresholds. Codes meeting the
+latest threshold receive no trend follow-up. Review the underlying reports
+before interpreting a change as evidence of equipment or signal meaning.
+
+#### Compare WK2 sessions
+
+**CAN-Box Health → Session history** keeps the latest 20 guided sessions
+in private app storage, newest first. Checkpoints update the same entry
+throughout an auto-advance session. Starting session 21 replaces the oldest.
+Tap an entry to review, copy or export the report. An older installation’s
+last text report remains readable after upgrade.
+
+Choose **Compare** to open the two latest sessions with scores, or select
+any two scored entries. The comparison always runs from earlier to later
+in session order. It uses each session’s last successful analysis. Sessions
+without scores, including migrated text-only reports, stay out of the picker.
+An interrupted session can retain scores from an earlier run in that session.
+**Export TXT** saves the comparison. Comparing history leaves the queue,
+progress and confidence scores unchanged.
+
+- Check **shared**, **added** and **removed** recording counts before
+  interpreting a change. A rolling comparison can include earlier sessions
+  and lose recordings as the 12-file archive rotates. A single-run analysis
+  covers only the current recording. Scores are compared side by side.
+- **Newly met** and **Reopened** show changes in threshold status. Review
+  publication scores, disagreements and counts of clean recordings with
+  matched changes for 416 and 514–521. For 370, 522 and 523, also check
+  guided scores by label and transition. A dash means no qualifying response.
+  A threshold change alone cannot identify a function or verify equipment.
+- **Clear history** deletes session summaries and scores while keeping raw
+  recordings, progress and the queue. **Clear saved** also clears history
+  when removing the recordings and automatic follow-ups.
+
+#### Persistent WK2 trial queue and progress
+
+In **CAN-Box Health**, open **Trial queue** to review pending work. Tap an
+entry to move it to the front or remove it. **Guided WK2 capture** uses the
+first entry. Supply a label if it is blank. Changing an existing label or
+switching trial mode runs a separate trial and keeps the original queued.
+
+**Auto-advance labeled trials** is optional and applies to one session of
+up to six queued runs, including the first. After each save and comparison,
+a five-second countdown shows the next labeled trial. Choose **Pause and
+review** to open the report instead. Only the baseline starts automatically.
+Action trials still wait for **Mark action** and **Mark restore**. Idle controls
+run on their usual timer. The guide sends no vehicle commands.
+
+The session stops for an empty queue, missing frames, an unlabeled or
+untargeted next step, or an unchanged recommendation. A lost profile or
+interrupted session cancels automatic progression. Re-enable it when ready.
+
+**Automatic stopping thresholds** are recalculated from the saved comparison.
+For 416 and 514–521, a publication score of 3/3 stops automatic repeats.
+For 370, 522 and 523, the same publication evidence must accompany at least
+one guided response and every observed response must score 4/4. The report
+lists qualifying codes. A later disagreement or noisy control can reopen
+a target. A grouped recommendation keeps its remaining targets. A pinned
+trial stays queued and pauses progression if all its targets qualify.
+These thresholds indicate callback agreement and reproducible associations.
+They cannot establish a code’s meaning or confirm installed vehicle features.
+
+The queue and counts are stored in private app preferences. They survive
+activity recreation, restarts and clearing the capture buffer.
+
+A finished queued trial with no dropped events saves automatically in private
+storage excluded from Android backup. Saving clears the recording buffer.
+The first recording opens its own report. Subsequent runs automatically
+compare the latest 12 saved recordings, including idle controls and retries
+with missing targets. **Follow-ups** uses that combined evidence. Each new
+recording beyond 12 replaces the oldest. Export important trials first.
+
+The first saved report and every successful saved comparison rebuild the
+**Auto** entries in recommendation order. Obsolete suggestions drop out.
+The report shows how many trials were kept, generated or skipped at the
+64-entry limit. Pinned trials, pre-upgrade entries and started retries keep
+their place. Use **Pin to front** to keep an automatic suggestion. Removing
+an entry skips it until a later comparison recommends it again.
+
+Open **Saved trials** and tap **Compare all** to refresh the queue again.
+Manual analysis and imported files only offer suggestions for pinning.
+Tap a saved recording to export its JSONL. **Clear saved** deletes the
+archive, session history and automatic entries while preserving pinned work and progress.
+Clear saved trials before switching vehicles to keep evidence separate.
+If saving fails, the step stays queued and the buffer remains available for
+manual export. Manual and off-queue runs still need export before clearing
+or closing the activity.
+
+- A finished trial advances the queue when every listed target appeared in
+  a valid frame during the run. A general trial without listed targets needs
+  at least one of the 12 monitored fields. A missing target leaves the step
+  queued for retry. The timer can finish without collecting usable evidence.
+- Ending early, leaving the foreground, losing the WK2 profile or dropping
+  buffered events interrupts a trial. An interrupted entry stays queued and
+  begins with a fresh baseline next time. The app never resumes automatically.
+- **Progress** counts completed guided runs that saw each field, a change
+  in that field, or a valid direct callback. Repeated samples within a run
+  count once. Counts include idle controls and finished runs missing other
+  targets. Interrupted runs do not increment signal counters. Imported files
+  and manual recordings do not affect these totals.
+- **Copy** copies counts and the 20 most recent trial summaries. **Reset
+  progress** clears only the counters and history after confirmation.
+  Removing a queued step leaves existing results intact.
+
+For 370, 522 and 523, compare saved action and idle runs to isolate a
+candidate function. For 416 and 514–521, check the timing and agreement of
+frame changes and callbacks. Queue completion alone establishes neither the
+meaning of a code nor support for the corresponding vehicle feature.

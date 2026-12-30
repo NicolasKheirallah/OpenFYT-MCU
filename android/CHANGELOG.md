@@ -2,6 +2,29 @@
 
 All notable changes to the OpenFYT Companion Android app and Route B updater (`android/`).
 
+## Unreleased
+
+### FYT decoder and WK2 diagnostics
+
+- Companion 0.7.0 (version code 7) reassembles module 7 update 1019 across callback boundaries, checks 2E checksums and recovers after corruption. WK2 display requires profile 2687350. Profile changes clear stale readings and partial frames.
+- Added climate, outside temperature, doors, parking levels, speed, RPM, steering, text, settings and optional vehicle gauges. The [decoder matrix](../docs/wk2-decoder.md) covers the 22 settings groups and provisional 07, 12, 13, 33, 48, 49 and 63 layouts.
+- Added [2026 LiJun hybrid labels](../docs/chrisuthe-analysis.md#2026-lijun-cross-check) for 522 Max Regeneration and 523 E-Save. Retained raw bits and exposed 524 separately. Code 370 remains unnamed. WK2 publication of 370, 416 and 514–524 needs vehicle evidence.
+- Added live SYU change tracking, motion correlation, opt-in GPS calibration, session history and drift checks. Road speed scaling and metric parking distances remain unverified.
+- Grouped advanced controls under **Recording, calibration and trials**. Record bounded JSONL with labeled markers, import up to 12 exports and compare validated frames with callbacks. Duplicate recording IDs count once.
+- Added guided baseline, action, restore and idle trials with separate publication and action scores. Saved comparisons flag noise and correlated signals. A persistent queue tracks progress, recommends follow-ups and supports optional progression, pauses and guided retries. Session history and exportable reports show confidence trends and recovery outcomes.
+- Verified JVM tests and an API 33 emulator upgrade from a same-key 0.6.0 debug build, JSONL export, three-file synthetic import and text report export. Physical FYT testing remains open.
+
+### Installation and release status
+
+Use `adb install -r OpenFYT-0.7.0-debug.apk` only on a compatible test installation with the same signer. Back up captures before switching keys or clearing app data. Debug builds without an update public key skip firmware signature verification. Do not flash with this build. Release packaging requires the trusted public key and APK signing credentials.
+
+### Connectivity
+
+- Prefer the internal UART through FYT module 8 and verify an OpenFYT F2 reply. USB bench mode is selectable from the connection chip.
+- Ignore empty FYT version callbacks and try system properties and native F4 02 discovery.
+- Show USB permission, adapter setup and live diagnostic status separately. Refresh F2 during pre-flight and reconnect after USB I/O failures.
+- Share the adapter between the activity and thermal service. Add CDC control interface handling and experimental PL2303 setup.
+
 ## [companion-v0.6.0] - 2026-12-29
 
 ### Added
