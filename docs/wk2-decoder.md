@@ -21,7 +21,8 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 17, 4D, 4E, 4F | Amplifier, vehicle attitude, tire targets and camera flags |
 | 21, 27, 51 | Front climate, outside temperature and rear climate |
 | 22, 23, 24 | Rear and front parking levels, doors. Level 10 is the fallback. No distance units. |
-| 28, 29 | Raw road speed and RPM, steering angle. Check scale and sign independently. |
+| 28 | P0–1 → 369 and 1031 (raw speed), P2–3 → 1032 (RPM). Both words unsigned little-endian. |
+| 29 | Signed little-endian steering. Check centre, direction and physical scale independently. |
 | 33 | P0–1 → 195, P2–3 → 196, P4–6 → 197, unsigned big-endian. WK2 units unknown. |
 | 40 | [Settings decoder](../android/src/org/openfyt/companion/Wk2Settings.java) for 00–03, 10, 20, 21, 30, 40, 41, 50, 51, 60, 70, 80, 90, A0, A1, B0, C0, D0, E0 |
 | 41 | P0 bits 6 and 7 are right and left indicator flags |
@@ -72,7 +73,7 @@ for length checks and unit conversions.
   individual parking sensor bands against independent references. Measure
   stationary targets before publishing any distance conversion.
 - [ ] Review passenger-recorded speed data against an independent speed reference
-  at several steady speeds. Check 1031 and 1032 separately from 28.
+  at several steady speeds. Check 369, 1031 and 1032 separately from 28.
 - [ ] Bench-check board identity, UART routing, E9 byte order and loss under
   load, F2 discovery, USB fallback and reconnect. Keep the existing MCU protocol.
 - [ ] Verify a same-signer upgrade with retained settings on the target unit.

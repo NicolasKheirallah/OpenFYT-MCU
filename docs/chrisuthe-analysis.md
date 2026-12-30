@@ -329,3 +329,19 @@ the six local MainServer, CAN and ProtocolUpdate APKs (including native
 libraries and databases), the checksum-checked Intel HEX reconstructions
 of stock MCU builds 20260608 and 20260721, or the saved Chrisuthe projects.
 Dynamic assembly remains possible. No decoder-box firmware was available.
+
+## Motion callbacks and steering overlay
+
+In the 2025 i0.sc and 2026 k0.rc LiJun services, decimal case 40
+(frame 28) sends the first unsigned little-endian word unchanged to both
+1031 and 369, then the second to 1032. Callback_0374_XP1_ZiYouGuang
+names 369 U_CARSET_D28_D0_D1. PAJeepGForceAct prints that integer
+directly in tv_text5. Matching 369 and 1031 readings come from the same
+source and cannot independently establish a road-speed conversion.
+
+Case 41 (frame 29) passes the steering bytes and a reference magnitude
+of 4600 for variant 41 to the tracking helper. The 2026 k0.wt.i helper
+decodes signed little-endian, scales and clamps the result to the camera
+overlay range, and supports a reversed or static display. The reference
+magnitude therefore describes overlay scaling. Physical angle and direction
+still need an independent measurement.

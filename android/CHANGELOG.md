@@ -6,6 +6,8 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Subscribe to 369 and report received values separately from frame 28. Export the two unsigned little-endian words as 369/1031 and 1032 on WK2. Added tests for byte order, profile changes and callback limits.
+
 - Added passive WK2 subscriptions, discovery counts and JSONL analysis for 195–197 and 524. Display unsigned frame 33 values and the 2026 steering-wheel ON icon highlight. The 12 guided targets are unchanged.
 - Added base 373 STEER_MAIN and selected base 374 panel displays. Decode base 424 trip readings with frame 38 units and unavailable markers. Added tests for profile isolation, short frames, unsigned ranges and export.
 

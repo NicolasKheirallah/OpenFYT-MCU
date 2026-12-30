@@ -476,7 +476,7 @@ vehicle identifiers and text. Review exports before sharing.
 - `chunk` holds the original 1019 integer array, including noise and partial
   frames. A `frame` row records the complete checksum-valid hex, including
   header and checksum, after the chunk that completed it.
-- `wk2_layout` includes some candidates with an unknown profile. Candidates 195–197 and 524 require profile 2687350 and complete fields.
+- `wk2_layout` includes some candidates with an unknown profile. Candidates 195–197, 369, 524 and 1031–1032 require profile 2687350 and complete fields.
   Restrict WK2 analysis to profile 2687350. Compare 40 C0 P3 with 370,
   40 80 P2 bits 7 and 6 with 522 and 523, 40 70 P2 with 514–521, and
   5D P1 with 416. P0 is the first payload byte.

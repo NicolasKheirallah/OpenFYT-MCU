@@ -5,23 +5,24 @@ import java.util.Arrays;
 /** Passive WK2 observations outside the guided trial scores. Only compare bits
  * within a single frame. Vendor callbacks may be cached, local or reordered. */
 final class Wk2Observations {
-    private static final int[] CODES = {195, 196, 197, 353, 354, 397, 398, 490, 524};
+    private static final int[] CODES = {195, 196, 197, 353, 354, 369, 397, 398, 490, 524};
     static int[] subscriptions() { return CODES.clone(); }
     private final int[] callbacks = new int[CODES.length];
     private final int[] last = new int[CODES.length];
     private String last33;
+    private int frames28, speed, rpm;
     private int frames33, frames524, last524;
     private int media, carUi, only354, cooldown, different, frames490, last490;
 
     void reset() {
         Arrays.fill(callbacks, 0);
         last33 = null;
-        frames33 = frames524 = 0;
+        frames28 = frames33 = frames524 = 0;
         media = carUi = only354 = cooldown = different = frames490 = 0;
     }
 
     void callback(int code, int value) {
-        int max = code == 197 ? 0xFFFFFF : code == 195 || code == 196 ? 65535 : code == 490 ? 255 : 1;
+        int max = code == 197 ? 0xFFFFFF : code == 195 || code == 196 || code == 369 ? 65535 : code == 490 ? 255 : 1;
         if (value < 0 || value > max) return;
         int i = Arrays.binarySearch(CODES, code);
         if (i < 0) return;
@@ -35,7 +36,11 @@ final class Wk2Observations {
 
     // DecoderStream or DecoderAnalysis already verified length and checksum.
     void frame(byte[] f) {
-        if (Decoder33.complete(f)) {
+        if (f.length == 8 && f[1] == 0x28) {
+            frames28++;
+            speed = Wk2Motion.littleEndian(f, 3);
+            rpm = Wk2Motion.littleEndian(f, 5);
+        } else if (Decoder33.complete(f)) {
             frames33++;
             last33 = Decoder33.raw374(f);
         } else if (has524(f)) {
@@ -58,6 +63,9 @@ final class Wk2Observations {
 
     String summary() {
         StringBuilder s = new StringBuilder();
+        if (frames28 > 0) s.append("\n28 · Frames ").append(frames28)
+                .append(" · Last raw speed (369/1031) ").append(speed)
+                .append(" · RPM (1032) ").append(rpm);
         if (frames33 > 0) s.append("\n33 · Frames ").append(frames33).append(" · Last ").append(last33)
                 .append(" · WK2 units unknown");
         if (frames524 > 0) s.append("\n40 70 · Frames with P3 ").append(frames524)

@@ -78,6 +78,12 @@ final class DecoderCapture {
         };
         Wk2Reports.extract(frame, append);
         // Keep these out of guided scoring. Other profiles reuse both layouts.
+        if (wk2() && frame.length == 8 && frame[1] == 0x28) {
+            int speed = Wk2Motion.littleEndian(frame, 3);
+            append.accept(369, speed);
+            append.accept(1031, speed);
+            append.accept(1032, Wk2Motion.littleEndian(frame, 5));
+        }
         if (wk2() && Decoder33.complete(frame)) {
             append.accept(195, Wk2Vehicle.word(frame,0));
             append.accept(196, Wk2Vehicle.word(frame,2));
