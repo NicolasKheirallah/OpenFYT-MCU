@@ -19,7 +19,7 @@ The previous commit `72bb4d6` measured 44,200 B `openfyt.bin`, 44,180 B `size` t
 
 The 1,536 B stack floor is asserted in `target/n32g031/app/memory.ld:6-7,40` against `_stack = ORIGIN(RAM) + LENGTH(RAM)` (8 KiB SRAM minus the 32 B retained `KEEP` area). The build-time guard uses 5,156 + 1,536 = 6,692 B against a conservative 8,176 B RAM limit, leaving 1,484 B of margin.
 
-Do not read the checked-in build directories as current measurements. `build-m0/` holds a stale 47,616 B image from before the size review; `build/` holds a stale 23,284 B image that also fails `board_audio_test.py`. Both predate `40034a8` and are not release candidates. Always build into a fresh directory before quoting a size.
+Build into a fresh directory under `build/` before quoting a size. Local images may predate the size review.
 
 ## Full-feature measurements
 

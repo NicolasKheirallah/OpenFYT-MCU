@@ -90,7 +90,7 @@ if command -v cc >/dev/null && [ -f "$app/power_mgr.c" ]; then
   host="$out/power-host"
 fi
 java -ea -cp "$out/test" org.openfyt.companion.PowerTests ${host:+"$host"}
-stm32="${OPENFYT_TEST_IMAGE:-../build-m0/n32g031/Stm32ud.bin}"
+stm32="${OPENFYT_TEST_IMAGE:-../build/m0/n32g031/Stm32ud.bin}"
 if [ -f "$stm32" ]; then
   java -ea -cp "$out/test" org.openfyt.companion.CompanionTests "$stm32"
 else

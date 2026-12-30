@@ -27,44 +27,44 @@ OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB fl
 Standard build (`<date> NOR_53_L7870_N32P48F64_3G_V:0.5_OpenFYT`):
 
 ```sh
-python3 target/n32g031/build.py out
+python3 target/n32g031/build.py  # writes to build/firmware/
 ```
 
 The same build with GNU `arm-none-eabi-gcc` `-Os` instead of Clang `-Oz` (tested in the emulator only):
 
 ```sh
-python3 target/n32g031/build.py out-gcc --compiler gcc
+python3 target/n32g031/build.py build/firmware-gcc --compiler gcc
 ```
 
 360-camera variant (`<date> NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT`):
 
 ```sh
-python3 target/n32g031/build.py out-e60 --e60
+python3 target/n32g031/build.py build/firmware-e60 --e60
 ```
 
 `SHTU` (or `YIN` / `AYI` / custom) variant:
 
 ```sh
-python3 target/n32g031/build.py out-shtu --variant SHTU --e60
+python3 target/n32g031/build.py build/firmware-shtu --variant SHTU --e60
 ```
 
 Retarget an existing built OpenFYT `Stm32ud.bin` to any variant without recompiling (or auto-match your unit's stock `Stm32ud.bin` header, product, and `E60` tag):
 
 ```sh
-python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --variant SHTU --e60 -o out-shtu/Stm32ud.bin
-python3 target/n32g031/bench.py stamp-variant build-m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o out-matched/Stm32ud.bin
+python3 target/n32g031/bench.py stamp-variant build/m0/n32g031/Stm32ud.bin --variant SHTU --e60 -o build/firmware-shtu/Stm32ud.bin
+python3 target/n32g031/bench.py stamp-variant build/m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o build/firmware-matched/Stm32ud.bin
 ```
 
 `L6315` head units, see [below](#l6315-head-units-uis7862-ts10):
 
 ```sh
-python3 target/n32g031/build.py out-l6315 --platform L6315 --e60
+python3 target/n32g031/build.py build/firmware-l6315 --platform L6315 --e60
 ```
 
 Custom version string (must include `_L7870_` for `lsec6318update` to accept it):
 
 ```sh
-python3 target/n32g031/build.py out-custom --version "2026.12.27 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT"
+python3 target/n32g031/build.py build/firmware-custom --version "2026.12.27 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT"
 ```
 
 Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and fails if the application is larger than 48,128 bytes (47 KiB of the 48 KiB region). `--max-size` sets another limit, and `--without power,can,macros,audio-log` leaves optional parts out. See [the firmware README](../target/n32g031/README.md#leave-parts-out).
@@ -168,16 +168,16 @@ For CMSIS-DAP or DAPLink probes instead of ST-Link, pass `-c "set INTERFACE cmsi
 
 ```sh
 # Health, uptime, stack headroom, storage status, and trial state (0xF0)
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin report
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin report
 
 # Live 10-channel ADC, GPIO, panel supply, SoC temp, and UART2 error snapshot (0xF2)
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin diag
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin diag
 
 # Crash PC/LR and last 24 events, including amplifier and mute changes (0xF3)
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin blackbox
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin blackbox
 
 # Supported feature bitmask and version string (0xF4 02)
-python3 target/n32g031/control.py sim:build-m0/n32g031/openfyt.bin features
+python3 target/n32g031/control.py sim:build/m0/n32g031/openfyt.bin features
 ```
 
 ### Sound and amplifier
