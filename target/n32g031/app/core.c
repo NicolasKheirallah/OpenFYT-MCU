@@ -850,8 +850,39 @@ static void update_thermal_fan(Core *c) {
     }
     c->out.fan=c->fan_auto ? PIN_HIGH : PIN_LOW;
 }
+static void report_temperature(Core *c,uint8_t temp) {
+    const Policy *pol=&c->set.policy;
+    bool hot=pol->overtemp_c && temp>=pol->overtemp_c;
+    if(hot && !c->overtemp) {
+        log_event(c,EVT_OVERTEMP,temp);
+        if(c->set.audio.flags&AUDIO_BEEP_WARN) beeps(c,3);
+    }
+    c->overtemp=hot;
+    c->soc_temp=temp; c->temp_at=c->now; c->temp_seen=true;
+    update_thermal_fan(c);
+}
 APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
     if(n<1) return;
+#if OPENFYT_DSP_GATE
+    /* Volatile interlock. Never alter saved AMP, user mute, reverse or host silence. */
+    if(n==3 && p[0]==0x7d && p[1]<=2) {
+        if(!p[1]) c->dsp_run=c->dsp_routed=false;
+        if(audio_up(c) && c->acc && c->alive && c->ready) {
+            c->dsp_seen=c->now;
+            if(p[1]==1 && p[2]==c->source && c->source!=SOURCE_NONE &&
+               c->out.unmute==PIN_LOW && !c->standby && !c->dsp_routed) {
+                c->dsp_source=p[2];
+                c->dsp_run=c->dsp_routed=true;
+                c->dsp_settle=c->now;
+            }
+        }
+        uint8_t flags=(c->out.unmute==PIN_LOW ? 1 : 0) | (c->out.amp==PIN_HIGH ? 2 : 0)
+            | (c->dsp_routed ? 4 : 0) | (c->standby ? 8 : 0);
+        uint8_t reply[]={0x7d,p[1],c->source,flags};
+        send(c,0xF1,reply,sizeof reply);
+        return;
+    }
+#endif
     Policy *pol=&c->set.policy;
     if(p[0]==0) {
         send_block(c,0xF1,0,pol,sizeof *pol);
@@ -890,14 +921,7 @@ APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
         if(!prev_door && (p[1]&VEH_DOOR_DRIVER)) power_on_door(c);
         send(c,0xF1,p,4);
     } else if(p[0]==2 && n==2 && p[1]<=150) {
-        bool hot=pol->overtemp_c && p[1]>=pol->overtemp_c;
-        if(hot && !c->overtemp) {
-            log_event(c,EVT_OVERTEMP,p[1]);
-            if(c->set.audio.flags&AUDIO_BEEP_WARN) beeps(c,3);
-        }
-        c->overtemp=hot;
-        c->soc_temp=p[1]; c->temp_at=c->now; c->temp_seen=true;
-        update_thermal_fan(c);
+        report_temperature(c,p[1]);
         send3(c,0xF1,2,c->soc_temp,(uint8_t)(c->out.fan==PIN_HIGH));
     } else if(p[0]==3 && n>=5 && p[4]<=100) {
         put_all(c,pol->rgb,p+1,sizeof pol->rgb); put(c,&pol->rgb_night_pct,p[4]);
@@ -1222,7 +1246,20 @@ static void power_mgr_cmd(Core *c, const uint8_t *p, unsigned n) {
 }
 APART static void cmd_01(Core *c, const uint8_t *p, unsigned n) {
     if(n<2) return;
-    if(p[0]==0xAA) power_command(c,p[1]);
+    if(p[0]==0x7D && n==2 && p[1]<=150) report_temperature(c,p[1]);
+    else if(p[0]==0xAA && p[1]==0x55 && n==2 && c->gm_telemetry) {
+        if(c->power!=PWR_RUN || c->set.protocol[0] || c->set.protocol[1]!=61 || c->set.can_opt!=158) {
+            c->gm_telemetry=0;
+            return;
+        }
+        send_health(c);
+        if(c->gm_telemetry==1) {
+            send_diag(c);
+            send_can_status(c);
+        }
+        c->gm_telemetry=c->gm_telemetry==4 ? 1 : c->gm_telemetry+1;
+    }
+    else if(p[0]==0xAA) power_command(c,p[1]);
     else if(p[0]==0) state_command(c,p[1]);
     else if(p[0]==9) { if(c->ready) ir_enqueue(c,infrared_word(p[1])); }
     else if(p[0]==0x10) { if(c->ready) steering_command(c,p[1]); }
@@ -1252,7 +1289,9 @@ APART static void cmd_hi(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0xE7: if(n>=2 && !p[1] && p[0]) { host_silence(c,false); ev0(c,5); } break;
     case 0xE9: bus_send(c,p,n); break;
     case 0xEB: if(n==2 && !p[0] && p[1]==1 && !veh_moving(c)) { log_event(c,EVT_BOOTLOADER,0); c->out.bootloader=true; } break;
-    case 0xF0: send_health(c); break;            /* Extensions, not stock requests. */
+    case 0xF0:
+        c->gm_telemetry=FEATURE_CAN && !c->native_reply && n==2 && p[0]==61 && p[1]==158;
+        send_health(c); break;            /* Extensions, not stock requests. */
     case 0xF1: policy_command(c,p,n); break;
     case 0xF2: send_diag(c); break;
     case 0xF3: send_blackbox(c,n==1 && p[0]==2); break;
@@ -2097,6 +2136,9 @@ bool core_amp_start_allowed(const Core *c) { return audio_amp_start_allowed(c); 
 /* Single ordered funnel for rest() and ask_suspend(): mute PB6 before taking PB13 down,
  * and cancel any mute-lead hold once the power state has already left RUN. */
 void core_amp_off_hold(Core *c) {
+#if OPENFYT_DSP_GATE
+    c->dsp_run=c->dsp_routed=false;
+#endif
     amp_off(c);
     c->amp_off_until=0; c->amp_off_host=false;
     c->out.unmute=PIN_LOW;
@@ -2147,6 +2189,18 @@ APART static void outputs(Core *c) {
         if(!on) amp_off(c);
         bool wish=c->amp_want || ((pol->flags&POLICY_AMP_ALWAYS_ON) && !c->amp_explicit_off
             && on && c->alive && c->amp_session && !c->amp_due);
+#if OPENFYT_DSP_GATE
+        if(!on || !c->acc || !c->alive || !c->ready || age(c,c->dsp_seen)>=2000)
+            c->dsp_run=c->dsp_routed=false;
+        if(c->standby || c->source==SOURCE_NONE) c->dsp_run=c->dsp_routed=false;
+        if(c->source!=c->dsp_source) c->dsp_routed=false;
+        /* Keep an already running amplifier warm through a mux change. Never
+         * start a stopped amplifier before the new route is committed. */
+        if(!c->dsp_run || (!c->dsp_routed && out->amp!=PIN_HIGH)) wish=false;
+        bool dsp_wait=wish && out->amp!=PIN_HIGH;
+        if(!dsp_wait) c->dsp_preamp=c->now;
+        if(dsp_wait && age(c,c->dsp_preamp)<100) wish=false;
+#endif
         /* It starts only with the unit up, and not too soon after it stopped. */
 #if OPENFYT_AMP_CYCLE_MAX > 0
         audio_amp_cycle_gate(c,wish);
@@ -2157,6 +2211,9 @@ APART static void outputs(Core *c) {
             bool lost=((!c->acc || c->low) && !c->reboot && !c->soft && !c->soft_at) || c->in.supply_failed;
             uint32_t hold=on ? (c->in.supply_failed ? amp_hold(c,0) : pol->amp_off_ds*100u) :
                 amp_hold(c,lost ? T_AMP_OFF : 0);
+#if OPENFYT_DSP_GATE
+            if(hold<150) hold=150;
+#endif
             /* A stop the host asked for must not cut short the lead that a shutdown needs. */
             if(!on && c->amp_off_host) {
                 c->amp_off_host=false;
@@ -2186,6 +2243,11 @@ APART static void outputs(Core *c) {
             c->lagging=age(c,c->mute_at)<t_unmute;
         }
         if(c->lagging || source_mute) reason|=128;
+#if OPENFYT_DSP_GATE
+        if(!c->dsp_routed || age(c,c->dsp_settle)<100 ||
+           (out->amp==PIN_HIGH && age(c,c->amp_on_at)<300) ||
+           (out->amp!=PIN_HIGH && (dsp_wait || c->amp_due))) reason|=16;
+#endif
         c->mute_reason=reason;
         Pin sound=c->mute_reason==0 ? PIN_HIGH : PIN_LOW;
         if(sound!=out->unmute) { out->unmute=sound; log_event(c,EVT_MUTE,c->mute_reason); }

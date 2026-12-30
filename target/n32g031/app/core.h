@@ -301,6 +301,7 @@ typedef struct {
     uint8_t mute_reason, mute_more, beep_more;
     bool beep_off;
     bool warm;                                  /* The host kept its power since the amplifier was last on. */
+    uint8_t gm_telemetry;                       /* 0 disabled, 1..4 volatile heartbeat phase. */
     bool native_reply, native_tap;              /* FYT module 8 callback routing, never persisted. */
     bool resting;                               /* Asleep and nothing changed in this tick. */
     bool steady, bus_clear, booted, saved, save_outstanding;
@@ -350,6 +351,11 @@ typedef struct {
     uint32_t bus_ack_at, bus_ack_dedup_until, bus_reinit_at, bus_probe_at, bus_probe_saved_baud, bus_probe_valid0, bus_lb_at;
     uint32_t veh_host_at, can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
     uint32_t temp_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
+#if OPENFYT_DSP_GATE
+    uint32_t dsp_seen, dsp_settle, dsp_preamp;
+    uint8_t dsp_source;
+    bool dsp_run, dsp_routed;
+#endif
     uint32_t source_until, reverse_until, beep_next, beep_from;     /* 0: not running. */
     uint32_t baud_next[BAUD_QUEUE];             /* Target baud for each queued mark. */
     uint32_t dedup_at[CAN_FILTERS];

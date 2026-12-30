@@ -228,6 +228,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path, nargs='?', default=HERE.parents[1] / 'build' / 'firmware',
                         help='output directory (default: build/firmware under the repository root)')
+    parser.add_argument('--dsp-gate', action='store_true',
+                        help='require MainServer DSP readiness before releasing amplifier mute')
     parser.add_argument('--platform', type=str.upper, choices=PLATFORMS, default='L7870',
                         help='head unit: L7870 (UIS7870, default) or L6315 (UIS7862 such as TS10, N32G031 boards only)')
     parser.add_argument('--variant', default='NOR', help='FYT MCU branch: NOR (default), SHTU, YIN, AYI, or custom')
@@ -253,6 +255,8 @@ if __name__ == '__main__':
     try:
         defines = variant_defines(args.variant, e60=args.e60, custom_version=args.version,
                                   platform=args.platform) + without(args.without.split(','))
+        if args.dsp_gate:
+            defines += ('OPENFYT_DSP_GATE=1',)
         if args.settings:
             left_out = [name for name in FEATURES if without([name])[0] in defines]
             preset, sections = presets.defines(args.settings, left_out)

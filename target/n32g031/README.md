@@ -131,3 +131,9 @@ The [single-unit runbook](../../docs/single-unit-runbook.md) is the procedure. N
 3. Bring the unit to the original build that this application was compared with, through the normal update route. If you have no image of the build it runs now, that step cannot be undone.
 4. Confirm that every function works on that build.
 5. Only then consider the replacement. Every write needs its own decision.
+
+## Optional MainServer DSP gate
+
+Build with `python3 build.py ../../build/firmware-gated --dsp-gate` only for a matching OpenFYT MainServer 0.22 product configured for DSP cold boot. Without the host handshake, this build holds PB6 low and blocks amplifier startup. Default builds do not enable this protocol.
+
+The existing framed host UART accepts payload `F1 7D op source` with hexadecimal op 00 for hold and amplifier stop, 01 for release on an exact source match, and 02 for status. Send FF for the unused source on hold and status. Replies contain `F1 7D op current flags`. Flag bits 0 through 3 indicate PB6 low, PB13 high, route accepted and standby. The host repeats requests every 100–400 ms. Missing requests expire after 2 s. The gate never changes persistent policy or user mute. Normal transitions include 100 ms preamp mute, 300 ms amplifier stabilization, 100 ms route settling and at least 150 ms mute lead on shutdown. Confirm timings with a scope on the intended board before connecting speakers.

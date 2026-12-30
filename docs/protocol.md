@@ -47,6 +47,10 @@ Host link parameters: `115200 8N1` on `USART1` (`PA9` MCU TX, `PA10` MCU RX).
 
 **Request:** `F0`
 
+For GM61/158, an explicit serial request `F0 3D 9E` also opts in to volatile telemetry on the existing `01 AA 55` heartbeat. The immediate response is the standard health report. While running with protocol 0/61 and option 158, each heartbeat returns F0. The first and every fourth heartbeat thereafter also return F2 and F5 00, in that order. A plain F0, reset, or a heartbeat outside that power/profile combination clears the subscription. Other hosts retain the silent heartbeat by default.
+
+MainServer keeps the health watchdog. It defers explicit probes only while fresh responses arrive and resumes polling on older controllers. This removes extra steady-state requests in the supported profile. The returned telemetry is an OpenFYT extension.
+
 **Response (23 bytes):**
 
 | Offset | Size | Field | Description |
@@ -109,6 +113,12 @@ Values reported via `F1 06` expire after 5 s without refresh:
 ### Validation rules
 
 A write is refused if any of these is broken: `low_off` <= 105 and `low_on` <= 115, with the effective recovery threshold strictly greater than the effective shutoff (a zero stands for 64 and 70); `crank_ds` <= 100; `acc_grace_s` <= 120; `fan_on_c` and `fan_off_c` <= 120, with `fan_off_c` <= `fan_on_c` when `fan_on_c` is set; `night_floor` and `rgb_night_pct` <= 100; `fade_ms_10` and `dblclick_ds` <= 50; `key_tol` <= 100; `bus_sum` <= 4; `overtemp_c` <= 150; the effective `low_off` plus `low_hyst_adc` of the power policy (`F6`) <= 140; `amp_on_ds`, `amp_off_ds` and `beep_ms_10` <= 50; `temp_mute_ds` <= 100. All eight bits of `Policy.flags` (offset `16`) are valid, including bit `7` (`POLICY_HOST_PROMPT`).
+
+### FYT temperature and fan commands
+
+`01 7D <temp_c>` accepts exactly one unsigned Celsius sample from 0 through 150. It updates the same temperature, freshness, overtemperature and automatic fan state as `F1 02` below, silently. Invalid or missing samples do not renew the timeout. The unrelated `F1 7D` DSP interlock is unchanged.
+
+`7C <level>` requests a binary fan output when automatic thermal control is disabled. Zero requests low and nonzero requests high. A configured MCU fan policy takes precedence. Manual mode has no automatic stale-temperature fallback.
 
 ### `F1 02`: Report SoC temperature for closed-loop fan
 

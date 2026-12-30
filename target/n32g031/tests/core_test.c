@@ -302,10 +302,25 @@ static void extensions(void) {
     SEND(0xF4,4,1,2,3,4); CHECK(c.confirm_request && c.confirm_id==0x01020304u);
     /* M4: F4 02 advertises bits 0..23 but 6 (0x00FFFFBF, including F6 IPM). */
     SEND(0xF4,2); drain(); CHECK(out_length>=11 && out[4]==0xF4 && out[5]==2 && out[6]==0 && out[7]==0xFF && out[8]==0xFF && out[9]==0xBF);
+    /* Explicit opt-in only. A plain probe restores the original silent keepalive. */
+    {
+        uint8_t saved0=c.set.protocol[0], saved1=c.set.protocol[1], opt=c.set.can_opt;
+        c.set.protocol[0]=0; c.set.protocol[1]=61; c.set.can_opt=158;
+        SEND(0xF0,61,158); drain(); CHECK(c.gm_telemetry==1);
+        SEND(1,0xAA,0x55); drain(); CHECK(out_length==28+75+61 && out[4]==0xF0 && out[32]==0xF2 && out[107]==0xF5);
+        SEND(1,0xAA,0x55); drain(); CHECK(out_length==28);
+        SEND(0xF0); drain(); SEND(1,0xAA,0x55); drain(); CHECK(!c.gm_telemetry && !out_length);
+        c.set.protocol[0]=saved0; c.set.protocol[1]=saved1; c.set.can_opt=opt;
+    }
     /* M6+S4: F2 returns 70 bytes with the audio state (bytes 58..69). */
     SEND(0xF2); drain(); CHECK(out_length==75 && out[4]==0xF2 && out[5]==1);
     SEND(0xF1,1,4,65); SEND(0xF1,1,22,1); SEND(0xF1,2,40);
     run(1001); CHECK(c.out.fan==PIN_HIGH);
+    SEND(0x7C,0); CHECK(c.out.fan==PIN_HIGH);
+    drain();
+    SEND(1,0x7D,0); drain(); CHECK(c.temp_seen && !c.soc_temp && c.out.fan==PIN_LOW && out_length==0);
+    SEND(1,0x7D,65); CHECK(c.soc_temp==65 && c.out.fan==PIN_HIGH);
+    SEND(1,0x7D,151); SEND(1,0x7D,0,0); CHECK(c.soc_temp==65);
     SEND(0x7C,0); CHECK(c.out.fan==PIN_HIGH);
     core_saved(&c,false); CHECK(c.dirty && c.save_failures==1);
     core_saved(&c,true); CHECK(!c.save_failures && c.saves==1);
