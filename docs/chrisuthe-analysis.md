@@ -107,9 +107,41 @@ The hybrid page is shared. Its menu visibility cannot establish hardware support
 Activity_374_Other excludes 2687350 from the 416 selector. Xp_374_FunctionlActi
 leaves panel item 26 hidden on this profile. Activity_374_PanelButton
 also associates 524 with btn_plus3 and a steering-wheel icon. Keep its
-bit numeric pending confirmation. No named control was found for 370.
+bit numeric pending confirmation. The separate warning handler below identifies 370.
 
 Saved source revisions used for scope and provenance include 7870-Projects
 6284954, its wiki 83a1a4e, wk2-climate 4a31226, 7870-bus-survey cb09539,
 wk2-bridge 0108365, wk2DashCam 6b7bef4 and fyt-vendor-dsp a53a06e.
 See the [decoder matrix and verification checklist](wk2-decoder.md).
+
+## Brake service and periodic 5C evidence
+
+The warning handler resolves the earlier uncertainty about 370. Both
+service parsers forward the unsigned byte P3 of 40 C0 to module 7 update
+370 (2025 i0.sc and 2026 k0.rc). In the CAN apps, the DEX instructions in
+`com.syu.canbus.warn.DataPack$33.onNotify` (2025) and
+`DataPack$36.onNotify` (2026) check for 370 and pass its nonzero value to
+`UIPAJeepBrakeMode.showWindowTip`. The 2026 DataPack switch explicitly
+selects mNotifyPAJeepBrakeMode and update 370 for Grand Cherokee 2687350.
+This establishes vendor registration. Physical publication remains untested.
+
+| Value | Meaning in the 2026 initTip switch |
+| --- | --- |
+| 0 | Handler skips the prompt. No mechanical state implied. |
+| 1–4 | Entry blocked by motion, pressed brake pedal, applied parking brake or gear outside Park/Neutral, respectively |
+| 5 | Exit blocked by motion |
+| 6 | Exit prompt referencing the pedal and parking brake switch |
+| 7 | Retraction reported, reset prompt |
+| 8 | Reset and service exit reported |
+| Other | Unmapped |
+
+The companion only displays the messages. It does not reproduce the dialog's
+command path. A cached report cannot establish the present brake state.
+
+[Chrisuthe’s decoder notes](https://github.com/chrisuthe/7870-Projects/wiki/15-The-Decoder-Box-Protocol)
+at 83a1a4e record 18 identical `2E 5C 01 01 A1` packets in 20 seconds.
+The wiki describes the parser dropping that type. Neither inspected LiJun
+base-374 receive path yielded a dedicated 5C mapping. The 2026 switch on
+tt.f10911c containing decimal 92 selects a variant, not a received type.
+Only the checksum-valid one-byte sample is annotated. Its repetition alone
+cannot establish a heartbeat, an equipment state or a link to code 370.

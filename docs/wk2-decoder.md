@@ -25,7 +25,7 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 49 | P0 bit pairs → 499–502. P1 top pair → 503 and bits 5–2 → 504–507. P2–7 → 508–513. |
 | 52–56 | Vehicle gauges, hybrid power, driving history and charge schedule |
 | 57–5A, 60 | Drive setup, shift light, launch settings, dyno and G-force |
-| 5C | Raw only. No verified layout. |
+| 5C | Exact payload 01 matches the recurring WK2 sample. Other payloads remain raw. Function unknown. |
 | 5D, 5F | Microphone and panel settings, ambient lighting |
 | 63 | P0 bits 7, 6 and 5–4 → 349, 350, 351 |
 
@@ -35,7 +35,7 @@ for length checks and unit conversions.
 
 | SYU | Source | Current evidence |
 | --- | --- | --- |
-| 370 | 40 C0 P3 | Byte only. Function unknown. |
+| 370 | 40 C0 P3 | [Brake-service message](chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence). WK2 vendor registration confirmed, live publication unverified. |
 | 416 | 5D P1 | Shared selector excluded on WK2 |
 | 514–521 | 40 70 P2 bits 7–0 | Shared panel hidden on WK2 |
 | 522 | 40 80 P2 bit 7 | Vendor hybrid label Max Regeneration |
@@ -48,8 +48,7 @@ for length checks and unit conversions.
   reconnect and profile switching on the physical FYT unit. Confirm no stale readings.
 - [ ] Save an idle capture and repeat one labeled action and reversal at a time
   while parked. Compare independent recordings against direct callbacks.
-  Mark missing equipment or silent callbacks as unobserved. Keep 370 unnamed
-  until repeated isolated changes and a matching control identify it.
+  Mark missing equipment or silent callbacks as unobserved. For 370, compare existing passive captures only. Do not trigger brake service for a trial.
 - [ ] Check climate units, door sides, steering centre and direction, RPM and
   individual parking sensor bands against independent references. Measure
   stationary targets before publishing any distance conversion.

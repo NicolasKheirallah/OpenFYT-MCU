@@ -737,6 +737,14 @@ public final class CompanionTests {
                 "218=1 · Power side steps · retract", "223=1 · Power side step · store", "370=254 · 40 C0 · P3 (raw)", "416=2 · 5D P1 · A/C mode on other variants only",
                 "522=1 · 40 80 · P2 bit 7 (raw)", "523=0 · 40 80 · P2 bit 6 (raw)"})
             assert d.contains(expected) : expected;
+        assert d.contains("Unknown vendor message");
+        String[] prompts = {"No vendor prompt", "Entry blocked · vehicle moving", "brake pedal pressed",
+                "parking brake applied", "outside Park or Neutral", "Exit blocked · vehicle moving",
+                "Exit prompt", "Retraction reported", "Reset reported"};
+        for (int i = 0; i < prompts.length; i++) {
+            report(v, 0x40, 0xC0, 0, 0, i);
+            assert v.details().contains("370=" + i + " ·") && v.details().contains(prompts[i]);
+        }
         report(v, 0x40, 0x80, 0, 64);
         report(v, 0x40, 0xC0, 0, 1);
         assert v.details().contains("522=0") && v.details().contains("523=1") && !v.details().contains("370=");
@@ -878,9 +886,17 @@ public final class CompanionTests {
         assert fields.contains("Oil pressure 19.1 psi") && fields.contains("Intake 53 °F");
         assert fields.contains("227=65445") && fields.contains("238=146 301=32861") && fields.contains("395=32768");
         assert fields.contains("343=255 344=256") && fields.contains("347=1024");
-        assert fields.contains("368=6 375=7 376=8") && fields.contains("5C · raw 01");
+        assert fields.contains("368=6 375=7 376=8") && fields.contains("5C · WK2 periodic sample match · function unknown\nraw 01");
         for (int type : new int[]{0x17, 0x4D, 0x4E, 0x52, 0x5A, 0x60}) report(v, type, 1);
         assert fields.equals(v.details());
+        report(v, 0x5C, 1, 0);
+        assert v.details().contains("5C · raw 01 00") && !v.details().contains("periodic sample");
+        report(v, 0x5C, 2);
+        assert v.details().contains("5C · raw 02");
+        new DecoderStream().accept(new int[]{46, 92, 1, 1, 160}, v::accept);
+        assert v.details().contains("5C · raw 02");
+        new DecoderStream().accept(new int[]{46, 92, 1, 1, 161}, v::accept);
+        assert v.details().contains("periodic sample match");
         v.reset();
         assert v.summary().isEmpty() && v.details().isEmpty();
     }

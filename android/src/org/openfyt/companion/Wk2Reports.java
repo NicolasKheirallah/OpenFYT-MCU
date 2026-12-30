@@ -57,6 +57,8 @@ final class Wk2Reports {
             s.append('\n').append(CODES[i]).append("   ").append(raw[i] == null ? "—" : raw[i].toString())
                     .append(" / ").append(syu[i] == null ? "—" : syu[i].toString());
             if (raw[i] != null && syu[i] != null) s.append(raw[i].equals(syu[i]) ? "  equal" : "  differ");
+            if (CODES[i] == 370 && syu[i] != null)
+                s.append(" · SYU brake service · ").append(Wk2Settings.brakeMessage(syu[i]));
         }
         return s.append("\n— unseen · Callbacks may be cached. Values do not confirm equipment support.").toString();
     }

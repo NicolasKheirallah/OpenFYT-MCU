@@ -400,7 +400,11 @@ codes, setting IDs and numeric values are decimal.
 
 The compass point (142) is an index. The vendor calls 147 `WIN_LIST` and
 also extracts side-step settings 218 and 223 from its two low bits.
-Code 370 is the following raw byte. Panel checkboxes describe start/stop,
+Code 370 is the following byte, a [vendor brake-service message](../docs/chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence).
+The last message can be stale. Use passive recordings only for 370.
+Frame 5C with payload 01 matches a recurring WK2 sample. Its purpose is unknown.
+
+Panel checkboxes describe start/stop,
 stability control, hill descent, parking assist, Eco, Sport, collision warning
 and lane departure warning in that order. The shared vendor panel is hidden
 for the Grand Cherokee profile in the inspected build.
@@ -535,8 +539,7 @@ The scores are heuristics, not probabilities.
   disconnected, dropped, malformed or discontinuous trials do not earn action
   points. Earlier manual recordings still contribute to publication scores.
 - If other codes always change with the candidate, vary one factor at a time
-  before assigning a meaning. A high score alone cannot identify 370, 522
-  or 523, or prove that WK2 equipment supports 416 or 514–521.
+  before assigning a meaning. A high score alone cannot establish equipment support or the current physical state of the vehicle.
 
 
 #### Idle controls and automatic signal isolation

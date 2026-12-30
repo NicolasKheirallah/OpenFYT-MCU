@@ -173,7 +173,7 @@ final class DecoderAnalysis {
     }
 
     static String label(int code) {
-        if (code == 370) return "40 C0 P3";
+        if (code == 370) return "40 C0 P3 · Brake service message (vendor)";
         if (code == 416) return "5D P1 · WK2 meaning unknown";
         if (code >= 522) return "40 80 P2 bit " + (529 - code) + " · " + Wk2Settings.hybridLabel(code) + " (vendor)";
         return Wk2Settings.panelName(code) + " (shared panel)";

@@ -137,6 +137,10 @@ final class Wk2Telemetry {
                 for (int i = 0; i < 4; i++) packed.append(504 + i).append('=').append((u(f, 1) >> (5-i)) & 1).append(' ');
                 for (int i = 2; i < 8; i++) packed.append(506 + i).append('=').append(u(f, i)).append(' ');
                 return packed.toString().trim();
+            case 0x5C:
+                // Chrisuthe wiki page 15. Match only the observed payload.
+                return n == 1 && u(f, 0) == 1
+                        ? "WK2 periodic sample match · function unknown" : null;
             case 0x63:
                 if (n < 1) return null;
                 int flags63 = u(f, 0);

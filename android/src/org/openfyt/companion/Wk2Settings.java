@@ -16,6 +16,23 @@ final class Wk2Settings {
         return code == 522 ? "Max regeneration" : "E-Save battery mode";
     }
 
+    // DataPack forwards nonzero 370 values to UIPAJeepBrakeMode.initTip.
+    // These are vendor messages, never commands or verified physical brake states.
+    static String brakeMessage(int value) {
+        switch (value) {
+            case 0: return "No vendor prompt";
+            case 1: return "Entry blocked · vehicle moving";
+            case 2: return "Entry blocked · brake pedal pressed";
+            case 3: return "Entry blocked · parking brake applied";
+            case 4: return "Entry blocked · outside Park or Neutral";
+            case 5: return "Exit blocked · vehicle moving";
+            case 6: return "Exit prompt · pedal and parking brake switch";
+            case 7: return "Retraction reported · reset prompt";
+            case 8: return "Reset reported · service mode exited";
+            default: return "Unknown vendor message";
+        }
+    }
+
     private final StringBuilder text = new StringBuilder();
 
     private void field(int code, String label, int value, String... options) {
@@ -223,7 +240,7 @@ final class Wk2Settings {
                 field(147, "WIN_LIST · Raw byte, side steps in bits 0–1", b);
                 field(218, "Power side steps", b & 1, "deploy", "retract");
                 field(223, "Power side step", (b >> 1) & 1, "auto", "store");
-                if (c >= 0) field(370, "40 C0 · P3 (raw)", c);
+                if (c >= 0) field(370, "40 C0 · P3 (raw) · Brake service (vendor) · " + brakeMessage(c), c);
                 break;
             case 0xD0:
                 flags(148, a, "Auto entry suspension", "Jack mode", "Transport mode", "Alignment mode");

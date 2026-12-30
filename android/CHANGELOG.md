@@ -6,9 +6,12 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ### FYT decoder and WK2 diagnostics
 
+- Decoded SYU 370 (40 C0 P3) as a vendor brake-service message in frame details, with the direct callback shown separately. Values 1–8 have vendor labels, zero suppresses the vendor prompt and unknown values retain their number. No brake commands were added.
+- Recognize the exact recurring WK2 packet `2E 5C 01 01 A1`. Its function remains unknown. Added regression tests for changed payloads, checksum rejection and brake message values.
+
 - Companion 0.7.0 (version code 7) reassembles module 7 update 1019 across callback boundaries, checks 2E checksums and recovers after corruption. WK2 display requires profile 2687350. Profile changes clear stale readings and partial frames.
 - Added climate, outside temperature, doors, parking levels, speed, RPM, steering, text, settings and optional vehicle gauges. The [decoder matrix](../docs/wk2-decoder.md) covers the 22 settings groups and provisional 07, 12, 13, 33, 48, 49 and 63 layouts.
-- Added [2026 LiJun hybrid labels](../docs/chrisuthe-analysis.md#2026-lijun-cross-check) for 522 Max Regeneration and 523 E-Save. Retained raw bits and exposed 524 separately. Code 370 remains unnamed. WK2 publication of 370, 416 and 514–524 needs vehicle evidence.
+- Added [2026 LiJun hybrid labels](../docs/chrisuthe-analysis.md#2026-lijun-cross-check) for 522 Max Regeneration and 523 E-Save. Retained raw bits and exposed 524 separately. WK2 publication of 370, 416 and 514–524 needs vehicle evidence.
 - Added live SYU change tracking, motion correlation, opt-in GPS calibration, session history and drift checks. Road speed scaling and metric parking distances remain unverified.
 - Grouped advanced controls under **Recording, calibration and trials**. Record bounded JSONL with labeled markers, import up to 12 exports and compare validated frames with callbacks. Duplicate recording IDs count once.
 - Added guided baseline, action, restore and idle trials with separate publication and action scores. Saved comparisons flag noise and correlated signals. A persistent queue tracks progress, recommends follow-ups and supports optional progression, pauses and guided retries. Session history and exportable reports show confidence trends and recovery outcomes.
