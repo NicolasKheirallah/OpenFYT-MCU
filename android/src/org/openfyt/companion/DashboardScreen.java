@@ -54,7 +54,7 @@ public final class DashboardScreen {
     }
     private final Context ctx;
 
-    final TextView intelligent;
+    final TextView intelligent, motionReadout;
     // Tile 1: Power & Uptime
     private final TextView powerValue, powerSub;
     private final M3Components.StatusChip powerChip;
@@ -93,6 +93,9 @@ public final class DashboardScreen {
     private boolean rawExpanded = false;
 
     private String lastMcuVersion = "";
+    private String lastFytStatus = "";
+    private String lastSerialStatus = "";
+    private final String platformSummary = FytServiceClient.readPlatformSummary();
     private String lastFanModeLabel = null;
     private OpenFytProtocol.HealthReport lastHealth;
     private OpenFytProtocol.DiagSnapshot lastDiag;
@@ -103,6 +106,12 @@ public final class DashboardScreen {
         this.ctx = ctx;
         root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
+
+        motionReadout = M3Components.tabularText(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.PRIMARY, true);
+        motionReadout.setMinimumHeight(M3Tokens.dp(ctx, 48));
+        motionReadout.setGravity(Gravity.CENTER_VERTICAL);
+        motionReadout.setVisibility(View.GONE);
+        root.addView(motionReadout);
 
         // --- Row 1: Power & Thermal ---
         LinearLayout row1 = new LinearLayout(ctx);
@@ -119,7 +128,7 @@ public final class DashboardScreen {
         powerValue = M3Components.tabularText(ctx, "—", M3Tokens.TYPE_DISPLAY_SM, M3Tokens.ON_SURFACE, true);
         powerValue.setPadding(0, M3Tokens.dp(ctx, 8), 0, M3Tokens.dp(ctx, 4));
         powerCard.addView(powerValue);
-        powerSub = M3Components.tabularText(ctx, "Connect USB-UART or tap Refresh for live MCU health", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
+        powerSub = M3Components.tabularText(ctx, "Tap Refresh for live MCU health", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         powerCard.addView(powerSub);
         intelligent = M3Components.text(ctx, "Power  ›", 16, M3Tokens.PRIMARY, true);
         intelligent.setMinimumHeight(M3Tokens.dp(ctx, 52));
@@ -261,7 +270,7 @@ public final class DashboardScreen {
         benchKeepAliveSwitch = new M3Components.SwitchRow(
                 ctx,
                 "Bench Keep-Alive Heartbeat (01 AA 60)",
-                "Session only: sends host heartbeat every 2s over USB-UART to prevent MCU host-timeout restarts on a bench",
+                "Session only: sends host heartbeat every 2s over a USB bench adapter to prevent MCU host-timeout restarts on a bench",
                 false,
                 actions::onToggleBenchKeepAlive);
         controlCard.addView(benchKeepAliveSwitch.root);
@@ -390,6 +399,12 @@ public final class DashboardScreen {
         rebuildRawDiag();
     }
 
+    public void updateLinkStatus(String fytStatus, String serialStatus) {
+        if (fytStatus != null) lastFytStatus = fytStatus;
+        if (serialStatus != null) lastSerialStatus = serialStatus;
+        rebuildRawDiag();
+    }
+
     public void updateMainSignal(int code, String value) {
         mainSignals.put(code, value);
         rebuildRawDiag();
@@ -483,6 +498,18 @@ public final class DashboardScreen {
         StringBuilder raw = new StringBuilder();
         if (!lastMcuVersion.isEmpty()) {
             raw.append("MCU Version: ").append(lastMcuVersion).append('\n');
+        }
+        if (!platformSummary.isEmpty()) {
+            raw.append("FYT Platform: ").append(platformSummary).append('\n');
+        }
+        if (lastMcuVersion.isEmpty() && !mainSignals.isEmpty()) {
+            raw.append("MCU Version: unavailable (FYT 34)\n");
+        }
+        if (!lastFytStatus.isEmpty()) {
+            raw.append("FYT Service: ").append(lastFytStatus).append('\n');
+        }
+        if (!lastSerialStatus.isEmpty()) {
+            raw.append("MCU UART: ").append(lastSerialStatus).append('\n');
         }
         if (lastHealth != null) {
             String cause = lastHealth.resetCause < OpenFytProtocol.RESET_CAUSES.length

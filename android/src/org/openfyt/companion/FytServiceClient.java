@@ -38,6 +38,8 @@ public final class FytServiceClient implements ServiceConnection {
         void onFytStatus(String status, boolean connected);
         void onMcuVersion(String version);
         void onMainSignal(int code, String value);
+        default void onDecoderChunk(int[] ints) {}
+        default void onDecoderFrame(byte[] frame) {}
         default void onCanModuleSignal(int code, int[] ints) {}
     }
 
@@ -48,6 +50,7 @@ public final class FytServiceClient implements ServiceConnection {
     private boolean bound;
     private volatile int generation;
     private volatile IBinder mainModule;
+    private volatile boolean receivedMcuVersion;
     private boolean rebindActive;
     private int rebindAttempts;
     private int rebindGeneration;
@@ -151,6 +154,7 @@ public final class FytServiceClient implements ServiceConnection {
     private void invalidate() {
         generation++;
         mainModule = null;
+        receivedMcuVersion = false;
         IO.execute(() -> {
             for (Runnable r : cleanup) r.run();
             cleanup.clear();
@@ -235,13 +239,19 @@ public final class FytServiceClient implements ServiceConnection {
                 int[] ints = in.createIntArray();
                 float[] floats = in.createFloatArray();
                 String[] strs = in.createStringArray();
-                if (code == 34 && strs != null && strs.length > 0 && strs[0] != null) {
-                    String ver = strs[0];
-                    ui.post(() -> { if (generation == g) listener.onMcuVersion(ver); });
+                if (code == 34) {
+                    String ver = CompanionHelpers.extractMcuVersion(strs);
+                    if (ver != null) {
+                        receivedMcuVersion = true;
+                        ui.post(() -> { if (generation == g) listener.onMcuVersion(ver); });
+                    }
                 } else {
-                    String val = ints != null && ints.length > 0 ? Arrays.toString(ints)
-                            : strs != null && strs.length > 0 ? Arrays.toString(strs)
-                            : floats != null && floats.length > 0 ? Arrays.toString(floats) : null;
+                    String maybeVer = CompanionHelpers.extractMcuVersion(strs);
+                    if (maybeVer != null && !receivedMcuVersion && CompanionHelpers.looksLikeMcuVersion(maybeVer)) {
+                        receivedMcuVersion = true;
+                        ui.post(() -> { if (generation == g) listener.onMcuVersion(maybeVer); });
+                    }
+                    String val = CompanionHelpers.formatFytSignal(ints, floats, strs);
                     if (val != null) {
                         ui.post(() -> { if (generation == g) listener.onMainSignal(code, val); });
                     }
@@ -254,7 +264,128 @@ public final class FytServiceClient implements ServiceConnection {
             register(service, cb, code, true);
             cleanup.add(() -> { try { register(service, cb, code, false); } catch (Exception ignored) {} });
         }
+        if (generation == g && !receivedMcuVersion) {
+            // Exported Main.get only implements query 0. Version 34 is callback-only.
+            String probed = readMcuVersionProp();
+            if (probed != null) {
+                final String ver = probed;
+                receivedMcuVersion = true;
+                ui.post(() -> { if (generation == g) listener.onMcuVersion(ver); });
+            }
+        }
         return service;
+    }
+
+    /** One independent subscription for the process-wide link, including the thermal service. */
+    static final class Port extends Binder {
+        final IBinder module;
+        final java.util.function.BiConsumer<Port, byte[]> receive;
+
+        Port(IBinder kit, java.util.function.BiConsumer<Port, byte[]> receive) throws RemoteException {
+            this.receive = receive;
+            if (!KIT.equals(kit.getInterfaceDescriptor())) throw new RemoteException("Unknown toolkit");
+            Parcel p = Parcel.obtain(), r = Parcel.obtain();
+            try {
+                p.writeInterfaceToken(KIT);
+                p.writeInt(NativeUart.MODULE);
+                if (!kit.transact(1, p, r, 0)) throw new RemoteException("No module 8");
+                r.readException();
+                module = r.readStrongBinder();
+            } finally {
+                p.recycle();
+                r.recycle();
+            }
+            if (module == null || !MOD.equals(module.getInterfaceDescriptor())) throw new RemoteException("No UART module");
+            register(module, this, NativeUart.CHANNEL, true);
+        }
+
+        void close() {
+            try { register(module, this, NativeUart.CHANNEL, false); } catch (Exception ignored) {}
+        }
+
+        boolean write(int[] data) {
+            Parcel p = Parcel.obtain();
+            try {
+                p.writeInterfaceToken(MOD);
+                p.writeInt(NativeUart.CHANNEL);
+                p.writeIntArray(data);
+                p.writeFloatArray(null);
+                p.writeStringArray(null);
+                return module.transact(1, p, null, IBinder.FLAG_ONEWAY);
+            } catch (RemoteException | RuntimeException e) {
+                return false;
+            } finally {
+                p.recycle();
+            }
+        }
+
+        @Override protected boolean onTransact(int what, Parcel in, Parcel reply, int flags) throws RemoteException {
+            if (what == INTERFACE_TRANSACTION) {
+                if (reply != null) reply.writeString(CB);
+                return true;
+            }
+            if (what != 1) return super.onTransact(what, in, reply, flags);
+            in.enforceInterface(CB);
+            if (in.readInt() == NativeUart.CHANNEL) {
+                byte[] payload = NativeUart.reply(in.createIntArray());
+                if (payload != null) receive.accept(this, payload);
+            }
+            return true;
+        }
+    }
+
+    private static String getSystemProperty(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object val = sp.getMethod("get", String.class, String.class).invoke(null, key, "");
+            if (val instanceof String) {
+                String s = ((String) val).trim();
+                if (!s.isEmpty() && !"null".equalsIgnoreCase(s)) return s;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    static boolean reverseFrontDoors() {
+        return Boolean.parseBoolean(getSystemProperty("persist.syu.reversefrontdoor"));
+    }
+
+    static boolean reverseTemperatureZones() {
+        return Boolean.parseBoolean(getSystemProperty("persist.fyt.reversetemp"));
+    }
+
+    static String readMcuVersionProp() {
+        String[] keys = {
+            "sys.fyt.mcu_version",
+            "ro.fyt.mcu_version",
+            "persist.fyt.mcu_version",
+            "sys.syu.mcu_version",
+            "persist.syu.mcu_ver"
+        };
+        for (String k : keys) {
+            String v = getSystemProperty(k);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    /** Compact read-only FYT platform summary for diagnostics. */
+    static String readPlatformSummary() {
+        String platform = getSystemProperty("ro.fyt.platform");
+        String mcuType = getSystemProperty("ro.fyt.mcu_type");
+        String mfr = getSystemProperty("ro.build.fytmanufacturer");
+        StringBuilder sb = new StringBuilder();
+        if (platform != null) sb.append("platform=").append(platform);
+        if (mcuType != null) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append("mcu_type=").append(mcuType);
+        }
+        if (mfr != null) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append("fyt_mfr=").append(mfr);
+        }
+        return sb.toString();
     }
 
     /** Optional binding to FYT's CAN-bus module (module index 7 on standard FYT com.syu.ms). */
@@ -277,6 +408,8 @@ public final class FytServiceClient implements ServiceConnection {
         if (service == null) return false;
         try {
             if (!MOD.equals(service.getInterfaceDescriptor())) return false;
+            // A new subscription always starts with an empty stream.
+            DecoderStream stream = new DecoderStream();
             Binder cb = new Binder() {
                 @Override
                 protected boolean onTransact(int what, Parcel in, Parcel reply, int flags) throws RemoteException {
@@ -291,18 +424,33 @@ public final class FytServiceClient implements ServiceConnection {
                     in.createFloatArray();
                     in.createStringArray();
                     if (ints != null && ints.length > 0) {
-                        ui.post(() -> { if (generation == g) listener.onCanModuleSignal(code, ints); });
+                        ui.post(() -> {
+                            if (generation != g) return;
+                            if (code == DecoderStream.CODE) {
+                                listener.onDecoderChunk(ints);
+                                stream.accept(ints, listener::onDecoderFrame);
+                            }
+                            else {
+                                if (code == 1000) stream.profile(ints.length == 1 ? ints[0] : 0);
+                                listener.onCanModuleSignal(code, ints);
+                            }
+                        });
                     }
                     return true;
                 }
             };
-            int[] canCodes = { 1000, 1001, 1002, 1003 };
-            for (int code : canCodes) {
+            boolean subscribed = false;
+            for (int code : SyuDiscovery.subscriptions()) {
                 if (generation != g) break;
-                register(service, cb, code, true);
+                try {
+                    register(service, cb, code, true);
+                } catch (RemoteException | RuntimeException unavailable) {
+                    continue;
+                }
+                subscribed = true;
                 cleanup.add(() -> { try { register(service, cb, code, false); } catch (Exception ignored) {} });
             }
-            return true;
+            return subscribed;
         } catch (Exception ignored) {
             return false;
         }

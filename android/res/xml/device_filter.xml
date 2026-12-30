@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <!-- CP210x, CH340/CH341, FTDI -->
+  <!-- CP210x, CH340/CH341/CH9102, FTDI, PL2303, and generic CDC-ACM -->
   <usb-device vendor-id="4292"/>
   <usb-device vendor-id="6790"/>
   <usb-device vendor-id="1027"/>
+  <usb-device vendor-id="1659"/>
+  <usb-device class="2" subclass="2"/>
 </resources>

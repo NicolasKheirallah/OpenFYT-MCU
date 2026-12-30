@@ -29,6 +29,31 @@ mkdir -p "$out/test" "$out/classes" "$out/gen"
 # 1. Run pure-JVM unit tests (also validating built OpenFYT Stm32ud.bin if present)
 javac --release 8 -d "$out/test" \
   src/org/openfyt/companion/UpdateValidator.java \
+  src/org/openfyt/companion/DecoderStream.java \
+  src/org/openfyt/companion/MotionCorrelation.java \
+  src/org/openfyt/companion/MotionConfidence.java \
+  src/org/openfyt/companion/DashboardMotion.java \
+  src/org/openfyt/companion/GpsCalibration.java \
+  src/org/openfyt/companion/GpsHistory.java \
+  src/org/openfyt/companion/SyuDiscovery.java \
+  src/org/openfyt/companion/Wk2Climate.java \
+  src/org/openfyt/companion/Wk2Motion.java \
+  src/org/openfyt/companion/Wk2Vehicle.java \
+  src/org/openfyt/companion/Wk2Telemetry.java \
+  src/org/openfyt/companion/Wk2Settings.java \
+  src/org/openfyt/companion/Wk2Reports.java \
+  src/org/openfyt/companion/DecoderAnalysis.java \
+  src/org/openfyt/companion/DecoderComparison.java \
+  src/org/openfyt/companion/TrialPlan.java \
+  src/org/openfyt/companion/TrialArchive.java \
+  src/org/openfyt/companion/ConfidenceTrends.java \
+  src/org/openfyt/companion/SessionHistory.java \
+  src/org/openfyt/companion/TrialSummary.java \
+  src/org/openfyt/companion/TrialSequence.java \
+  src/org/openfyt/companion/TrialQueue.java \
+  src/org/openfyt/companion/GuidedEvidence.java \
+  src/org/openfyt/companion/DecoderCapture.java \
+  src/org/openfyt/companion/NativeUart.java \
   src/org/openfyt/companion/OpenFytProtocol.java \
   src/org/openfyt/companion/UsbCanBridge.java \
   src/org/openfyt/companion/GitHubReleaseChecker.java \
@@ -49,7 +74,7 @@ if command -v cc >/dev/null && [ -f "$app/power_mgr.c" ]; then
   host="$out/power-host"
 fi
 java -ea -cp "$out/test" org.openfyt.companion.PowerTests ${host:+"$host"}
-stm32="../build-m0/n32g031/Stm32ud.bin"
+stm32="${OPENFYT_TEST_IMAGE:-../build-m0/n32g031/Stm32ud.bin}"
 if [ -f "$stm32" ]; then
   java -ea -cp "$out/test" org.openfyt.companion.CompanionTests "$stm32"
 else

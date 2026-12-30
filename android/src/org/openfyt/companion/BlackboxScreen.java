@@ -157,7 +157,7 @@ public final class BlackboxScreen {
         empty.addView(M3Components.text(ctx, "No black-box log loaded yet", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
         M3Components.addGap(ctx, empty, 4);
         TextView sub = M3Components.text(ctx,
-                "Tap Refresh Log over a USB-UART link to fetch the 16-entry retained lifecycle log.",
+                "Tap Refresh Log over the MCU link to fetch the 16-entry retained lifecycle log.",
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         sub.setGravity(Gravity.CENTER);
         empty.addView(sub);

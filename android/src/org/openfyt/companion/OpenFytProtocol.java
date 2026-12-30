@@ -115,9 +115,7 @@ public final class OpenFytProtocol {
             if (b0 == 0xFC || b0 == 0xF1 || b0 == 0xF2) return String.format("NACK (%02X)", b0);
         }
         if (d.length >= 4 && b0 == 0x2E && ((d[2] & 0xFF) + 4 == d.length)) {
-            int sum = 0;
-            for (int i = 1; i < d.length - 1; i++) sum = (sum + (d[i] & 0xFF)) & 0xFF;
-            boolean ok = (d[d.length - 1] & 0xFF) == ((~sum) & 0xFF);
+            boolean ok = DecoderStream.valid(d, d.length);
             return String.format("2E type=0x%02X len=%d [%s] %s",
                     d[1] & 0xFF, d[2] & 0xFF, hexRange(d, 3, d.length - 1), ok ? "CRC OK" : "CRC BAD");
         }
@@ -203,7 +201,7 @@ public final class OpenFytProtocol {
         return crc;
     }
 
-    private static String hexRange(byte[] d, int from, int to) {
+    static String hexRange(byte[] d, int from, int to) {
         StringBuilder sb = new StringBuilder();
         for (int i = from; i < to; i++) {
             if (i > from) sb.append(' ');

@@ -32,12 +32,97 @@ import android.util.Log;
  * OpenFYT Companion & Route B Updater — Material 3 Shell.
  *
  * Uses a left-hand Material 3 Navigation Rail for wide 1280x720 / 2000x1200 head units,
- * clean top app bar with contextual Refresh action and live FYT/USB-UART status chips,
+ * clean top app bar with contextual Refresh action and live FYT/MCU UART status chips,
  * edge-to-edge WindowInsets, Material Fade-Through transitions, and a floating Snackbar.
  */
 public final class MainActivity extends Activity implements FytServiceClient.Listener, SerialLink.Listener {
+    private static final int REQ_DECODER_ANALYSIS = 1478;
+    private static final int REQ_DECODER_EXPORT = 1477;
+    private String[] decoderExport;
     private static final int REQ_PICK_UPDATE = 1001;
     private static final int REQ_NOTIFY = 1002;
+    private static final int REQ_GPS = 1003;
+    private static final String GPS_KEY = "wk2.motion.2687350.gps.v1";
+    private static final String GPS_HISTORY = "wk2.motion.2687350.history.v1";
+    private static final String GPS_PAUSED = "wk2.motion.2687350.paused.v1";
+    private GpsSession gps;
+
+    private void checkGpsScales(GpsHistory history, android.content.SharedPreferences.Editor edit) {
+        dashboardMotion.revalidate(history, dashboardMotion.pauseFlags());
+        edit.putInt(GPS_PAUSED, dashboardMotion.pauseFlags()).apply();
+        motionRefresh.run();
+    }
+
+    private void closeGps() {
+        if (gps != null) gps.close();
+        gps = null;
+    }
+
+    private void startGps() {
+        if (!alive || !dashboardMotion.wk2()) {
+            snackbar.show("GPS calibration requires WK2 profile 2687350", null, null);
+            return;
+        }
+        closeGps();
+        gps = new GpsSession(this, ui, fit -> {
+            gps = null;
+            if (dashboardMotion.wk2()) showGpsHistory(fit);
+        });
+    }
+
+    private void showGpsHistory(GpsCalibration finished) {
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        GpsHistory history = GpsHistory.restore(prefs.getString(GPS_HISTORY, ""));
+        if (finished != null) {
+            history.add(java.util.UUID.randomUUID(), System.currentTimeMillis(), finished);
+            checkGpsScales(history, prefs.edit().putString(GPS_HISTORY, history.encode()));
+        }
+        DashboardMotion.Mapping mapping = dashboardMotion.mapping1031();
+        double factor = history.dashboardScale(mapping);
+        boolean verified = history.score(false).level == 3;
+        String intro = finished == null ? "" : "Latest session saved · " + finished.report() + "\n\n";
+        intro = dashboardMotion.validation() + "\n" + intro;
+        boolean available = dashboardMotion.wk2() && factor > 0;
+        if (available) intro += "Save the " + (verified ? "verified" : "provisional")
+                + " median 2E 28 scale to the dashboard? SYU still requires a saved 3/3 mapping.\n\n";
+        else if (factor > 0) intro += "Connect WK2 profile 2687350 to apply the scale.\n\n";
+        android.app.AlertDialog.Builder result = new android.app.AlertDialog.Builder(this)
+                .setTitle("GPS calibration history")
+                .setMessage(intro + history.report(mapping))
+                .setNegativeButton("Close", null)
+                .setNeutralButton("Clear history", (d, w) -> new android.app.AlertDialog.Builder(this)
+                        .setMessage("Delete all GPS session summaries? Saved scales and mappings will remain. Paused conversions still require three fresh checks.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete", (confirm, which) -> checkGpsScales(new GpsHistory(), prefs.edit().remove(GPS_HISTORY))).show());
+        if (available) result.setPositiveButton("Save scale", (d, w) -> {
+            if (!dashboardMotion.wk2() || history.dashboardScale(dashboardMotion.mapping1031()) != factor) {
+                snackbar.show("WK2 profile or mapping changed. Reopen GPS history.", null, null);
+                return;
+            }
+            dashboardMotion.calibrate(factor);
+            checkGpsScales(history, prefs.edit().putLong(GPS_KEY, Double.doubleToLongBits(factor)));
+            snackbar.show("Saved WK2 GPS scale · Tap dashboard speed to review", null, null);
+        });
+        result.show();
+    }
+
+    private void offerGps() {
+        if (!dashboardMotion.wk2()) {
+            snackbar.show("Waiting for WK2 profile 2687350", null, null);
+            return;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Compare speed with GPS")
+                .setMessage("Start and finish while parked. Leave this screen open and let the companion collect automatically. "
+                        + "Each source needs 20 moving fixes with a 20 km/h range in both sample groups. "
+                        + "Precise GPS is used only during this session. Coordinates are never saved. "
+                        + "Finish saves a summary in GPS history. Leaving the app cancels calibration.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Start", (d, w) -> {
+                    if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED) startGps();
+                    else requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_GPS);
+                }).show();
+    }
     static volatile boolean alive;
     private static volatile MainActivity activeInstance;
 
@@ -77,6 +162,41 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private M3Components.Snackbar snackbar;
 
     private DashboardScreen dashboardScreen;
+    private static final String MOTION_KEY = "wk2.motion.";
+    private final DashboardMotion dashboardMotion = new DashboardMotion();
+    private final Runnable motionRefresh = new Runnable() {
+        @Override public void run() {
+            ui.removeCallbacks(this);
+            if (!foreground || !alive) return;
+            String text = dashboardMotion.display(android.os.SystemClock.elapsedRealtime());
+            android.widget.TextView view = dashboardScreen.motionReadout;
+            view.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!text.contentEquals(view.getText())) view.setText(text);
+            if (dashboardMotion.configured()) ui.postDelayed(this, 250);
+        }
+    };
+
+    private void saveMotion(DashboardMotion.Mapping[] mappings) {
+        android.content.SharedPreferences.Editor edit = getPreferences(MODE_PRIVATE).edit();
+        for (DashboardMotion.Mapping m : mappings) {
+            if (m == null) continue;
+            edit.putString(MOTION_KEY + m.code, m.encode());
+            dashboardMotion.install(m);
+        }
+        checkGpsScales(GpsHistory.restore(getPreferences(MODE_PRIVATE).getString(GPS_HISTORY, "")), edit);
+        snackbar.show("WK2 mappings saved · Tap the dashboard reading to review", null, null);
+    }
+
+    private void reviewMotion() {
+        new android.app.AlertDialog.Builder(this).setTitle("Saved motion mappings")
+                .setMessage(dashboardMotion.settings() + "\n\nReadings expire after two seconds. Forgetting mappings also removes the GPS scale.")
+                .setPositiveButton("Close", null)
+                .setNegativeButton("Forget mappings", (dialog, which) -> {
+                    getPreferences(MODE_PRIVATE).edit().remove(MOTION_KEY + 1031).remove(MOTION_KEY + 1032).remove(GPS_KEY).remove(GPS_PAUSED).apply();
+                    dashboardMotion.clear();
+                    motionRefresh.run();
+                }).show();
+    }
     private PolicyScreen policyScreen;
     private AudioScreen audioScreen;
     private BuzzerPatternScheduler buzzer;
@@ -107,7 +227,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     boolean powerWritable() { return foreground && !updating && write == null; }
     void retryPower() {
         if (updating || power.busy()) return;
-        if (!serial.isConnected()) serial.connectFirstUsb();
+        if (!serial.isConnected()) serial.connectPreferred();
         else powerLink(true);
     }
     private void powerLink(boolean connected) {
@@ -171,7 +291,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     if (autoPoll) sendPolled(OpenFytProtocol.cmdStatus(), now);
                     nextHealth = now + 2000;
                 }
-                if (autoPoll) pollDiagnostics(audioScreen.isDuckingActive());
+                // Keep pre-flight readings fresh even with dashboard auto-poll paused.
+                if (autoPoll || activeTab == 4) pollDiagnostics(autoPoll && audioScreen.isDuckingActive());
                 if (featureAttempts > 2 || now >= discoveryAt && featureAttempts == 2)
                     power.tick(now, visible ? powerScreen.page : -1, activeTab == 0 && (autoPoll || power.at[4] == 0 || power.at[1] == 0));
             }
@@ -291,6 +412,16 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
         setContentView(windowRoot);
         android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        for (int code = 1031; code <= 1032; code++) {
+            DashboardMotion.Mapping m = DashboardMotion.Mapping.decode(saved.getString(MOTION_KEY + code, null));
+            if (m != null && m.code == code) dashboardMotion.install(m);
+        }
+        dashboardMotion.calibrate(Double.longBitsToDouble(saved.getLong(GPS_KEY, 0)));
+        int previousFlags = saved.getInt(GPS_PAUSED, 0);
+        dashboardMotion.revalidate(GpsHistory.restore(saved.getString(GPS_HISTORY, "")), previousFlags);
+        if (previousFlags != dashboardMotion.pauseFlags())
+            saved.edit().putInt(GPS_PAUSED, dashboardMotion.pauseFlags()).apply();
+        dashboardScreen.motionReadout.setOnClickListener(v -> reviewMotion());
         selectDestination(Math.max(0, Math.min(panels.length - 1, saved.getInt("tab", 0))), false);
         if (savedInstanceState != null) powerScreen.open(powerScreen.page);
         autoPoll = saved.getBoolean("autoPoll", false);
@@ -302,7 +433,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         if (saved.getBoolean("tempFeed", false) && BootReceiver.enabled(this)) ThermalFeedService.start(this);
 
         fyt.open();
-        serial.connectFirstUsb();
+        serial.connectPreferred();
     }
 
     @SuppressWarnings("deprecation")
@@ -319,7 +450,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         super.onNewIntent(intent);
         setIntent(intent);
         if (serial != null && !serial.isConnected()) {
-            serial.connectFirstUsb();
+            serial.connectPreferred();
         }
     }
 
@@ -376,14 +507,26 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         bar.addView(fytChip.root);
         M3Components.addGap(this, bar, 8);
 
-        serialChip = new M3Components.StatusChip(this, 0, "USB-UART: Idle",
+        serialChip = new M3Components.StatusChip(this, 0, "MCU UART: Idle",
                 M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
         serialChip.root.setClickable(true);
         serialChip.root.setMinimumHeight(M3Tokens.dp(this, 56));
         serialChip.root.setFocusable(true);
         serialChip.root.setOnClickListener(v -> {
-            serial.connectFirstUsb();
-            snackbar.show(serial.isConnected() ? "USB-UART link active" : "Scanning for USB-UART adapter…", null, null);
+            if (updating || write != null || power.busy()) {
+                snackbar.show("Wait for the current MCU operation", null, null);
+                return;
+            }
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("MCU connection")
+                    .setMessage(serial.status())
+                    .setPositiveButton("Internal FYT UART", (dialog, which) -> {
+                        if (!updating && write == null && !power.busy()) serial.selectUsb(false);
+                    })
+                    .setNeutralButton("USB bench adapter", (dialog, which) -> {
+                        if (!updating && write == null && !power.busy()) serial.selectUsb(true);
+                    })
+                    .setNegativeButton("Cancel", null).show();
         });
         bar.addView(serialChip.root);
         M3Components.addGap(this, bar, 10);
@@ -397,7 +540,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     private void pollTelemetry() {
         power.at[4] = power.due[4] = power.due[1] = 0;
-        if (!serial.isConnected()) serial.connectFirstUsb();
+        if (!serial.isConnected()) serial.connectPreferred();
         long now = android.os.SystemClock.elapsedRealtime();
         boolean ok = sendPolled(OpenFytProtocol.cmdHealth(), now);
         sendDiag(false);
@@ -405,7 +548,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         sendPolled(OpenFytProtocol.cmdStatus(), now);
         sendPolled(OpenFytProtocol.cmdCanStatus(), now);
         snackbar.show(ok ? "Refreshed MCU health, diagnostics, and firmware info"
-                : "No USB-UART adapter connected — operating in FYT service mode", null, null);
+                : serial.status(), null, null);
     }
 
     private void buildScreens() {
@@ -420,7 +563,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 autoPoll = enabled;
                 ui.removeCallbacks(livePoll);
                 if (autoPoll) {
-                    if (!serial.isConnected()) serial.connectFirstUsb();
+                    if (!serial.isConnected()) serial.connectPreferred();
 
                 }
                 ui.post(livePoll);
@@ -429,10 +572,15 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
             @Override
             public void onToggleBenchKeepAlive(boolean enabled) {
+                if (enabled && !serial.isUsbSelected()) {
+                    dashboardScreen.restoreSwitches(autoPoll, false);
+                    snackbar.show("Select USB bench adapter under UART options first", null, null);
+                    return;
+                }
                 benchKeepAlive = enabled;
                 ui.removeCallbacks(keepAliveTask);
                 if (benchKeepAlive) {
-                    if (!serial.isConnected()) serial.connectFirstUsb();
+                    if (!serial.isConnected()) serial.connectPreferred();
                     ui.post(keepAliveTask);
                 }
                 snackbar.show("Bench keep-alive (session only) " + (benchKeepAlive ? "enabled (2s)" : "disabled"), null, null);
@@ -513,7 +661,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             public void onReadPolicy() {
                 if (write != null) return;
                 boolean ok = serial.send(OpenFytProtocol.cmdPolicyGet());
-                snackbar.show(ok ? "Reading live policy from MCU" : "Connect USB-UART to read live policy", null, null);
+                snackbar.show(ok ? "Reading live policy from MCU" : "Connect MCU UART to read live policy", null, null);
             }
 
             @Override
@@ -551,13 +699,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onReadMacros() {
                 boolean ok = serial.send(OpenFytProtocol.cmdMacrosGet());
-                snackbar.show(ok ? "Reading steering macros (F4 06)" : "USB-UART not connected", null, null);
+                snackbar.show(ok ? "Reading steering macros (F4 06)" : "MCU UART not connected", null, null);
             }
 
             @Override
             public void onSetMacro(int slot, int key, int trigger, int action, int arg) {
                 boolean ok = serial.send(OpenFytProtocol.cmdMacroSet(slot, key, trigger, action, arg));
-                snackbar.show(ok ? "Sending macro slot " + slot + " (F4 07)" : "USB-UART not connected", null, null);
+                snackbar.show(ok ? "Sending macro slot " + slot + " (F4 07)" : "MCU UART not connected", null, null);
             }
         });
 
@@ -590,10 +738,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         audioScreen = new AudioScreen(this, new AudioScreen.Actions() {
             @Override
             public void onAudioRefresh() {
-                if (!serial.isConnected()) serial.connectFirstUsb();
+                if (!serial.isConnected()) serial.connectPreferred();
                 boolean ok = sendDiag(true);
                 if (ok) readAudio();
-                snackbar.show(ok ? "Reading audio state" : "Connect USB-UART to read the audio state", null, null);
+                snackbar.show(ok ? "Reading audio state" : "Connect MCU UART to read the audio state", null, null);
             }
 
             @Override
@@ -709,7 +857,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             public void onRefreshBlackbox() {
                 serial.send(OpenFytProtocol.cmdFeatures());
                 boolean ok = serial.send(OpenFytProtocol.cmdBlackbox());
-                snackbar.show(ok ? "Requested latest Black-Box log" : "Connect USB-UART to fetch Black-Box log", null, null);
+                snackbar.show(ok ? "Requested latest Black-Box log" : "Connect MCU UART to fetch Black-Box log", null, null);
             }
 
             @Override
@@ -724,16 +872,20 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
             @Override
             public void onBenchConfirm(long imageId) {
+                if (serial.isNative()) {
+                    snackbar.show("Bench confirmation requires the USB bench adapter", null, null);
+                    return;
+                }
                 pendingBenchConfirmId = imageId;
                 boolean ok = serial.send(OpenFytProtocol.cmdBenchConfirm(imageId));
                 if (!ok) pendingBenchConfirmId = -1;
-                snackbar.show(ok ? "Arming bench confirmation (F4 04)…" : "USB-UART not connected", null, null);
+                snackbar.show(ok ? "Arming bench confirmation (F4 04)…" : "MCU UART not connected", null, null);
             }
 
             @Override
             public void onDumpRawSettings() {
                 boolean ok = serial.send(OpenFytProtocol.cmdRawSettings());
-                snackbar.show(ok ? "Reading raw MCU settings (F4 08)" : "USB-UART not connected", null, null);
+                snackbar.show(ok ? "Reading raw MCU settings (F4 08)" : "MCU UART not connected", null, null);
             }
         });
 
@@ -838,59 +990,61 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         });
 
         canBusScreen = new CanBusScreen(this, new CanBusScreen.Actions() {
+            @Override public void onGpsCalibration() { offerGps(); }
+            @Override public void onGpsHistory() { showGpsHistory(null); }
             @Override
             public void onRefreshCan() {
-                if (!serial.isConnected()) serial.connectFirstUsb();
+                if (!serial.isConnected()) serial.connectPreferred();
                 long now = android.os.SystemClock.elapsedRealtime();
                 boolean ok = sendPolled(OpenFytProtocol.cmdDiag(), now);
                 sendPolled(OpenFytProtocol.cmdCanStatus(), now);
                 sendPolled(OpenFytProtocol.cmdCanConfigGet(), now);
                 sendPolled(OpenFytProtocol.cmdCanRulesGet(), now);
                 sendPolled(OpenFytProtocol.cmdCanFiltersGet(), now);
-                snackbar.show(ok ? "Refreshed CAN-box telemetry (F2 + F5 00/03)" : "Connect USB-UART for live CAN telemetry", null, null);
+                snackbar.show(ok ? "Refreshed CAN-box telemetry (F2 + F5 00/03)" : "Connect MCU UART for live CAN telemetry", null, null);
             }
 
             @Override
             public void onApplyCanConfig(int profile, int uartMode, int autoAckMs, int flags, int silentS, int stuckKeyDs) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanConfigSet(profile, uartMode, autoAckMs, flags, silentS, stuckKeyDs));
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) snackbar.show("MCU UART not connected", null, null);
             }
 
             @Override
             public void onSetTapMask(int mask) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanTap(mask));
-                snackbar.show(ok ? (mask != 0 ? "Live CAN tap enabled (F5 01)" : "Live CAN tap disabled") : "USB-UART not connected", null, null);
+                snackbar.show(ok ? (mask != 0 ? "Live CAN tap enabled (F5 01)" : "Live CAN tap disabled") : "MCU UART not connected", null, null);
             }
 
             @Override
             public void onInjectFrame(boolean tx, byte[] data) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanInject(tx, data));
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) snackbar.show("MCU UART not connected", null, null);
             }
 
             @Override
             public void onAutoBaud(boolean start) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanAutoBaud(start));
                 if (ok && start) ui.postDelayed(() -> serial.send(OpenFytProtocol.cmdCanStatus()), 1800);
-                snackbar.show(ok ? (start ? "Started passive CAN auto-baud scan (F5 08)" : "Stopped CAN auto-baud scan (F5 08)") : "USB-UART not connected", null, null);
+                snackbar.show(ok ? (start ? "Started passive CAN auto-baud scan (F5 08)" : "Stopped CAN auto-baud scan (F5 08)") : "MCU UART not connected", null, null);
             }
 
             @Override
             public void onLoopbackTest() {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanLoopback());
-                snackbar.show(ok ? "Sent USART2 loopback self-test (F5 09)" : "USB-UART not connected", null, null);
+                snackbar.show(ok ? "Sent USART2 loopback self-test (F5 09)" : "MCU UART not connected", null, null);
             }
 
             @Override
             public void onSetCanFilter(int slot, int type, int action, int intervalDs) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanFilterSet(slot, type, action, intervalDs));
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) snackbar.show("MCU UART not connected", null, null);
             }
 
             @Override
             public void onSetCanRule(int slot, int profile, int type, int offset, int mask, int match, int target, int arg, int flags) {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanRuleSet(slot, profile, type, offset, mask, match, target, arg, flags));
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) snackbar.show("MCU UART not connected", null, null);
             }
 
             @Override
@@ -902,7 +1056,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     return;
                 }
                 boolean ok = serial.send(OpenFytProtocol.cmdVehicleState(flags, speedKmh, illumPct));
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) snackbar.show("MCU UART not connected", null, null);
             }
 
             @Override
@@ -913,7 +1067,39 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public void onResetCanConfig() {
                 boolean ok = serial.send(OpenFytProtocol.cmdCanReset());
-                if (!ok) snackbar.show("USB-UART not connected", null, null);
+                if (!ok) snackbar.show("MCU UART not connected", null, null);
+            }
+
+            @Override
+            public void onAnalyzeDecoder(String[] rows) {
+                if (rows != null) {
+                    analyzeDecoder(rows, new Uri[0]);
+                    return;
+                }
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), REQ_DECODER_ANALYSIS);
+                } catch (android.content.ActivityNotFoundException e) {
+                    snackbar.show("No document picker installed", null, null);
+                }
+            }
+
+            @Override
+            public void onCompareTrials(java.io.File[] files) {
+                Uri[] saved = new Uri[files.length];
+                for (int i = 0; i < files.length; i++) saved[i] = Uri.fromFile(files[i]);
+                analyzeDecoder(null, saved, true);
+            }
+
+            @Override
+            public void onExportDecoder(String[] rows) {
+                exportDecoderFile(rows, false);
+            }
+
+            @Override
+            public void onExportConfidence(String report) {
+                exportDecoderFile(new String[]{report}, true);
             }
 
             @Override
@@ -932,9 +1118,13 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
             @Override
             public boolean onSendRawBatch(byte[][] frames, String feedback) {
+                if (serial.isNative()) {
+                    snackbar.show("Stock MCU replies require the USB bench adapter", null, null);
+                    return false;
+                }
                 boolean ok = true;
                 for (byte[] f : frames) ok &= serial.send(f);
-                snackbar.show(ok ? feedback : "USB-UART not connected", null, null);
+                snackbar.show(ok ? feedback : "MCU UART not connected", null, null);
                 return ok;
             }
 
@@ -1066,11 +1256,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         int epoch = serial.epoch();
         if (!serial.send(frame, epoch, () -> writeGeneration == id && serial.epoch() == epoch, () -> {
             if (alive && writeGeneration == id) {
-                finishWrite("USB transfer incomplete. Read the MCU before retrying.");
+                finishWrite("MCU transfer incomplete. Read the MCU before retrying.");
                 invalidateLinkWrites();
             }
         })) {
-            finishWrite("USB-UART unavailable. Operation stopped.");
+            finishWrite("MCU UART unavailable. Operation stopped.");
             invalidateLinkWrites();
         }
         else ui.postDelayed(timeout, 2500);
@@ -1326,6 +1516,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     /** Nothing else should talk to the MCU, and the screen should stay on, while it is being written. */
     private void quietForUpdate() {
         updating = true;
+        serial.suspendForUpdate();
         powerLink(false);
         audioScreen.stopDucking();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1342,6 +1533,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request == REQ_GPS) {
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) startGps();
+            else snackbar.show("Precise location is required for GPS speed calibration", null, null);
+            return;
+        }
         if (request != REQ_NOTIFY) return;
         boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
         ThermalFeedService.start(this, started -> {
@@ -1372,7 +1569,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     protected void onStop() {
+        closeGps();
+        if (canBusScreen != null) canBusScreen.interruptGuide();
         foreground = false;
+        ui.removeCallbacks(motionRefresh);
         powerScreen.chart.gap();
         power.vehicleAt = 0;
         ui.removeCallbacks(livePoll);
@@ -1394,7 +1594,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private void sendPlain(byte[] frame) {
         boolean ok = serial.send(frame);
         if (ok) ui.postDelayed(liveRefresh, 350);
-        snackbar.show(ok ? "Request sent · Awaiting telemetry" : "USB-UART not connected", null, null);
+        snackbar.show(ok ? "Request sent · Awaiting telemetry" : "MCU UART not connected", null, null);
     }
 
     private void selectDestination(int index, boolean animate) {
@@ -1417,8 +1617,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     protected void onResume() {
         super.onResume();
         foreground = true;
+        motionRefresh.run();
         ui.removeCallbacks(livePoll);
         ui.post(livePoll);
+        if (serial != null && !serial.isConnected()) {
+            serial.connectPreferred();
+        }
         if (dashboardScreen != null) {
             dashboardScreen.setTempFeedChecked(ThermalFeedService.isRunning());
         }
@@ -1427,6 +1631,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     protected void onDestroy() {
         alive = false;
+        ui.removeCallbacks(motionRefresh);
         if (buzzer != null) buzzer.cancel();
         if (audio != null) audio.reset();
         autoPoll = false;
@@ -1436,10 +1641,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         finishWrite(null);
         ui.removeCallbacks(liveRefresh);
         updaterScreen.close();
-        serial.setListener(null);
-        if (!ThermalFeedService.isRunning()) {
-            serial.close();
-        }
+        serial.clearListener(this);
+        // Release this Activity's reference. The shared link stays open only while the
+        // thermal feed service (or another owner) still retains its own reference.
+        serial.close();
         fyt.close();
         if (activeInstance == this) activeInstance = null;
         super.onDestroy();
@@ -1498,9 +1703,130 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         return "{\"ok\":" + ok + ",\"cmd\":\"tap\",\"mask\":" + clean + "}";
     }
 
+    private void exportDecoderFile(String[] rows, boolean confidence) {
+        decoderExport = rows;
+        String name = (confidence ? "OpenFYT-WK2-confidence-" : "OpenFYT-2E-")
+                + System.currentTimeMillis() + (confidence ? ".txt" : ".jsonl");
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(confidence ? "text/plain" : "application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(save, REQ_DECODER_EXPORT);
+        } catch (android.content.ActivityNotFoundException e) {
+            decoderExport = null;
+            snackbar.show("No document picker installed", null, null);
+        }
+    }
+
+    private void analyzeDecoder(String[] rows, Uri[] files) {
+        analyzeDecoder(rows, files, false);
+    }
+
+    private void analyzeDecoder(String[] rows, Uri[] files, boolean savedTrials) {
+        android.app.AlertDialog busy = new android.app.AlertDialog.Builder(this)
+                .setMessage(savedTrials ? "Comparing saved trials and updating queue…" : "Analyzing capture…")
+                .setCancelable(false).show();
+        new Thread(() -> {
+            try {
+                String report;
+                DecoderComparison comparison = new DecoderComparison();
+                if (rows != null) {
+                    report = DecoderJsonl.analyze(new java.io.StringReader(String.join("", rows)), comparison);
+                } else {
+                    String single = "";
+                    for (int i = 0; i < files.length; i++) {
+                        try (java.io.Reader reader = new java.io.InputStreamReader(
+                                getContentResolver().openInputStream(files[i]), java.nio.charset.StandardCharsets.UTF_8)) {
+                            single = DecoderJsonl.analyze(reader, comparison);
+                        } catch (Exception e) {
+                            throw new java.io.IOException("File " + (i + 1) + " · " + e.getMessage(), e);
+                        }
+                    }
+                    report = files.length == 1 ? single : comparison.report();
+                }
+                DashboardMotion.Mapping[] verified = comparison.verifiedMotion();
+                java.util.List<TrialPlan.Step> steps = comparison.followUps();
+                String confidence = comparison.confidenceReport(savedTrials ? "Rolling saved trials"
+                        : rows != null ? "Current recording" : "Selected JSONL files");
+                ui.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    String display = (savedTrials || rows != null
+                            ? canBusScreen.refreshAnalysisQueue(comparison, steps, savedTrials) : "") + report;
+                    android.app.AlertDialog.Builder result = new android.app.AlertDialog.Builder(this).setTitle(files.length > 1 ? "Compare WK2 captures" : "WK2 capture analysis")
+                            .setPositiveButton("Close", null);
+                    if (verified[0] != null || verified[1] != null) {
+                        StringBuilder intro = new StringBuilder("Save the following 3/3 mappings for this WK2 dashboard?");
+                        for (DashboardMotion.Mapping m : verified) if (m != null) intro.append('\n').append(m.description());
+                        display = intro + "\nOnly listed codes will be replaced.\n\n" + display;
+                        result.setNegativeButton("Close", null).setMessage(display)
+                                .setPositiveButton("Save mappings", (d, w) -> saveMotion(verified));
+                    }
+                    if (!steps.isEmpty()) result.setNegativeButton("Follow-ups", (d, w) -> canBusScreen.chooseFollowUp(steps));
+                    String body = display;
+                    java.util.function.Consumer<String> show = header -> result.setMessage(header + body)
+                            .setNeutralButton("Report", (dialog, button) -> new android.app.AlertDialog.Builder(this)
+                                    .setTitle("WK2 report")
+                                    .setItems(new String[]{"Copy report", "Export confidence TXT"}, (d, choice) -> {
+                                        if (choice == 0) copyToClipboard("OpenFYT WK2 analysis", header + report);
+                                        else exportDecoderFile(new String[]{header + confidence}, true);
+                                    }).show()).show();
+                    String header = savedTrials || rows != null
+                            ? canBusScreen.continueQueue(comparison.snapshot(), confidence, show) : "";
+                    if (header != null) show.accept(header);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (savedTrials || rows != null) canBusScreen.interruptGuide();
+                    if (!isFinishing() && !isDestroyed()) snackbar.show("Capture analysis failed · " + e.getMessage(), null, null);
+                });
+            } finally {
+                ui.post(() -> {
+                    if (!isDestroyed()) busy.dismiss();
+                });
+            }
+        }, "Decoder analysis").start();
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_DECODER_ANALYSIS) {
+            if (res != RESULT_OK || data == null) return;
+            ClipData items = data.getClipData();
+            int count = items == null ? 1 : items.getItemCount();
+            if (count < 1 || count > 12) {
+                snackbar.show("Select 1–12 JSONL captures", null, null);
+                return;
+            }
+            Uri[] files = new Uri[count];
+            for (int i = 0; i < count; i++) {
+                files[i] = items == null ? data.getData() : items.getItemAt(i).getUri();
+                if (files[i] == null) return;
+            }
+            analyzeDecoder(null, files);
+            return;
+        }
+        if (req == REQ_DECODER_EXPORT) {
+            String[] rows = decoderExport;
+            decoderExport = null;
+            if (res != RESULT_OK) return;
+            Uri uri = data == null ? null : data.getData();
+            if (uri == null || rows == null) {
+                snackbar.show("Export unavailable. Try again.", null, null);
+                return;
+            }
+            new Thread(() -> {
+                try (java.io.BufferedWriter writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                        getContentResolver().openOutputStream(uri, "wt"), java.nio.charset.StandardCharsets.UTF_8))) {
+                    for (String row : rows) writer.write(row);
+                } catch (Exception e) {
+                    ui.post(() -> snackbar.show("Export failed", null, null));
+                    return;
+                }
+                ui.post(() -> snackbar.show("Export saved", null, null));
+            }, "Decoder export").start();
+            return;
+        }
         if (req == PowerScreen.EXPORT) {
             String content = powerScreen.export;
             if (res == RESULT_OK && data != null && data.getData() != null && content != null) {
@@ -1536,6 +1862,12 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
 
     @Override
     public void onFytStatus(String status, boolean connected) {
+        if (!connected) {
+            closeGps();
+            dashboardMotion.disconnect();
+            motionRefresh.run();
+            canBusScreen.resetDecoder();
+        }
         AdbTelemetry.SHARED.setFytStatus(status, connected);
         fytChip.update(this,
                 connected ? R.drawable.ic_check_circle : R.drawable.ic_warning,
@@ -1543,6 +1875,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                 connected ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
                 connected ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
         fytChip.root.setContentDescription(status);
+        dashboardScreen.updateLinkStatus(status, serial != null ? serial.status() : null);
         updaterScreen.updateFytReady(connected);
     }
 
@@ -1571,7 +1904,29 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     }
 
     @Override
+    public void onDecoderChunk(int[] ints) {
+        canBusScreen.captureCallback(DecoderStream.CODE, ints);
+    }
+
+    @Override
+    public void onDecoderFrame(byte[] frame) {
+        String decoded = OpenFytProtocol.decodeCanFrame(frame);
+        AdbTelemetry.SHARED.recordFytSignal("can", DecoderStream.CODE, decoded, System.currentTimeMillis());
+        long now = android.os.SystemClock.elapsedRealtime();
+        dashboardMotion.frame(now, frame);
+        if (gps != null) gps.frame(now, frame);
+        canBusScreen.showDecoderFrame(frame, decoded);
+    }
+
+    @Override
     public void onCanModuleSignal(int code, int[] ints) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        dashboardMotion.callback(now, code, ints);
+        if (!dashboardMotion.wk2()) closeGps();
+        if (gps != null && code == 1031) gps.callback(now, ints);
+        if (code == 1000) motionRefresh.run();
+        if (ints != null) canBusScreen.captureCallback(code, ints);
+        if (ints != null && ints.length == 1) canBusScreen.onSyuReport(code, ints[0]);
         String line = AdbTelemetry.SHARED.recordFytSignal("can", code,
                 ints == null ? "[]" : Arrays.toString(ints), System.currentTimeMillis());
         Log.i("OpenFYT.FYT", line);
@@ -1580,26 +1935,35 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onSerialStatus(String status, boolean connected) {
         AdbTelemetry.SHARED.setSerialStatus(status, connected);
+        updaterScreen.updateSerialStatus(status, connected);
         if (connected != power.connected) lastPolled.clear();
         if (connected != power.connected) powerLink(connected);
         if (!connected) {
             invalidateLinkWrites();
+            lastDiag = null;
+            pendingBenchConfirmId = -1;
             updaterScreen.updateDiag(null);
             audio.reset();
             audioScreen.disconnected();
             audioScreen.updateCanStatus(null);
             policyScreen.disconnected();
             stockMcuScreen.disconnected();
-            if (write != null) finishWrite("USB-UART disconnected. Check MCU state.");
+            if (write != null) finishWrite("MCU UART disconnected. Check MCU state.");
         } else {
             diagSchedule.invalidate();
         }
+        if (benchKeepAlive && !serial.isUsbSelected()) {
+            benchKeepAlive = false;
+            ui.removeCallbacks(keepAliveTask);
+            dashboardScreen.restoreSwitches(autoPoll, false);
+        }
         serialChip.update(this,
                 connected ? R.drawable.ic_check_circle : 0,
-                connected ? "Bench UART · 115200" : "Tuning offline",
+                connected ? (serial.isNative() ? "FYT UART" : "USB · 115200") : "UART options",
                 connected ? M3Tokens.TERTIARY_CONTAINER : M3Tokens.SURFACE_CONTAINER_HIGH,
                 connected ? M3Tokens.ON_TERTIARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
         serialChip.root.setContentDescription(status);
+        dashboardScreen.updateLinkStatus(null, status);
     }
 
     @Override
@@ -1807,6 +2171,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         OpenFytProtocol.FeatureInfo fi = OpenFytProtocol.decodeFeatures(payload);
         if (fi != null) {
+            if (serial.isNative() && (currentMcuVersion == null || currentMcuVersion.isEmpty())
+                    && CompanionHelpers.looksLikeMcuVersion(fi.version)) onMcuVersion(fi.version);
             AdbTelemetry.SHARED.recordFeatures(fi);
             lastFeatureMask = fi.mask;
             featureAttempts = 3;

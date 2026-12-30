@@ -434,6 +434,15 @@ public final class UpdaterScreen {
         updateFlashButtonState();
     }
 
+    private String serialStatus = "Checking MCU UART…";
+    private boolean linkOpen;
+
+    public void updateSerialStatus(String status, boolean connected) {
+        serialStatus = status;
+        linkOpen = connected;
+        refreshVehicleCheck();
+    }
+
     private void refreshVehicleCheck() {
         if (!fytReady) {
             chkVehicle.setState(ctx, 3, "Offline", "FYT system service unavailable — Route B requires com.syu.ms");
@@ -447,8 +456,8 @@ public final class UpdaterScreen {
                     String.format(Locale.US, "ACC %s · %s · FYT ready · Confirm vehicle parked",
                             accOk ? "ON" : "OFF", M3Components.formatSupplyVolts(lastDiag.supply)));
         } else {
-            chkVehicle.setState(ctx, 2, "FYT Ready (No UART)",
-                    "com.syu.ms ready · Standalone Route B — confirm vehicle parked, ACC ON, and battery > 11 V");
+            chkVehicle.setState(ctx, 2, linkOpen ? "No live F2 data" : "MCU UART offline",
+                    serialStatus + "\nRoute B · Confirm parked, ACC ON and battery > 11 V");
         }
     }
 

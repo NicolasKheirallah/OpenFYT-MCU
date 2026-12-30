@@ -10,6 +10,8 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -34,11 +36,18 @@ public final class CanBusScreen {
         void onSendVehicleState(int flags, int speedKmh, int illumPct);
         void onClearCanCounters();
         void onResetCanConfig();
+        void onAnalyzeDecoder(String[] rows);
+        void onGpsCalibration();
+        void onGpsHistory();
+        void onCompareTrials(File[] files);
+        void onExportDecoder(String[] rows);
+        void onExportConfidence(String report);
         void onCopyCanLog(String text);
     }
 
     public final LinearLayout root;
     private final Context ctx;
+    private final TrialArchive archive;
     private final Actions actions;
 
     private final M3Components.StatusChip healthChip;
@@ -51,6 +60,21 @@ public final class CanBusScreen {
     private final M3Components.SegmentedToggle tapToggle;
     private final EditText injectInput, filterInput, ruleInput;
     private final TextView snifferView;
+    private final TextView decoderView, climateView, motionView, vehicleView;
+    private final SyuDiscovery discovery = new SyuDiscovery();
+    final DecoderCapture capture = new DecoderCapture();
+    private final TextView captureStatus;
+    private long nextCaptureRefresh;
+    private final Wk2Reports reports = new Wk2Reports();
+    private final Wk2Vehicle vehicle = new Wk2Vehicle(FytServiceClient.reverseFrontDoors());
+    private final LinearLayout detailsButton;
+    private boolean vehicleChanged;
+    private final Wk2Motion motion = new Wk2Motion();
+    private boolean motionChanged;
+    private final Wk2Climate climate = new Wk2Climate(FytServiceClient.reverseTemperatureZones());
+    private String latestDecoder;
+    private boolean decoderPending;
+    private long decoderCount;
     private static final class TapLine {
         final String text;
         TapLine(String text) { this.text = text; }
@@ -71,6 +95,25 @@ public final class CanBusScreen {
 
     public CanBusScreen(Context ctx, Actions actions) {
         this.ctx = ctx;
+        archive = new TrialArchive(ctx.getNoBackupFilesDir());
+        trialPrefs = ctx.getSharedPreferences("wk2_trials", Context.MODE_PRIVATE);
+        sessionPrefs = ctx.getSharedPreferences("wk2_session_history", Context.MODE_PRIVATE);
+        String previous = trialPrefs.getString("last_session", null);
+        if (previous != null) {
+            if (!sessionPrefs.contains("head")) sessionPrefs.edit().putLong("head", 1)
+                    .putString(SessionHistory.slot(1), previous)
+                    .putString(SessionHistory.slot(1) + "_title", "Previous version · report only").apply();
+            trialPrefs.edit().remove("last_session").apply();
+        }
+        String saved = trialPrefs.getString("queue", null);
+        try {
+            trials = TrialQueue.restore(saved);
+            if (saved != null && !saved.equals(trials.encode())) saveTrials();
+        } catch (java.io.IOException e) {
+            trials = new TrialQueue();
+            trialPrefs.edit().putString("unreadable_queue", saved).remove("queue").apply();
+            android.widget.Toast.makeText(ctx, "Could not load saved trials. A backup was kept.", android.widget.Toast.LENGTH_LONG).show();
+        }
         this.actions = actions;
         root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -88,9 +131,111 @@ public final class CanBusScreen {
         head.addView(healthChip.root);
         topCard.addView(head);
         M3Components.addGap(ctx, topCard, 10);
+        decoderView = M3Components.monoBlock(ctx, "");
+        topCard.addView(decoderView);
+        motionView = M3Components.tabularText(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE, false);
+        topCard.addView(motionView);
+        climateView = M3Components.tabularText(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE, false);
+        topCard.addView(climateView);
+        vehicleView = M3Components.tabularText(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE, false);
+        topCard.addView(vehicleView);
+        detailsButton = M3Components.outlinedButton(ctx, "View 2E decoder fields", 0, v ->
+                new AlertDialog.Builder(ctx).setTitle("WK2 decoder snapshot")
+                        .setMessage("Variant 41 · Last reports, including optional equipment. Verify against the vehicle.\n\n" + vehicle.details())
+                        .setNeutralButton("Compare SYU", (dialog, which) ->
+                                new AlertDialog.Builder(ctx).setTitle("Module 7 reports")
+                                        .setMessage(reports.summary()).setPositiveButton("Close", null).show())
+                        .setPositiveButton("Close", null).show());
+        topCard.addView(detailsButton);
+        M3Components.addGap(ctx, topCard, 10);
+        LinearLayout diagnostics = new LinearLayout(ctx);
+        diagnostics.setOrientation(LinearLayout.VERTICAL);
+        diagnostics.setVisibility(View.GONE);
+        topCard.addView(M3Components.outlinedButton(ctx, "Recording, calibration and trials", 0, v ->
+                diagnostics.setVisibility(diagnostics.isShown() ? View.GONE : View.VISIBLE)));
+        topCard.addView(diagnostics);
+        captureStatus = M3Components.tabularText(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE, false);
+        diagnostics.addView(captureStatus);
+        EditText eventLabel = new EditText(ctx);
+        eventLabel.setHint("Marker label (optional) · e.g. Door open");
+        eventLabel.setSingleLine(true);
+        eventLabel.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(64)});
+        eventLabel.setVisibility(View.GONE);
+        diagnostics.addView(eventLabel);
+        LinearLayout controls = new LinearLayout(ctx);
+        LinearLayout start = M3Components.outlinedButton(ctx, "Record", 0, null);
+        LinearLayout stop = M3Components.outlinedButton(ctx, "Stop", 0, null);
+        LinearLayout mark = M3Components.outlinedButton(ctx, "Mark", 0, v -> {
+            capture.mark(eventLabel.getText().toString());
+            refreshCapture();
+        });
+        recordButton = start;
+        stopButton = stop;
+        stop.setVisibility(View.GONE);
+        mark.setVisibility(View.GONE);
+        View.OnClickListener toggle = v -> {
+            capture.toggle();
+            eventLabel.setVisibility(capture.running() ? View.VISIBLE : View.GONE);
+            start.setVisibility(capture.running() ? View.GONE : View.VISIBLE);
+            stop.setVisibility(capture.running() ? View.VISIBLE : View.GONE);
+            mark.setVisibility(capture.running() ? View.VISIBLE : View.GONE);
+            refreshCapture();
+        };
+        start.setOnClickListener(toggle);
+        stop.setOnClickListener(toggle);
+        controls.addView(start);
+        controls.addView(stop);
+        controls.addView(mark);
+        controls.addView(M3Components.outlinedButton(ctx, "Export JSONL", 0, v -> {
+            if (capture.empty()) {
+                android.widget.Toast.makeText(ctx, "Record a capture first", android.widget.Toast.LENGTH_SHORT).show();
+            } else actions.onExportDecoder(capture.snapshot());
+        }));
+        controls.addView(M3Components.outlinedButton(ctx, "Clear", 0, v -> {
+            if (capture.empty()) return;
+            new AlertDialog.Builder(ctx).setMessage("Clear the in-memory 2E capture?")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Clear", (d, which) -> {
+                        if (capture.running()) stop.performClick();
+                        capture.clear();
+                        refreshCapture();
+                    }).show();
+        }));
+        android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(ctx);
+        scroll.addView(controls);
+        diagnostics.addView(scroll);
+        LinearLayout analysis = new LinearLayout(ctx);
+        analysis.addView(M3Components.outlinedButton(ctx, "Analyze capture", 0, v -> {
+            if (capture.empty()) {
+                android.widget.Toast.makeText(ctx, "Record a capture first", android.widget.Toast.LENGTH_SHORT).show();
+            } else actions.onAnalyzeDecoder(capture.snapshot());
+        }));
+        analysis.addView(M3Components.outlinedButton(ctx, "Open / compare JSONL", 0, v -> actions.onAnalyzeDecoder(null)));
+        diagnostics.addView(analysis);
+        diagnostics.addView(M3Components.outlinedButton(ctx, "SYU signal discovery", 0, v -> showDiscovery()));
+        LinearLayout gpsActions = new LinearLayout(ctx);
+        gpsActions.addView(M3Components.outlinedButton(ctx, "GPS speed calibration", 0, v -> actions.onGpsCalibration()));
+        gpsActions.addView(M3Components.outlinedButton(ctx, "GPS history", 0, v -> actions.onGpsHistory()));
+        diagnostics.addView(gpsActions);
+        diagnostics.addView(M3Components.outlinedButton(ctx, "Guided WK2 capture", 0,
+                v -> startGuide(false)));
+        LinearLayout queueControls = new LinearLayout(ctx);
+        queueControls.addView(M3Components.outlinedButton(ctx, "Trial queue", 0, v -> showQueue()));
+        queueControls.addView(M3Components.outlinedButton(ctx, "Progress", 0, v -> showProgress()));
+        diagnostics.addView(queueControls);
+        LinearLayout savedControls = new LinearLayout(ctx);
+        savedControls.addView(M3Components.outlinedButton(ctx, "Saved trials", 0, v -> savedTrials(false)));
+        savedControls.addView(M3Components.outlinedButton(ctx, "Last session", 0, v -> showLastSession()));
+        diagnostics.addView(savedControls);
+        LinearLayout historyControls = new LinearLayout(ctx);
+        historyControls.addView(M3Components.outlinedButton(ctx, "Session history", 0, v -> showHistory()));
+        historyControls.addView(M3Components.outlinedButton(ctx, "Confidence trends", 0, v -> showTrends()));
+        diagnostics.addView(historyControls);
+        refreshCapture();
+        resetDecoder();
+        M3Components.addGap(ctx, topCard, 10);
 
         diagBanner = M3Components.tabularText(ctx,
-                "Connect USB-UART and tap Refresh CAN to inspect USART2 protocol, baud, HWM, and errors.",
+                "Tap Refresh CAN to inspect USART2 protocol, baud, HWM, and errors.",
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         diagBanner.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, 0, 0));
         diagBanner.setPadding(M3Tokens.dp(ctx, 14), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 14), M3Tokens.dp(ctx, 10));
@@ -419,6 +564,637 @@ public final class CanBusScreen {
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
         lastDiag = d;
         refreshSummary();
+    }
+
+    private final android.content.SharedPreferences trialPrefs;
+    private TrialQueue trials;
+    private AlertDialog activeGuide;
+    private TrialSequence sequence;
+    private TrialSummary summary;
+    private TrialPlan.Step queuedStep;
+    private TrialPlan.Step retryStep;
+    private String retryId;
+
+    private final android.content.SharedPreferences sessionPrefs;
+    private long sessionNumber;
+    private String snapshotData;
+
+    private void showLastSession() {
+        showSessionReport("Last WK2 session", sessionPrefs.getString(
+                SessionHistory.slot(sessionPrefs.getLong("head", 0)), null));
+    }
+
+    private void showSessionReport(String title, String report) {
+        if (report == null) { archiveMessage("No guided session recorded"); return; }
+        new AlertDialog.Builder(ctx).setTitle(title).setMessage(report)
+                .setPositiveButton("Export TXT", (d, w) -> actions.onExportConfidence(report))
+                .setNeutralButton("Copy", (d, w) -> actions.onCopyCanLog(report))
+                .setNegativeButton("Close", null).show();
+    }
+
+    private ConfidenceTrends confidenceTrends(long head, SessionHistory.Snapshot current) {
+        java.util.Map<Long, SessionHistory.Snapshot> sessions = new java.util.TreeMap<>();
+        for (long i = Math.max(1, head - SessionHistory.LIMIT + 1); i <= head; i++) {
+            SessionHistory.Snapshot score = i == head && current != null ? current
+                    : SessionHistory.Snapshot.decode(sessionPrefs.getString(SessionHistory.slot(i) + "_scores", null));
+            if (score != null) sessions.put(i, score);
+        }
+        return new ConfidenceTrends(sessions);
+    }
+
+    private void showTrends() {
+        ConfidenceTrends trends = confidenceTrends(sessionPrefs.getLong("head", 0), null);
+        String report = trends.report();
+        java.util.List<TrialPlan.Step> steps = trends.followUps();
+        AlertDialog.Builder dialog = new AlertDialog.Builder(ctx).setTitle("WK2 confidence trends")
+                .setMessage(report).setPositiveButton("Close", null)
+                .setNeutralButton("Export TXT", (d, w) -> actions.onExportConfidence(report));
+        if (!steps.isEmpty()) dialog.setNegativeButton("Follow-ups", (d, w) -> chooseFollowUp(steps));
+        dialog.show();
+    }
+
+    private void showHistory() {
+        long head = sessionPrefs.getLong("head", 0);
+        if (head == 0) { archiveMessage("No guided session recorded"); return; }
+        int count = (int) Math.min(head, SessionHistory.LIMIT);
+        String[] titles = new String[count];
+        for (int i = 0; i < count; i++) {
+            String key = SessionHistory.slot(head - i);
+            titles[i] = "#" + (head - i) + " · " + sessionPrefs.getString(key + "_title", "Unavailable")
+                    + (sessionPrefs.contains(key + "_scores") ? "" : " · no scores");
+        }
+        new AlertDialog.Builder(ctx).setTitle("WK2 sessions · newest first")
+                .setItems(titles, (d, i) -> showSessionReport("WK2 session #" + (head - i),
+                        sessionPrefs.getString(SessionHistory.slot(head - i), null)))
+                .setPositiveButton("Compare", (d, w) -> compareHistory(head, titles))
+                .setNeutralButton("Clear history", (d, w) -> new AlertDialog.Builder(ctx)
+                        .setMessage("Delete all session reports? Recordings, progress and the queue will stay intact.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete", (dialog, button) -> sessionPrefs.edit().clear().apply()).show())
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void compareHistory(long head, String[] titles) {
+        ArrayList<String> names = new ArrayList<>();
+        ArrayList<SessionHistory.Snapshot> scores = new ArrayList<>();
+        for (int i = 0; i < titles.length; i++) {
+            String key = SessionHistory.slot(head - i);
+            SessionHistory.Snapshot data = SessionHistory.Snapshot.decode(sessionPrefs.getString(key + "_scores", null));
+            if (data == null) continue;
+            names.add(titles[i]);
+            scores.add(data);
+        }
+        if (scores.size() < 2) { archiveMessage("Two sessions with confidence scores are needed"); return; }
+        boolean[] selected = new boolean[names.size()];
+        selected[0] = selected[1] = true;
+        AlertDialog picker = new AlertDialog.Builder(ctx).setTitle("Compare two sessions")
+                .setMultiChoiceItems(names.toArray(new String[0]), selected, (d, i, checked) -> selected[i] = checked)
+                .setNegativeButton("Cancel", null).setPositiveButton("Compare", null).show();
+        picker.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int earlier = -1, later = -1, count = 0;
+            for (int i = 0; i < selected.length; i++) if (selected[i]) {
+                if (count++ == 0) later = i;
+                else earlier = i;
+            }
+            if (count != 2) { archiveMessage("Select exactly two sessions"); return; }
+            picker.dismiss();
+            showSessionReport("WK2 confidence changes", SessionHistory.compare(names.get(earlier), scores.get(earlier),
+                    names.get(later), scores.get(later)));
+        });
+    }
+
+    private void checkpoint(String reason) {
+        if (summary == null) return;
+        String key = SessionHistory.slot(sessionNumber);
+        sessionPrefs.edit().putLong("head", sessionNumber)
+                .putString(key, summary.report(reason, trials))
+                .putString(key + "_title", summary.title(reason))
+                .putString(key + "_scores", snapshotData).apply();
+    }
+
+    private String endSession(String reason) {
+        sequence = null;
+        if (summary == null) return "";
+        TrialPlan.Step pending = trials.next();
+        boolean paused = reason.equals("Paused for review") || reason.equals("Countdown canceled")
+                || (reason.startsWith("Stopped · ") && !reason.contains("thresholds reached")
+                && !reason.contains("targets reached threshold"));
+        if (pending != null && (reason.startsWith("Archive error") || (pending.pause.isEmpty() && paused))) {
+            trials.pauseNext(reason);
+            updateTrials();
+        }
+        String header = summary.summary(reason, trials);
+        checkpoint(reason);
+        summary = null;
+        retryStep = null;
+        return header + "\n\n";
+    }
+
+    private void finishTrial(boolean complete) {
+        String observation = trials.finish(complete, retryStep != null);
+        if (retryStep != null && !complete && summary != null)
+            summary.retryOutcome("Retry interrupted · fresh baseline required");
+        if (summary != null) {
+            summary.finish(complete, complete && queuedStep != null && queuedStep == trials.next()
+                    && retryStep == null, observation.replace("retry analysis pending", "retry recorded"));
+            checkpoint("Session checkpoint · analysis pending");
+        }
+        queuedStep = null;
+        updateTrials();
+    }
+    private View recordButton, stopButton;
+
+    private void saveTrials() {
+        trialPrefs.edit().putString("queue", trials.encode()).apply();
+    }
+
+    private void updateTrials() {
+        saveTrials();
+        refreshCapture();
+    }
+
+    String refreshAnalysisQueue(DecoderComparison comparison, java.util.List<TrialPlan.Step> steps, boolean saved) {
+        if (summary == null && !saved) return "";
+        SessionHistory.Snapshot snapshot = comparison.snapshot();
+        if (saved && retryStep != null && summary != null) {
+            DecoderComparison.RetryOutcome result = comparison.retryOutcome(retryStep, retryId);
+            boolean recovered = trials.resolveRetry(retryStep, result);
+            summary.retryOutcome(result.report, !recovered);
+            if (!recovered) sequence = null;
+            retryStep = null;
+        }
+        ConfidenceTrends trends = summary == null
+                ? confidenceTrends(sessionPrefs.getLong("head", 0), null)
+                : confidenceTrends(sessionNumber, snapshot);
+        if (summary != null) summary.setTrend(trends.summary());
+        boolean apply = trends.appliesTo(snapshot);
+        if (!saved && !apply) return "";
+        java.util.List<TrialPlan.Step> ranked = trends.queueSteps(snapshot, steps);
+        if (sequence != null) ranked = sequence.prioritize(trends, ranked);
+        String status = refreshFollowUps(ranked);
+        return status + (apply ? " · trends applied" : "") + "\n\n";
+    }
+
+    private String refreshFollowUps(java.util.List<TrialPlan.Step> steps) {
+        String summary = trials.refresh(steps);
+        updateTrials();
+        return summary;
+    }
+
+    void chooseFollowUp(java.util.List<TrialPlan.Step> steps) {
+        String[] options = new String[steps.size()];
+        boolean[] selected = new boolean[steps.size()];
+        for (int i = 0; i < options.length; i++) options[i] = steps.get(i).toString();
+        new AlertDialog.Builder(ctx).setTitle("Queue follow-ups")
+                .setMultiChoiceItems(options, selected, (d, index, checked) -> selected[index] = checked)
+                .setPositiveButton("Pin selected", (d, w) -> {
+                    int added = 0, picked = 0;
+                    for (int i = 0; i < steps.size(); i++) {
+                        if (!selected[i]) continue;
+                        picked++;
+                        if (trials.add(steps.get(i))) added++;
+                    }
+                    updateTrials();
+                    String message = added + " pinned · " + trials.size() + " queued";
+                    if (picked > added) message += " · Duplicates or full queue skipped";
+                    android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_LONG).show();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void showQueue() {
+        if (trials.size() == 0) {
+            new AlertDialog.Builder(ctx).setTitle("Trial queue").setMessage("Open Follow-ups in a capture report to add trials.")
+                    .setPositiveButton("Close", null).show();
+            return;
+        }
+        String[] titles = new String[trials.size()];
+        for (int i = 0; i < titles.length; i++) titles[i] = (i == 0 ? "Next · " : (i + 1) + " · ") + (trials.automatic(i) ? "Auto · " : "") + trials.get(i);
+        new AlertDialog.Builder(ctx).setTitle("Trial queue · " + titles.length)
+                .setItems(titles, (d, i) -> new AlertDialog.Builder(ctx).setTitle("Trial " + (i + 1))
+                        .setMessage(trials.get(i).toString())
+                        .setPositiveButton(trials.automatic(i) ? "Pin to front" : "Move to front", (dialog, w) -> {
+                            trials.moveFirst(i);
+                            updateTrials();
+                        }).setNeutralButton("Remove", (dialog, w) -> {
+                            trials.remove(i);
+                            updateTrials();
+                        }).setNegativeButton("Cancel", null).show())
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void showProgress() {
+        String text = trials.progress();
+        new AlertDialog.Builder(ctx).setTitle("WK2 trial progress").setMessage(text)
+                .setNeutralButton("Copy", (d, w) -> actions.onCopyCanLog(text))
+                .setNegativeButton("Reset progress", (d, w) -> new AlertDialog.Builder(ctx)
+                        .setMessage("Reset trial counts and recent history? The queue and captures will stay intact.")
+                        .setPositiveButton("Reset", (dialog, button) -> {
+                            trials.resetProgress();
+                            updateTrials();
+                        }).setNegativeButton("Cancel", null).show())
+                .setPositiveButton("Close", null).show();
+    }
+
+    void interruptGuide() {
+        sequence = null;
+        if (trials.running()) {
+            finishTrial(false);
+        }
+        endSession("Session interrupted");
+        if (activeGuide != null) activeGuide.dismiss();
+    }
+
+    private void archiveMessage(String message) {
+        android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private void savedTrials(boolean automatic) {
+        if (!automatic) sequence = null;
+        new Thread(() -> {
+            try {
+                File[] files = archive.recent();
+                ui.post(() -> {
+                    if (!root.isAttachedToWindow() || files.length == 0) {
+                        endSession("Saved comparison unavailable");
+                        if (files.length == 0) archiveMessage("No saved trials");
+                        return;
+                    }
+                    if (automatic) { actions.onCompareTrials(files); return; }
+                    String[] entries = new String[files.length];
+                    for (int i = 0; i < files.length; i++) {
+                        entries[i] = "Export #" + (i + 1) + " · "
+                                + java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(files[i].lastModified()));
+                    }
+                    new AlertDialog.Builder(ctx).setTitle("Saved trials · newest first")
+                            .setItems(entries, (dialog, i) -> exportTrial(files[i]))
+                            .setPositiveButton("Compare all", (dialog, w) -> actions.onCompareTrials(files))
+                            .setNegativeButton("Close", null)
+                            .setNeutralButton("Clear saved", (dialog, w) -> confirmClearArchive()).show();
+                });
+            } catch (IOException e) {
+                ui.post(() -> {
+                    endSession("Cannot list saved trials");
+                    archiveMessage("Cannot list saved trials");
+                });
+            }
+        }, "List WK2 trials").start();
+    }
+
+    private void exportTrial(File file) {
+        new Thread(() -> {
+            try {
+                String[] rows = {new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8)};
+                ui.post(() -> { if (root.isAttachedToWindow()) actions.onExportDecoder(rows); });
+            } catch (IOException e) {
+                ui.post(() -> archiveMessage("Cannot read saved trial"));
+            }
+        }, "Export WK2 trial").start();
+    }
+
+    private void confirmClearArchive() {
+        new AlertDialog.Builder(ctx).setMessage("Delete saved recordings, all session history and automatic follow-ups? Pinned trials and progress will stay intact.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (dialog, w) -> new Thread(() -> {
+                    try {
+                        archive.clear();
+                        ui.post(() -> {
+                            sessionPrefs.edit().clear().apply();
+                            refreshFollowUps(java.util.Collections.emptyList());
+                            archiveMessage("Saved trials and automatic follow-ups deleted");
+                        });
+                    } catch (IOException e) {
+                        ui.post(() -> archiveMessage("Could not delete all saved trials"));
+                    }
+                }, "Clear WK2 trials").start()).show();
+    }
+
+    private void saveQueuedTrial(AlertDialog dialog) {
+        String[] rows = capture.snapshot();
+        dialog.setCancelable(false);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+        dialog.setMessage("Saving trial…");
+        new Thread(() -> {
+            try {
+                archive.save(rows);
+                ui.post(() -> {
+                    if (!dialog.isShowing()) return;
+                    capture.clear();
+                    finishTrial(true);
+                    dialog.dismiss();
+                    savedTrials(true);
+                });
+            } catch (IOException e) {
+                ui.post(() -> {
+                    if (!dialog.isShowing()) return;
+                    finishTrial(false);
+                    endSession("Archive error · retry kept");
+                    dialog.dismiss();
+                    archiveMessage("Archive error. Trial still queued. Export the recording before clearing.");
+                });
+            }
+        }, "Save WK2 trial").start();
+    }
+
+    private void startGuide(boolean independent) {
+        if (!capture.wk2() || !capture.empty() || capture.running()) {
+            String message = !capture.wk2() ? "Waiting for FYT profile 2687350. Check the module 7 connection."
+                    : "Stop, export and clear the current recording before starting an independent trial.";
+            new AlertDialog.Builder(ctx).setMessage(message).setPositiveButton("Close", null).show();
+            return;
+        }
+        EditText input = new EditText(ctx);
+        input.setSingleLine(true);
+        input.setHint("Action label, e.g. Cabin light on");
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+        android.widget.CheckBox control = new android.widget.CheckBox(ctx);
+        control.setText("Idle control · keep all settings unchanged for 15 s");
+        LinearLayout form = new LinearLayout(ctx);
+        form.setOrientation(LinearLayout.VERTICAL);
+        android.widget.CheckBox advance = new android.widget.CheckBox(ctx);
+        advance.setText("Auto-advance labeled trials after 5 s · up to " + TrialSequence.LIMIT + " runs");
+        TrialPlan.Step pendingTrial = independent ? null : trials.next();
+        boolean retry = pendingTrial != null && !pendingTrial.pause.isEmpty();
+        if (pendingTrial != null) {
+            input.setText(pendingTrial.label);
+            input.setEnabled(!retry || pendingTrial.label.isEmpty());
+            control.setEnabled(!retry);
+            control.setChecked(pendingTrial.control);
+            form.addView(M3Components.tabularText(ctx, pendingTrial.toString(), M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE, false));
+        }
+        form.addView(input);
+        form.addView(control);
+        if (retry) advance.setText("Resume after recovery · all targets must meet thresholds · up to " + TrialSequence.LIMIT + " runs");
+        if (pendingTrial != null && (!retry || !pendingTrial.codes.isEmpty())) form.addView(advance);
+        android.widget.ScrollView setupScroll = new android.widget.ScrollView(ctx);
+        setupScroll.addView(form);
+        AlertDialog.Builder setupBuilder = new AlertDialog.Builder(ctx).setTitle(retry ? "Guided retry" : "Guided WK2 capture")
+                .setMessage("Park first. Choose one reversible action. Keep everything else unchanged. "
+                        + "The guide monitors all 12 codes and sends no vehicle commands. Matching queued runs save privately and compare automatically. The latest 12 update automatic follow-ups.")
+                .setView(setupScroll).setNegativeButton("Cancel", null).setPositiveButton(retry ? "Retry baseline" : "Start baseline", null);
+        if (retry) setupBuilder.setNeutralButton("Separate trial", (d, w) -> startGuide(true));
+        AlertDialog setup = setupBuilder.show();
+        setup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String label = DecoderCapture.cleanLabel(input.getText().toString());
+            if (label.isEmpty()) { input.setError("Enter an action"); return; }
+            setup.dismiss();
+            if (!capture.wk2() || capture.running() || !capture.empty() || (!independent && pendingTrial != trials.next())) return;
+            boolean useQueue = pendingTrial != null && pendingTrial.control == control.isChecked()
+                    && (pendingTrial.label.isEmpty() || pendingTrial.label.equals(label));
+            sessionNumber = sessionPrefs.getLong("head", 0) + 1;
+            snapshotData = null;
+            summary = new TrialSummary();
+            sequence = useQueue && advance.isChecked() ? new TrialSequence() : null;
+            beginTrial(label, control.isChecked(), useQueue);
+            if (retry && useQueue && !queuedStep.codes.isEmpty()) {
+                retryStep = queuedStep;
+                retryId = capture.recordingId();
+            }
+        });
+    }
+
+    private void beginTrial(String label, boolean control, boolean queued) {
+        trials.begin(label, control, queued);
+        queuedStep = queued ? trials.next() : null;
+        summary.begin(label, control, queuedStep);
+        checkpoint("Session checkpoint · trial in progress");
+        if (sequence != null) sequence.started(trials.next());
+        saveTrials();
+        recordButton.performClick();
+        runGuide(label, stopButton, control, queued);
+    }
+
+    String continueQueue(SessionHistory.Snapshot snapshot, String confidence, java.util.function.Consumer<String> showReport) {
+        if (summary == null) return "";
+        snapshotData = snapshot.encode();
+        java.util.Set<Integer> satisfied = snapshot.met;
+        summary.compare(satisfied, confidence);
+        checkpoint("Session checkpoint · comparison complete");
+        TrialSequence session = sequence;
+        sequence = null;
+        if (session == null) return endSession("Single trial ended");
+        TrialPlan.Step step = trials.next();
+        String reason = session.pauseReason(step, satisfied);
+        if (reason != null) return endSession("Stopped · " + reason);
+        if (!capture.wk2() || !root.isAttachedToWindow() || !capture.empty() || capture.running())
+            return endSession("Stopped · check connection and capture buffer");
+
+        sequence = session;
+        AlertDialog countdown = new AlertDialog.Builder(ctx).setTitle("Next trial")
+                .setMessage(step.toString()).setNegativeButton("Pause and review", (d, w) -> {
+                    showReport.accept(endSession("Paused for review"));
+                }).show();
+        activeGuide = countdown;
+        countdown.setCanceledOnTouchOutside(false);
+        Runnable tick = new Runnable() {
+            int left = 5;
+            public void run() {
+                if (!countdown.isShowing() || sequence != session) return;
+                if (!capture.wk2() || !root.isShown() || !capture.empty() || capture.running()
+                        || trials.next() != step || trials.running()) {
+                    interruptGuide();
+                    return;
+                }
+                if (left > 0) {
+                    countdown.setTitle("Next baseline in " + left-- + " s");
+                    ui.postDelayed(this, 1000);
+                    return;
+                }
+                if (!countdown.getWindow().getDecorView().hasWindowFocus()) {
+                    interruptGuide();
+                    return;
+                }
+                activeGuide = null;
+                countdown.dismiss();
+                beginTrial(step.label, step.control, true);
+            }
+        };
+        countdown.setOnDismissListener(d -> {
+            ui.removeCallbacks(tick);
+            if (activeGuide == countdown) {
+                activeGuide = null;
+                endSession("Countdown canceled");
+            }
+        });
+        ui.post(tick);
+        return null;
+    }
+
+    private void runGuide(String label, View stop, boolean control, boolean queued) {
+        AlertDialog dialog = new AlertDialog.Builder(ctx).setTitle(control ? "Idle control · " + label : label)
+                .setMessage("Recording baseline").setPositiveButton("Mark action", null)
+                .setNegativeButton("End early", null).show();
+        activeGuide = dialog;
+        dialog.setCanceledOnTouchOutside(false);
+        android.widget.Button next = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (control) next.setVisibility(View.GONE);
+        String[] prompts = {"1/3 · Leave controls unchanged.", "2/3 · Perform the labeled action now.",
+                "3/3 · Restore the original state now."};
+        class Guide implements Runnable {
+            int step;
+            long since;
+            void begin(int phase) {
+                step = phase;
+                capture.mark(GuidedEvidence.prefix(control, step) + label);
+                since = System.nanoTime();
+                next.setEnabled(false);
+                next.setText(step == 0 ? "Mark action" : step == 1 ? "Mark restore" : "Finish");
+                run();
+            }
+            public void run() {
+                if (!dialog.isShowing()) return;
+                if (!capture.wk2() || !capture.running()) { dialog.dismiss(); return; }
+                long left = GuidedEvidence.WAIT - (System.nanoTime() - since);
+                if (left > 0) {
+                    dialog.setMessage((control ? (step + 1) + "/3 · Leave controls unchanged." : prompts[step]) + "\nRecording · " + (1 + (left - 1) / 1000000000L) + " s");
+                    next.postDelayed(this, 200);
+                } else if (control && step < 2) {
+                    begin(step + 1);
+                } else if (step < 2) {
+                    dialog.setMessage(step == 0 ? "Tap Mark action immediately before performing the action."
+                            : "Tap Mark restore immediately before returning to the original state.");
+                    next.setEnabled(true);
+                } else {
+                    capture.mark(GuidedEvidence.prefix(control, 3) + label);
+                    stop.performClick();
+                    if (queued && capture.dropped() == 0) {
+                        saveQueuedTrial(dialog);
+                        return;
+                    }
+                    sequence = null;
+                    finishTrial(capture.dropped() == 0);
+                    dialog.dismiss();
+                    actions.onAnalyzeDecoder(capture.snapshot());
+                }
+            }
+        }
+        Guide guide = new Guide();
+        dialog.setOnDismissListener(d -> {
+            next.removeCallbacks(guide);
+            if (activeGuide == dialog) activeGuide = null;
+            if (trials.running()) {
+                sequence = null;
+                finishTrial(false);
+                endSession("Trial ended early");
+            }
+            if (capture.running()) stop.performClick();
+        });
+        next.setOnClickListener(v -> guide.begin(guide.step + 1));
+        guide.begin(0);
+    }
+
+    private void refreshCapture() {
+        nextCaptureRefresh = android.os.SystemClock.elapsedRealtime() + 500;
+        captureStatus.setText("2E + SYU · " + (capture.running() ? "Recording" : "Stopped")
+                + " · " + capture.size() + " events · " + capture.markers() + " markers · "
+                + capture.dropped() + " dropped"
+                + "\n" + trials.status()
+                + (trials.next() == null ? "" : "\nNext · " + trials.next()));
+    }
+
+    private void showDiscovery() {
+        AlertDialog dialog = new AlertDialog.Builder(ctx).setTitle("SYU signal discovery")
+                .setMessage(discovery.summary()).setPositiveButton("Close", null)
+                .setNeutralButton("Set baseline", null).show();
+        View button = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        button.setOnClickListener(v -> {
+            discovery.baseline();
+            dialog.setMessage(discovery.summary());
+        });
+        Runnable refresh = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                dialog.setMessage(discovery.summary());
+                button.postDelayed(this, 500);
+            }
+        };
+        dialog.setOnDismissListener(ignored -> button.removeCallbacks(refresh));
+        button.postDelayed(refresh, 500);
+    }
+
+    void captureCallback(int code, int[] values) {
+        discovery.accept(android.os.SystemClock.elapsedRealtimeNanos(), code, values);
+        boolean previous = capture.wk2();
+        capture.callback(code, values);
+        if (previous != capture.wk2()) clearVehicleReports();
+        if ((trials.running() || sequence != null) && !capture.wk2()) interruptGuide();
+        if (capture.running() && values.length == 1) trials.signal(code, values[0]);
+        if (capture.running() && android.os.SystemClock.elapsedRealtime() >= nextCaptureRefresh) refreshCapture();
+    }
+
+    void onSyuReport(int code, int value) {
+        if (reports.signal(code, value)) detailsButton.setVisibility(View.VISIBLE);
+    }
+
+    void resetDecoder() {
+        interruptGuide();
+        capture.disconnect();
+        discovery.reset();
+        refreshCapture();
+        clearVehicleReports();
+    }
+
+    private void clearVehicleReports() {
+        reports.reset();
+        vehicle.reset();
+        vehicleChanged = false;
+        vehicleView.setVisibility(View.GONE);
+        detailsButton.setVisibility(View.GONE);
+        motion.reset();
+        motionChanged = false;
+        motionView.setVisibility(View.GONE);
+        climate.reset();
+        climateView.setVisibility(View.GONE);
+        latestDecoder = null;
+        decoderCount = 0;
+        decoderView.setText("FYT 7/1019 · No valid 2E frames observed");
+    }
+
+    void showDecoderFrame(byte[] frame, String decoded) {
+        if (capture.running()) trials.frame(frame);
+        capture.frame(frame);
+        discovery.frame(android.os.SystemClock.elapsedRealtimeNanos(), frame);
+        reports.frame(frame);
+        if (capture.wk2()) updateVehicleReports(frame);
+        latestDecoder = decoded;
+        decoderCount++;
+        scheduleDecoderDisplay();
+    }
+
+    private void updateVehicleReports(byte[] frame) {
+        if (climate.accept(frame)) {
+            climateView.setText(climate.summary());
+            climateView.setVisibility(View.VISIBLE);
+        }
+        if (vehicle.accept(frame)) {
+            if (frame[1] == 0x22 || frame[1] == 0x23 || frame[1] == 0x24 || frame[1] == 0x30 || frame[1] == 0x51) {
+                vehicleChanged = true;
+            } else {
+                detailsButton.setVisibility(View.VISIBLE);
+            }
+        }
+        if (motion.accept(frame)) motionChanged = true;
+    }
+
+    private void scheduleDecoderDisplay() {
+        if (decoderPending) return;
+        decoderPending = true;
+        decoderView.postDelayed(() -> {
+            decoderPending = false;
+            if (vehicleChanged) {
+                vehicleView.setText("WK2 variant 41 · Last reports\n" + vehicle.summary());
+                vehicleView.setVisibility(View.VISIBLE);
+                vehicleChanged = false;
+            }
+            if (motionChanged) {
+                motionView.setText(motion.summary());
+                motionView.setVisibility(View.VISIBLE);
+                motionChanged = false;
+            }
+            if (latestDecoder != null) {
+                decoderView.setText("FYT 7/1019 · " + decoderCount + " frames · Last received"
+                        + (capture.wk2() ? "" : " · WK2 profile unconfirmed") + "\n" + latestDecoder);
+            }
+        }, 200);
     }
 
     public void setCanSupported(boolean supported) {

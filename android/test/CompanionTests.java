@@ -30,7 +30,1382 @@ public final class CompanionTests {
         b[off + 3] = (byte) ((v >> 24) & 0xFF);
     }
 
+    private static void report(Wk2Vehicle vehicle, int type, int... data) {
+        int[] chunk = new int[data.length + 4];
+        chunk[0] = 46;
+        chunk[1] = type;
+        chunk[2] = data.length;
+        System.arraycopy(data, 0, chunk, 3, data.length);
+        int sum = type + data.length;
+        for (int b : data) sum += b;
+        chunk[chunk.length - 1] = (~sum) & 255;
+        new DecoderStream().accept(chunk, vehicle::accept);
+    }
+
+    private static DecoderAnalysis guided(String id, boolean noisy, boolean complete, boolean conflict) {
+        DecoderAnalysis a = new DecoderAnalysis();
+        a.recording = id;
+        int profile = Wk2Reports.WK2;
+        long sec = 1000000000L;
+        a.event(1, 0, profile, "marker", 1, GuidedEvidence.IDLE + "Switch");
+        a.event(2, sec, profile, "frame", 0);
+        a.frame(noisy ? "2E400480004000FB" : "2E4004800000003B");
+        a.event(3, 4*sec, profile, "frame", 0);
+        a.frame("2E4004800000003B");
+        a.event(4, 5*sec, profile, "marker", 2, GuidedEvidence.ACTION + "Switch");
+        a.event(5, 6*sec, profile, "frame", 0);
+        a.frame("2E400480004000FB");
+        a.event(6, 6*sec, profile, "callback", 0);
+        a.callback(523, conflict ? 0 : 1);
+        a.event(7, 10*sec, profile, "marker", 3, GuidedEvidence.RESTORE + "Switch");
+        a.event(8, 11*sec, profile, "frame", 0);
+        a.frame("2E4004800000003B");
+        a.event(9, 11*sec, profile, "callback", 0);
+        a.callback(523, 0);
+        if (complete) a.event(10, 15*sec, profile, "marker", 4, GuidedEvidence.END + "Switch");
+        return a;
+    }
+
+    private static DecoderAnalysis idleControl(String id, String label, boolean noise, boolean missing) {
+        DecoderAnalysis a = new DecoderAnalysis();
+        a.recording = id;
+        int seq = 0;
+        for (int step = 0; step < 4; step++) {
+            long time = step * GuidedEvidence.WAIT;
+            a.event(++seq, time, Wk2Reports.WK2, "marker", step + 1, GuidedEvidence.prefix(true, step) + label);
+            if (step == 3 || (missing && step == 1)) continue;
+            a.event(++seq, time + 1000000000L, Wk2Reports.WK2, "frame", 0);
+            a.frame(step == 1 && noise ? "2E400480004000FB" : "2E4004800000003B");
+            if (step == 0) {
+                a.event(++seq, time + 4000000000L, Wk2Reports.WK2, "frame", 0);
+                a.frame("2E4004800000003B");
+            }
+        }
+        a.report(0);
+        return a;
+    }
+
+    private static void retryOutcomes() throws Exception {
+        DecoderComparison result = new DecoderComparison();
+        TrialPlan.Step action = new TrialPlan.Step("Switch", false, "Retry");
+        action.codes.add(523);
+        TrialPlan.Step idle = new TrialPlan.Step("Switch", true, "Control");
+        idle.codes.add(523);
+        for (String id : new String[]{"one", "two"}) {
+            DecoderAnalysis a = guided(id, false, true, false);
+            a.report(0);
+            result.include(a, 0);
+        }
+        assert !result.retryOutcome(action, "two").recovered;
+        result.include(idleControl("quiet", "Switch", false, false), 0);
+        assert result.retryOutcome(idle, "quiet").recovered;
+        assert !result.retryOutcome(action, "quiet").recovered;
+        assert !result.retryOutcome(action, "missing").recovered;
+        DecoderComparison.RetryOutcome success = result.retryOutcome(action, "two");
+        assert success.recovered && success.report.contains("action 4/4");
+        result.include(idleControl("noise", "Switch", true, false), 0);
+        assert !result.retryOutcome(idle, "noise").recovered;
+        assert !result.retryOutcome(action, "two").recovered;
+        TrialQueue queue = new TrialQueue();
+        queue.add(action);
+        queue.add(idle);
+        queue.begin("Switch", false, true);
+        TrialPlan.Step retry = queue.next();
+        queue.frame(new byte[]{46, 64, 4, (byte)128, 0, 64, 0, 0});
+        queue.finish(true, true);
+        assert !TrialQueue.restore(queue.encode()).next().pause.isEmpty();
+        assert !queue.resolveRetry(retry, result.retryOutcome(action, "two"));
+        assert queue.size() == 2 && queue.next().pause.contains("Retry paused");
+        queue.begin("Switch", false, true);
+        retry = queue.next();
+        queue.frame(new byte[]{46, 64, 4, (byte)128, 0, 64, 0, 0});
+        queue.finish(true, true);
+        assert queue.resolveRetry(retry, success);
+        assert queue.next() == idle && queue.size() == 1;
+        TrialPlan.Step group = new TrialPlan.Step("Panel", false, "Check");
+        group.codes.add(416);
+        group.codes.add(514);
+        result.include(publication("panel1", false), 0);
+        result.include(publication("panel2", false), 0);
+        assert result.retryOutcome(group, "panel2").recovered;
+        assert !result.retryOutcome(group, "two").recovered;
+        result.include(publication("conflict", true), 0);
+        assert !result.retryOutcome(group, "conflict").recovered;
+    }
+
+    private static void guidedRecovery() throws Exception {
+        TrialQueue q = new TrialQueue();
+        TrialPlan.Step action = new TrialPlan.Step("Lamp", false, "Restore");
+        action.codes.add(523);
+        q.refresh(Arrays.asList(action));
+        q.pauseNext("SYU 523 · frame and callback disagree");
+        assert !q.automatic(0) && action.pause.isEmpty();
+        q = TrialQueue.restore(q.encode());
+        q.refresh(java.util.Collections.emptyList());
+        assert q.next().recovery().contains("250 ms") && q.next().label.equals("Lamp");
+        q.begin("Separate", false, false);
+        q.finish(true);
+        assert q.next().recovery().contains("250 ms");
+        q.begin("Lamp", false, true);
+        q = TrialQueue.restore(q.encode());
+        assert q.next().recovery().contains("2687350");
+        q.begin("Lamp", false, true);
+        TrialPlan.Step active = q.next();
+        q.finish(true);
+        assert q.next() == active && q.next().recovery().contains("40 80");
+        q.begin("Lamp", false, true);
+        q.frame(new byte[]{46, 64, 4, (byte)128, 0, 64, 0, 0});
+        q.finish(true);
+        assert q.size() == 0;
+        q.add(new TrialPlan.Step("Lamp", true, "Idle"));
+        q.pauseNext("SYU 523 · threshold reopened");
+        assert q.next().recovery().contains("idle noise") && q.next().recovery().contains("15 seconds");
+        q.pauseNext("No new recording IDs");
+        assert q.next().recovery().contains("new baseline");
+    }
+
+    private static void trialQueue() throws Exception {
+        TrialQueue q = TrialQueue.restore(null);
+        TrialPlan.Step control = new TrialPlan.Step("Lamp", true, "Leave steady");
+        control.codes.add(370);
+        TrialPlan.Step action = new TrialPlan.Step("", false, "Repeat");
+        action.codes.add(522);
+        action.codes.add(523);
+        assert q.add(action) && q.add(control) && !q.add(action);
+        q.moveFirst(1);
+        q = TrialQueue.restore(q.encode());
+        assert q.size() == 2 && q.next().control && !q.add(control);
+        q.begin("Lamp", true, true);
+        q.frame(new byte[]{46, 64, 4, (byte)192, 0, 0, 0, 0});
+        q = TrialQueue.restore(q.encode());
+        assert !q.running() && q.size() == 2 && q.status().contains("1 interrupted");
+        assert q.progress().contains("370 · 0 / 0 / 0");
+        q.begin("Lamp", true, true);
+        q.finish(true);
+        assert q.size() == 2 && q.progress().contains("missing frames 370");
+        q.begin("Lamp", true, true);
+        q.frame(new byte[]{46, 64, 4, (byte)192, 0, 0, 1, 0});
+        q.signal(370, 1);
+        q.signal(370, 1);
+        q.finish(true);
+        q.finish(true);
+        assert q.size() == 1 && q.progress().contains("370 · 1 / 0 / 1");
+        q.begin("Test · Δ", false, true);
+        q.finish(false);
+        q = TrialQueue.restore(q.encode());
+        assert q.next().label.equals("Test · Δ") && q.status().contains("2 interrupted");
+        q.begin("Different", false, false);
+        q.finish(true);
+        assert q.size() == 1;
+        q.begin("Test · Δ", false, true);
+        q.frame(new byte[]{46, 64, 4, (byte)128, 0, 0, 0, 0});
+        q.frame(new byte[]{46, 64, 4, (byte)128, 0, 64, 0, 0});
+        q.signal(523, 1);
+        q.signal(522, -1);
+        q.finish(true);
+        q = TrialQueue.restore(q.encode());
+        assert q.next() == null && q.progress().contains("523 · 1 / 1 / 1");
+        assert q.progress().contains("522 · 1 / 0 / 0") && q.progress().contains("dequeued");
+        assert q.add(control);
+        q.resetProgress();
+        assert q.size() == 1 && !q.progress().contains("dequeued");
+        q.remove(0);
+        assert q.size() == 0;
+        try {
+            TrialQueue.restore("bad data");
+            throw new AssertionError("Corrupt trial queue accepted");
+        } catch (java.io.IOException expected) {}
+    }
+
+    private static void automaticQueue() throws Exception {
+        TrialQueue q = new TrialQueue();
+        TrialPlan.Step manual = new TrialPlan.Step("Lamp", false, "Manual");
+        manual.codes.add(370);
+        q.add(manual);
+        // Version 1 had no pinned count. All pre-upgrade entries are user selections.
+        byte[] current = java.util.Base64.getDecoder().decode(q.encode());
+        byte[] legacy = Arrays.copyOfRange(current, 4, current.length);
+        legacy[3] = 1;
+        q = TrialQueue.restore(java.util.Base64.getEncoder().encodeToString(legacy));
+        DecoderComparison saved = new DecoderComparison();
+        DecoderAnalysis first = guided("first", false, true, false);
+        first.report(0);
+        saved.include(first, 0);
+        q.refresh(saved.followUps());
+        assert q.next().label.equals("Lamp") && !q.automatic(0);
+        assert q.automatic(1) && q.get(1).control && q.get(1).codes.contains(523);
+        String snapshot = q.encode();
+        q = TrialQueue.restore(snapshot);
+        q.refresh(saved.followUps());
+        assert snapshot.equals(q.encode());
+        saved.include(idleControl("idle", "Switch", false, false), 0);
+        q.refresh(saved.followUps());
+        assert q.automatic(1) && !q.get(1).control && q.get(1).codes.contains(523);
+        DecoderAnalysis second = guided("second", false, true, false);
+        second.report(0);
+        saved.include(second, 0);
+        q.refresh(saved.followUps());
+        for (int i = 0; i < q.size(); i++) assert !q.get(i).codes.contains(523);
+        assert q.size() > 1;
+        q.remove(0);
+        q.begin("Retry", q.next().control, true);
+        String active = q.encode();
+        q.refresh(java.util.Collections.emptyList());
+        assert active.equals(q.encode());
+        q.finish(true);
+        q = TrialQueue.restore(q.encode());
+        q.refresh(java.util.Collections.emptyList());
+        assert q.size() == 1 && q.next().label.equals("Retry") && !q.automatic(0);
+        java.util.List<TrialPlan.Step> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 65; i++) many.add(new TrialPlan.Step("Action " + i, false, "Repeat"));
+        assert q.refresh(many).contains("2 over limit") && q.size() == 64;
+        assert q.add(many.get(5)) && q.size() == 64;
+        q.moveFirst(3);
+        q.refresh(java.util.Collections.emptyList());
+        assert q.size() == 3 && q.get(2) == many.get(5);
+    }
+
+    private static void followUps() {
+        DecoderComparison result = new DecoderComparison();
+        DecoderAnalysis first = guided("first", false, true, false);
+        assert first.report(0).contains("Recommended follow-ups");
+        result.include(first, 0);
+        TrialPlan.Step step = result.followUps().get(0);
+        assert step.control && step.label.equals("Switch") && step.codes.contains(523);
+        DecoderAnalysis idle = idleControl("idle", "Switch", false, false);
+        DecoderComparison onlyIdle = new DecoderComparison();
+        onlyIdle.include(idle, 0);
+        assert !onlyIdle.followUps().get(0).control && onlyIdle.followUps().get(0).label.equals("Switch");
+        result.include(idle, 0);
+        assert result.followUps().stream().anyMatch(x -> x.codes.contains(523) && !x.control && x.instruction.contains("new recording"));
+        DecoderAnalysis second = guided("second", false, true, false);
+        second.report(0);
+        result.include(second, 0);
+        assert result.followUps().stream().noneMatch(x -> x.codes.contains(523));
+        result.include(idleControl("noise", "Switch", true, false), 0);
+        assert result.followUps().get(0).control && result.followUps().get(0).instruction.contains("idle");
+        assert guided("partial", false, false, false).report(0).contains("Repeat the interrupted");
+        assert new DecoderAnalysis().report(0).contains("profile 2687350");
+        TrialPlan plan = new TrialPlan();
+        for (int code : new int[]{370, 522}) {
+            plan.response(code, "Switch", "0", 0, 1, java.util.Collections.singleton("523"),
+                    true, 2, 2, 2, 2, false, true);
+        }
+        assert plan.list().size() == 1 && plan.list().get(0).codes.size() == 2;
+        assert plan.list().get(0).instruction.contains("[523]");
+        plan.response(416, "Switch", "0", 0, 1, java.util.Collections.emptySet(),
+                true, 2, 2, 2, 2, true, false);
+        assert plan.list().get(0).instruction.contains("disagree");
+    }
+
+    private static DecoderAnalysis publication(String id, boolean disagree) {
+        DecoderAnalysis a = new DecoderAnalysis();
+        a.recording = id;
+        int n = 0;
+        for (int i = 0; i < 2; i++) {
+            a.event(++n, i * 1000000000L + n, Wk2Reports.WK2, "frame", 0);
+            a.frame(i == 0 ? "2E5D0200029E" : "2E5D0200039D");
+            a.event(++n, i * 1000000000L + n, Wk2Reports.WK2, "callback", 0);
+            a.callback(416, disagree ? 7 : i + 2);
+            a.event(++n, i * 1000000000L + n, Wk2Reports.WK2, "frame", 0);
+            a.frame(i == 0 ? "2E4004700000004B" : "2E40047000FF004C");
+            for (int code = 514; code <= 521; code++) {
+                a.event(++n, i * 1000000000L + n, Wk2Reports.WK2, "callback", 0);
+                a.callback(code, i);
+            }
+        }
+        a.report(0);
+        return a;
+    }
+
+    private static void confidenceTrends() {
+        java.util.Map<Long, SessionHistory.Snapshot> sessions = new java.util.TreeMap<>();
+        assert new ConfidenceTrends(sessions).followUps().isEmpty();
+        DecoderComparison result = new DecoderComparison();
+        DecoderAnalysis first = guided("first", false, true, false);
+        first.report(0);
+        result.include(first, 0);
+        result.include(publication("support-one", false), 0);
+        sessions.put(1L, result.snapshot());
+        sessions.put(2L, SessionHistory.Snapshot.decode(result.snapshot().encode()));
+        assert new ConfidenceTrends(sessions).followUps().isEmpty();
+        DecoderAnalysis second = guided("second", false, true, false);
+        second.report(0);
+        result.include(second, 0);
+        sessions.put(3L, result.snapshot());
+        ConfidenceTrends plateau = new ConfidenceTrends(sessions);
+        assert plateau.report().contains("Repeated recording sets skipped 1");
+        assert plateau.followUps().stream().anyMatch(x -> x.codes.contains(523) && x.control && x.label.equals("Switch"));
+        result.include(idleControl("idle", "Switch", false, false), 0);
+        result.include(publication("support-two", false), 0);
+        sessions.put(4L, result.snapshot());
+        ConfidenceTrends gained = new ConfidenceTrends(sessions);
+        assert gained.report().contains("523 · [2, 3, 3] · rising") : gained.report();
+        assert gained.report().contains("Switch · 0 → 1 · [3, 3, 4] · rising");
+        assert gained.followUps().stream().noneMatch(x -> x.codes.contains(523) || x.codes.contains(416));
+        result.include(idleControl("noise", "Switch", true, false), 0);
+        result.include(publication("conflict", true), 0);
+        sessions.put(5L, result.snapshot());
+        ConfidenceTrends reopened = new ConfidenceTrends(sessions);
+        assert reopened.summary().contains("reopened [416, 523]");
+        assert reopened.report().contains("416 · [2, 2, 3, 1] · mixed");
+        assert reopened.followUps().get(0).codes.contains(416);
+        TrialPlan.Step blocked = reopened.followUps().get(0);
+        TrialPlan.Step ready = new TrialPlan.Step("Lamp", false, "Repeat");
+        ready.codes.add(370);
+        TrialSequence auto = new TrialSequence();
+        auto.started(ready);
+        java.util.List<TrialPlan.Step> ordered = auto.prioritize(reopened, Arrays.asList(blocked, ready));
+        assert ordered.get(0) == ready && ordered.get(1) == blocked;
+        assert auto.pauseReason(blocked, result.satisfiedCodes()).contains("disagree");
+        assert reopened.holdReason(reopened.followUps().get(1)).contains("reopened");
+        auto.started(blocked);
+        auto.prioritize(reopened, ordered);
+        assert auto.pauseReason(ready, result.satisfiedCodes()) == null;
+        java.util.Map<Long, SessionHistory.Snapshot> flat = new java.util.TreeMap<>();
+        for (long i = 1; i <= 3; i++) {
+            SessionHistory.Snapshot sample = SessionHistory.Snapshot.decode(sessions.get(1L).encode());
+            sample.recordings.add("fresh-" + i);
+            flat.put(i, sample);
+        }
+        assert new ConfidenceTrends(flat).holdReason(blocked).contains("three sessions");
+        flat.put(4L, flat.get(1L));
+        assert new ConfidenceTrends(flat).holdReason(blocked).contains("No new recording");
+        assert plateau.holdReason(blocked) == null;
+        assert reopened.followUps().stream().anyMatch(x -> x.codes.contains(523) && x.control);
+        TrialQueue queue = new TrialQueue();
+        assert queue.add(reopened.followUps().get(0)) && !queue.add(reopened.followUps().get(0));
+        TrialPlan.Step grouped = new TrialPlan.Step("Lamp", false, "Keep baseline");
+        grouped.codes.addAll(Arrays.asList(370, 416, 514, 523));
+        TrialPlan.Step stream = new TrialPlan.Step("", false, "Check stream");
+        java.util.List<TrialPlan.Step> local = Arrays.asList(stream, grouped);
+        java.util.List<TrialPlan.Step> merged = reopened.queueSteps(result.snapshot(), local);
+        assert merged.get(0) == stream && merged.get(1).codes.contains(416);
+        assert merged.get(2).control && merged.get(2).codes.contains(523);
+        assert merged.stream().anyMatch(x -> x.instruction.equals("Keep baseline")
+                && x.codes.equals(java.util.Collections.singleton(370)));
+        assert grouped.codes.size() == 4 && merged.stream().noneMatch(x -> x.codes.contains(514));
+        assert !gained.appliesTo(result.snapshot());
+        assert gained.queueSteps(result.snapshot(), local).size() == 2;
+        queue.refresh(merged);
+        String refreshed = queue.encode();
+        queue.refresh(reopened.queueSteps(result.snapshot(), local));
+        assert queue.encode().equals(refreshed) && !queue.automatic(0);
+        queue.begin("Repeat", false, true);
+        queue.finish(true);
+        queue.refresh(gained.queueSteps(sessions.get(4L), local));
+        assert queue.next().label.equals("Repeat") && !queue.automatic(0);
+        for (int i = 1; i < queue.size(); i++)
+            assert !queue.get(i).codes.contains(416) && !queue.get(i).codes.contains(523);
+        TrialSummary summary = new TrialSummary();
+        summary.setTrend(reopened.summary());
+        assert summary.report("Stopped", queue).contains("reopened [416, 523]");
+        DecoderComparison other = new DecoderComparison();
+        other.include(publication("fresh", false), 0);
+        sessions.put(6L, other.snapshot());
+        ConfidenceTrends missing = new ConfidenceTrends(sessions);
+        assert missing.report().contains("[3, 3, 4, 0, —] · mixed");
+        assert missing.report().contains("recording removals between sessions 7");
+        assert missing.followUps().stream().anyMatch(x -> x.codes.contains(523) && !x.control && x.label.equals("Switch"));
+        for (int code : Wk2Reports.subscriptions()) assert missing.report().contains("\n" + code + " · [");
+    }
+
+    private static void sessionHistory() {
+        java.util.Set<String> slots = new java.util.HashSet<>();
+        for (int i = 1; i <= SessionHistory.LIMIT; i++) assert slots.add(SessionHistory.slot(i));
+        assert SessionHistory.slot(1).equals(SessionHistory.slot(SessionHistory.LIMIT + 1));
+        assert SessionHistory.Snapshot.decode(null) == null;
+        assert SessionHistory.Snapshot.decode("broken") == null;
+        DecoderComparison result = new DecoderComparison();
+        DecoderAnalysis first = guided("first", false, true, false);
+        first.report(0);
+        result.include(first, 0);
+        result.include(first, 0);
+        result.include(publication("support-one", false), 0);
+        SessionHistory.Snapshot a = result.snapshot();
+        String saved = a.encode();
+        assert SessionHistory.Snapshot.decode(saved.substring(0, saved.length() - 6)) == null;
+        SessionHistory.Snapshot restored = SessionHistory.Snapshot.decode(saved);
+        assert restored.encode().equals(saved);
+        DecoderAnalysis second = guided("second", false, true, false);
+        second.report(0);
+        result.include(second, 0);
+        result.include(idleControl("idle", "Switch", false, false), 0);
+        result.include(publication("support-two", false), 0);
+        SessionHistory.Snapshot b = SessionHistory.Snapshot.decode(result.snapshot().encode());
+        assert saved.equals(a.encode());
+        String change = SessionHistory.compare("A", restored, "B", b);
+        assert change.contains("shared 2 · added 3 · removed 0") : change;
+        assert change.contains("523 · 2 → 3 · 0 → 0 · threshold met");
+        assert change.contains("523 · 1 → 2");
+        assert change.contains("523 · Switch · 0 → 1 · 3 → 4");
+        assert change.contains("Newly met [416, 514, 515, 516, 517, 518, 519, 520, 521, 523]");
+        assert change.contains("370 · 0 → 0 · 0 → 0 · unresolved");
+        assert change.contains("522 · 0 → 0 · 0 → 0 · unresolved");
+        result.include(idleControl("noise", "Switch", true, false), 0);
+        result.include(publication("conflict", true), 0);
+        String loss = SessionHistory.compare("B", b, "C", result.snapshot());
+        assert loss.contains("Reopened [416, 523]") && loss.contains("416 · 3 → 1 · 0 → 1");
+        assert loss.contains("523 · Switch · 0 → 1 · 4 → 0");
+        DecoderComparison other = new DecoderComparison();
+        other.include(publication("support-two", false), 0);
+        String expired = SessionHistory.compare("B", b, "D", other.snapshot());
+        assert expired.contains("shared 1 · added 0 · removed 4") && expired.contains("4 → —");
+    }
+
+    private static void sessionReports() {
+        TrialQueue queue = new TrialQueue();
+        TrialPlan.Step step = new TrialPlan.Step("Lumière", false, "Test");
+        step.codes.add(523);
+        queue.add(step);
+        TrialSummary session = new TrialSummary();
+        queue.begin(step.label, false, true);
+        session.begin(step.label, false, queue.next());
+        assert session.report("Checkpoint", queue).contains("Unfinished · Action · Lumière");
+        session.finish(true, true, queue.finish(true));
+        DecoderComparison result = new DecoderComparison();
+        DecoderAnalysis first = guided("first", false, true, false);
+        first.report(0);
+        result.include(first, 0);
+        result.include(first, 0);
+        String report = result.confidenceReport("Rolling saved trials");
+        assert report.contains("1 distinct recording IDs across 2 inputs");
+        assert report.contains("523 · 40 80 P2 bit 6 · E-Save battery mode (vendor) · 1 / 1 / 1 / 1 / 0 · unresolved");
+        assert report.contains("523 · 2/3") && report.contains("Switch · 0 → 1 · 3/4");
+        for (int code : Wk2Reports.subscriptions())
+            assert report.contains(code + " · " + DecoderAnalysis.label(code));
+        session.compare(result.satisfiedCodes(), report);
+        DecoderAnalysis second = guided("second", false, true, false);
+        second.report(0);
+        result.include(second, 0);
+        result.include(idleControl("idle", "Switch", false, false), 0);
+        report = result.confidenceReport("Rolling saved trials");
+        assert report.contains("523 · 3/3") && report.contains("threshold met");
+        session.compare(result.satisfiedCodes(), report);
+        session.begin("Switch", true, null);
+        queue.begin("Switch", true, false);
+        session.finish(false, false, queue.finish(false));
+        String text = session.report("Interrupted", queue);
+        assert text.contains("Completed actions 1 · idle 0 · interrupted 1 · retries needed 1");
+        assert text.contains("newly met [523]") && text.contains("missing frames 523");
+        assert text.contains("Lumière") && text.contains("Idle · Switch · interrupted");
+        assert !text.contains("Unfinished") && !text.contains("2E400480");
+        TrialSummary reopened = new TrialSummary();
+        reopened.compare(result.satisfiedCodes(), report);
+        result.include(idleControl("noise", "Switch", true, false), 0);
+        reopened.compare(result.satisfiedCodes(), result.confidenceReport("Updated"));
+        assert reopened.report("Stopped", queue).contains("reopened [523]");
+    }
+
+    private static void trialSequence() {
+        DecoderComparison result = new DecoderComparison();
+        result.include(publication("a", false), 0);
+        result.include(publication("a", false), 0);
+        result.include(publication("bad", false), 1);
+        result.include(publication("legacy-1", false), 0);
+        assert result.satisfiedCodes().isEmpty();
+        result.include(publication("b", false), 0);
+        assert result.satisfiedCodes().size() == 9 : result.report();
+        result.include(publication("conflict", true), 0);
+        assert !result.satisfiedCodes().contains(416) && result.satisfiedCodes().size() == 8;
+
+        TrialPlan.Step a = new TrialPlan.Step("Lamp", false, "Act");
+        a.codes.add(514);
+        TrialPlan.Step b = new TrialPlan.Step("Lamp", true, "Idle");
+        b.codes.add(523);
+        b.codes.add(514);
+        java.util.List<TrialPlan.Step> kept = TrialSequence.remaining(Arrays.asList(a, b), result.satisfiedCodes());
+        assert kept.size() == 1 && kept.get(0).codes.equals(java.util.Collections.singleton(523));
+        assert b.codes.size() == 2;
+        TrialSequence session = new TrialSequence();
+        for (int i = 1; i <= TrialSequence.LIMIT; i++) {
+            session.started(i % 2 == 1 ? a : b);
+            String reason = session.pauseReason(i % 2 == 1 ? b : a, java.util.Collections.emptySet());
+            if (i < TrialSequence.LIMIT) assert reason == null;
+            else assert reason.contains("limit");
+        }
+        session = new TrialSequence();
+        session.started(b);
+        assert session.pauseReason(b, result.satisfiedCodes()).contains("Missing");
+        assert session.pauseReason(a, result.satisfiedCodes()).contains("threshold");
+        assert session.pauseReason(null, result.satisfiedCodes()).contains("empty");
+        TrialPlan.Step repeat = new TrialPlan.Step("Lamp", true, "Idle");
+        repeat.codes.addAll(b.codes);
+        assert session.pauseReason(repeat, result.satisfiedCodes()).contains("unchanged");
+        TrialPlan.Step blank = new TrialPlan.Step("", false, "Choose");
+        blank.codes.add(370);
+        assert session.pauseReason(blank, result.satisfiedCodes()).contains("label");
+
+        TrialQueue queue = new TrialQueue();
+        queue.add(a);
+        queue.add(b);
+        session = new TrialSequence();
+        queue.begin("Lamp", false, true);
+        session.started(queue.next());
+        queue.frame(new byte[]{46, 64, 4, 112, 0, 0, 0, 0});
+        queue.finish(true);
+        queue.refresh(java.util.Collections.emptyList());
+        assert session.pauseReason(queue.next(), java.util.Collections.emptySet()) == null;
+        queue.begin("Lamp", true, true);
+        session.started(queue.next());
+        queue.finish(true);
+        queue.refresh(java.util.Collections.emptyList());
+        assert session.pauseReason(queue.next(), java.util.Collections.emptySet()).contains("Missing");
+    }
+
+    private static void guidedTrials() {
+        DecoderComparison result = new DecoderComparison();
+        DecoderAnalysis first = guided("first", false, true, false);
+        assert first.report(0).contains("Switch · 0 → 1 · 3/4");
+        result.include(first, 0);
+        result.include(first, 0);
+        assert !result.report().contains("Switch · 0 → 1 · 4/4");
+        DecoderAnalysis second = guided("second", false, true, false);
+        second.report(0);
+        result.include(second, 0);
+        assert result.report().contains("Need a matching idle control");
+        assert !result.satisfiedCodes().contains(523);
+        result.include(idleControl("missing", "Switch", false, true), 0);
+        result.include(idleControl("other", "Other", false, false), 0);
+        assert !result.report().contains("Switch · 0 → 1 · 4/4");
+        DecoderAnalysis idle = idleControl("idle", "Switch", false, false);
+        result.include(idle, 0);
+        result.include(idle, 0);
+        assert result.report().contains("Idle changes 0/1") : result.report();
+        assert result.report().contains("Switch · 0 → 1 · 4/4") : result.report();
+        assert result.report().contains("Separated from [522] · Isolated among observed codes");
+        assert result.satisfiedCodes().contains(523);
+        result.include(idleControl("noise", "Switch", true, false), 0);
+        assert result.report().contains("Switch · 0 → 1 · 0/4");
+        assert result.report().contains("Idle changes 1/2");
+        assert !result.satisfiedCodes().contains(523);
+        DecoderComparison coupled = new DecoderComparison();
+        for (String id : new String[]{"a", "b"}) {
+            coupled.trial(id, "Test", 370, 0, "0 → 1", true, true);
+            coupled.observe(id, "Test", 522, true, true);
+        }
+        coupled.control("idle", "Test", 370, 0, false);
+        assert coupled.report().contains("Unresolved with [522]");
+        assert coupled.report().contains("370 · Test · 0 → 1 · 3/4");
+        coupled.trial("c", "Test", 370, 0, "0 → 1", true, true);
+        coupled.observe("c", "Test", 522, false, false);
+        assert coupled.report().contains("Unresolved with [522]");
+        coupled.observe("c", "Test", 522, false, true);
+        assert coupled.report().contains("Separated from [522] · Isolated among observed codes");
+        assert result.report().contains("523 · 3/3");
+        assert guided("partial", false, false, false).report(0).contains("incomplete");
+        assert guided("noisy", true, true, false).report(0).contains("No qualifying changes");
+        assert guided("lost", false, true, false).report(1).contains("No qualifying changes");
+        assert guided("conflict", false, true, true).report(0).contains("523 · 1/3 · disagreement");
+    }
+
+    private static void decoderComparison() {
+        DecoderCapture c = new DecoderCapture();
+        c.toggle();
+        c.mark("  Test \"A\"\n door  ");
+        assert c.snapshot()[2].contains("\"label\":\"Test \\\"A\\\" door\"");
+        DecoderComparison result = new DecoderComparison();
+        for (String id : new String[]{"one", "one", "two", "three"}) {
+            DecoderAnalysis a = new DecoderAnalysis();
+            a.recording = id;
+            a.event(1, 0, Wk2Reports.WK2, "frame", 0);
+            a.frame("2E4004800000003B");
+            a.event(2, 100000000, Wk2Reports.WK2, "marker", 1, "Test");
+            a.event(3, 110000000, Wk2Reports.WK2, "callback", 0);
+            a.callback(523, id.equals("three") ? 0 : 1);
+            a.event(4, 120000000, Wk2Reports.WK2, "frame", 0);
+            a.frame("2E400480004000FB");
+            assert a.report(0).contains("Marker #1 · Test");
+            result.include(a, 0);
+        }
+        String report = result.report();
+        assert report.contains("Recordings 3") && report.contains("shared recording") : report;
+        assert report.contains("Test · 523 · 0 → 1 · frames 3/3 · SYU agrees 2") : report;
+        assert report.contains("523 · 40 80 P2 bit 6 · E-Save battery mode (vendor) · 3 / 2 / 1") : report;
+    }
+
+    private static void decoderAnalysis() {
+        DecoderAnalysis a = new DecoderAnalysis();
+        int id = Wk2Reports.WK2;
+        a.event(1, 0, id, "callback", 0);
+        a.callback(416, 2);
+        a.event(2, 10000000, id, "frame", 0);
+        a.frame("2E5D0200029E");
+        a.event(3, 500000000, id, "marker", 4);
+        a.event(4, 600000000, id, "frame", 0);
+        a.frame("2E5D0200039D");
+        a.event(5, 650000000, id, "callback", 0);
+        a.callback(416, 3);
+        a.event(6, 660000000, id, "callback", 0);
+        a.callback(416, 3);
+        a.event(7, 670000000, id, "frame", 0);
+        a.frame("2E400480004000FB");
+        a.event(8, 680000000, id, "callback", 0);
+        a.callback(523, 0);
+        a.event(9, 690000000, id, "disconnect", 0);
+        a.event(10, 700000000, id, "callback", 0);
+        a.callback(522, 0);
+        a.event(11, 710000000, id, "frame", 0);
+        a.frame("2E5D02000200");
+        a.event(12, 720000000, 374, "frame", 0);
+        a.frame("2E5D0200029E");
+        String report = a.report(3);
+        for (String part : new String[]{"Frames 3 · Markers 1", "1 invalid", "3 dropped",
+                "Equal 2 · Differ 0 · Matched changes 1", "Equal 0 · Differ 1",
+                "#4 +100 ms · 416 frame 2 → 3", "#4 +150 ms · 416 SYU 2 → 3",
+                "Frames 1 · SYU 1 · Last 0 / 0\nNo paired observations"})
+            assert report.contains(part) : report;
+    }
+
+    private static void decoderCapture() {
+        DecoderCapture c = new DecoderCapture();
+        c.callback(1000, new int[]{2687350});
+        assert c.empty();
+        c.toggle();
+        c.mark();
+        DecoderStream stream = new DecoderStream();
+        int[] first = {46, 64, 4, 128};
+        int[] second = {0, 64, 0, 251, 46, 93, 2, 0, 2, 158};
+        for (int[] chunk : new int[][]{first, second}) {
+            c.callback(1019, chunk);
+            stream.accept(chunk, c::frame);
+        }
+        c.callback(523, new int[]{1});
+        String[] snap = c.snapshot();
+        assert snap.length == 8 && snap[1].contains("\"profile\":2687350");
+        assert snap[2].contains("\"number\":1") && snap[3].contains("\"event\":\"chunk\"");
+        assert snap[5].contains("2E400480004000FB") && snap[5].contains("\"522\":0,\"523\":1");
+        assert snap[6].contains("\"416\":2") && snap[7].contains("\"code\":523");
+        c.disconnect();
+        c.callback(370, new int[]{254});
+        assert c.snapshot()[9].contains("\"profile\":null");
+        c.toggle();
+        int stopped = c.size();
+        c.callback(523, new int[]{0});
+        assert c.size() == stopped;
+        c.clear();
+        assert c.empty() && snap[7].contains("\"seq\":7");
+        c = new DecoderCapture(500);
+        c.toggle();
+        for (int i = 0; i < 50; i++) c.mark();
+        assert c.dropped() > 0 && c.size() + c.dropped() == 51;
+        assert c.snapshot()[0].contains("\"dropped\":" + c.dropped());
+    }
+
+    private static void wk2Reports() {
+        Wk2Reports r = new Wk2Reports();
+        assert !r.signal(416, 2);
+        assert r.signal(1000, 2687350);
+        assert r.signal(416, 2) && !r.signal(522, -1);
+        assert r.summary().contains("416   — / 2");
+        DecoderStream stream = new DecoderStream();
+        stream.accept(new int[]{46, 93, 2, 0, 2, 158}, r::frame);
+        assert r.summary().contains("416   2 / 2  equal");
+        for (int code : Wk2Reports.subscriptions()) assert r.signal(code, 1);
+        stream.accept(new int[]{46, 64, 4, 112, 0, 128, 0, 203,
+                46, 64, 4, 128, 0, 64, 0, 251, 46, 64, 4, 192, 0, 0, 254, 253}, r::frame);
+        String s = r.summary();
+        assert s.contains("514   1 / 1  equal") && s.contains("521   0 / 1  differ") : s;
+        assert s.contains("522   0 / 1  differ") && s.contains("523   1 / 1  equal") : s;
+        assert s.contains("370   254 / 1  differ") : s;
+        assert !r.signal(1000, 374) && !r.signal(416, 1);
+        assert r.signal(1000, 2687350) && !r.summary().contains("equal");
+        r.reset();
+        assert r.summary().contains("Waiting");
+    }
+
+    private static void syuSettingsLabels() {
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        String[] panel = {"Auto start/stop", "Stability control", "Hill descent control", "Parking assist",
+                "Eco mode", "Sport mode", "Collision warning", "Lane departure warning"};
+        for (int active = 0; active < 8; active++) {
+            report(v, 0x40, 0x70, 255, 128 >> active, 255);
+            String snapshot = v.details();
+            assert snapshot.contains("Shared FYT panel · WK2 mapping unverified");
+            for (int i = 0; i < panel.length; i++) {
+                String expected = (514 + i) + "=" + (i == active ? 1 : 0) + " · " + panel[i]
+                        + (i == active ? " · checked" : " · unchecked");
+                assert snapshot.contains(expected) : expected;
+            }
+        }
+        report(v, 0x40, 0x80, 255, 0xBF, 255);
+        report(v, 0x40, 0xB0, 0x15, 0, 0);
+        report(v, 0x40, 0xC0, 0, 0x83, 0xFE);
+        report(v, 0x5D, 0, 2);
+        String d = v.details();
+        for (String expected : new String[]{"142=5 · Compass point index", "147=131 · WIN_LIST",
+                "218=1 · Power side steps · retract", "223=1 · Power side step · store", "370=254 · 40 C0 · P3 (raw)", "416=2 · 5D P1 · A/C mode on other variants only",
+                "522=1 · 40 80 · P2 bit 7 (raw)", "523=0 · 40 80 · P2 bit 6 (raw)"})
+            assert d.contains(expected) : expected;
+        report(v, 0x40, 0x80, 0, 64);
+        report(v, 0x40, 0xC0, 0, 1);
+        assert v.details().contains("522=0") && v.details().contains("523=1") && !v.details().contains("370=");
+    }
+
+    private static void wk2Settings() {
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        // Each row is a settings sub-ID, three bytes and an expected vendor update.
+        int[][] groups = {
+            {0, 3, 5, 0, 417, 5}, {1, 0xBF, 5, 0, 101, 1},
+            {2, 1, 0, 0, 377, 1}, {3, 2, 0, 0, 168, 0}, {16, 1, 0, 0, 178, 1},
+            {32, 158, 188, 0xA1, 104, 2}, {33, 0, 0, 0xF5, 179, 5},
+            {48, 0x91, 5, 2, 115, 2}, {64, 90, 20, 3, 123, 2}, {65, 3, 40, 0, 303, 3},
+            {80, 0x23, 0x82, 0x24, 402, 2}, {81, 255, 0, 0, 404, 255},
+            {96, 0x89, 9, 0, 415, 2}, {112, 0, 0x80, 0, 514, 1}, {128, 0, 0x40, 0, 523, 1},
+            {144, 2, 0, 0, 125, 2}, {160, 0x85, 0x69, 0x69, 133, 2},
+            {161, 0x89, 0x94, 0xA0, 325, 0}, {176, 0x1F, 0xA5, 0, 142, 8},
+            {192, 4, 2, 255, 371, 1}, {208, 0x14, 0, 4, 226, 1}, {224, 1, 2, 0x70, 394, 1}
+        };
+        for (int[] row : groups) {
+            Wk2Vehicle single = new Wk2Vehicle(false);
+            report(single, 0x40, row[0], row[1], row[2], row[3]);
+            assert single.details().contains("\n" + row[4] + "=" + row[5]) : single.details();
+            report(v, 0x40, row[0], row[1], row[2], row[3]);
+        }
+        report(v, 0x40, 254, 0xAB, 0xCD);
+        report(v, 0x5D, 6, 255);
+        report(v, 0x5F, 0x81, 9, 3, 6, 31);
+        String d = v.details();
+        for (String expected : new String[]{"Setting 254 · AB CD", "AUX 6 recall · on", "Power delay · 5 min",
+                "Rear ParkSense volume · high", "Pressure · kPa", "Headlight delay · 30 s", "Valet mode · on",
+                "Microphone · built-in", "Steering wheel A/C controls · on", "Beeper · on", "416=255",
+                "199=1 · Road speed · on", "206=1 · 3-color jump · on", "Ambient color · blue-green", "210=31 · Blue"})
+            assert d.contains(expected) : expected;
+        report(v, 0x5F, 0, 1);
+        report(v, 0x5D, 1);
+        report(v, 0x40, 1);
+        assert d.equals(v.details());
+        report(v, 0x40, 1, 0);
+        assert !v.details().contains("360=") && v.details().contains("Valet mode · on");
+        report(v, 0x5F, 0, 255, 0, 0, 0);
+        assert v.details().contains("207=255 · Ambient color") && !v.details().contains("blue-green");
+        v.reset();
+        assert v.details().isEmpty();
+    }
+
+    private static void telemetry() {
+        int[] mapped = {10, 0, 2, 4, 6, 8, 9};
+        for (int i = 0; i <= 255; i++) assert Wk2Telemetry.radar(i) == (i < 7 ? mapped[i] : 10);
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        report(v, 0x22, 1, 2, 3, 4);
+        report(v, 0x23, 5, 6, 0, 255);
+        String parked = v.summary();
+        assert parked.contains("Rear FYT levels (L → R) 0 / 2 / 4 / 6") : parked;
+        assert parked.contains("Front FYT levels (L → R) 8 / 9 / 10 / 10");
+        report(v, 0x22, 4, 5);
+        assert parked.equals(v.summary());
+        report(v, 0x4D, 255, 254, 0, 3);
+        report(v, 0x4E, 1, 94, 1, 104, 0);
+        report(v, 0x4F, 129, 128);
+        report(v, 0x53, 0, 255, 254, 0, 5, 0, 3);
+        report(v, 0x54, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
+        report(v, 0x55, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+        report(v, 0x56, 1, 9, 5, 24, 0, 10, 0, 11, 0, 255, 0, 8, 10, 4, 20);
+        report(v, 0x57, 0x30, 0, 0, 0);
+        report(v, 0x58, 1, 60, 70, 80, 90, 255);
+        report(v, 0x59, 0, 40, 0x21, 0);
+        report(v, 0x5A, 4, 64, 50, 128, 12, 65, 0, 128, 42);
+        report(v, 0x5D, 5, 6);
+        report(v, 0x5F, 128, 1, 2, 3, 4);
+        report(v, 0x60, 0, 100, 0, 20, 0, 30, 0, 40, 0, 101, 0, 102, 0, 103, 0, 104);
+        String d = v.details();
+        for (String expected : new String[]{"Camera mode flags (1013) 14", "Pitch -2° · Roll 3°", "35.0 psi / 36.0 psi", "-2 / 5 / 3",
+                "Engine/battery 1/2", "Engine/battery 14/13", "09:05–full", "Next when plugged in", "Drive setup Snow",
+                "3000 3500 4000 4500 —", "RPM 2000", "Gear D", "50 mph", "1.2 bar", "256 Nm", "42 kW",
+                "358=1", "199=1 · Road speed · on", "200=0 · Engine RPM · off", "Current 1.00 / 0.20 / 0.30 / 0.40", "Peak 1.01 / 1.03 / 1.04 / 1.02"})
+            assert d.contains(expected) : expected + " missing in " + d;
+        report(v, 0x5A, 1, 2);
+        assert d.equals(v.details());
+    }
+
+    private static void vendorLayouts() {
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        report(v, 7, 1, 1, 2);
+        report(v, 7, 10, 1, 2, 3);
+        report(v, 0x12, 4, 0, 1, 0, 2, 0, 3, 0, 4);
+        report(v, 0x13, 255);
+        report(v, 0x33, 1, 2, 3, 4, 1, 2, 3);
+        report(v, 0x48, 0xfc, 0xff, 70);
+        report(v, 0x49, 0x1b, 0xa8, 1, 2, 3, 4, 5, 6);
+        report(v, 0x63, 0xe0);
+        report(v, 0x40, 0x70, 0, 0, 128);
+        report(v, 0x40, 0x80, 0, 192);
+        String s = v.details();
+        for (String expected : new String[]{"156 · Driving mileage (raw) 258", "165 · Trip B time (raw) 66051",
+                "405=4 406=1 407=2 408=3 409=4", "410=255", "195=258 196=772 197=66051",
+                "42=1 43=1 86=1 67=1 46=1 47=1 44=15", "499=0 500=1 501=2 502=3 503=2 504=1",
+                "513=6", "349=1 350=1 351=2", "524=1", "Max regeneration", "Battery Charge"})
+            assert s.contains(expected) : expected + s;
+        for (int type : new int[]{7, 0x12, 0x13, 0x33, 0x48, 0x49, 0x63})
+            for (int size = 0; size < 10; size++) report(v, type, new int[size]);
+    }
+
+    private static void wk2Vehicle() {
+        Wk2Vehicle v = new Wk2Vehicle(false);
+        report(v, 0x24, 0x5C);
+        report(v, 0x22, 0, 1, 128, 255);
+        report(v, 0x30, 86, 49, 0);
+        report(v, 0x51, 0x88, 0x47, 0, 1);
+        String live = v.summary();
+        assert live.contains("hood, front left, rear left, tailgate") : live;
+        assert live.contains("0 / 1 / 128 / 255") && live.endsWith("Unlocked · Face");
+        assert live.contains("version · V1") && live.contains("auto · LO · Fan 7");
+        report(v, 0x22, 5);
+        report(v, 0x51, 0, 0);
+        assert live.equals(v.summary());
+        Wk2Vehicle swapped = new Wk2Vehicle(true);
+        report(swapped, 0x24, 0x40);
+        assert swapped.summary().equals("Open · front right");
+        report(v, 0x24, 0);
+        assert v.summary().contains("All closed") && !v.summary().contains("tailgate");
+        for (int type : new int[]{0x14, 0x15, 0x16, 0x18, 0x1A}) report(v, type, 65, 10, 66);
+        for (int code : new int[]{426, 427, 428, 429, 496}) assert v.details().contains(code + " · A B");
+        report(v, 0x17, 0xA1, 1, 2, 3, 4, 5, 6, 0x6B);
+        report(v, 0x40, 16, 1, 2, 3);
+        report(v, 0x40, 32, 255);
+        report(v, 0x4D, 255, 254, 1, 2);
+        report(v, 0x4E, 0, 3, 1, 0, 255);
+        report(v, 0x52, 255, 165, 0, 16, 128, 201, 128, 201, 128, 147, 0, 191,
+                146, 128, 93, 76, 248, 128, 40, 0, 55, 128, 0);
+        report(v, 0x5A, 255, 1, 0, 2, 0, 3, 0, 4, 0);
+        report(v, 0x60, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8);
+        report(v, 0x5C, 1);
+        String fields = v.details();
+        assert fields.contains("290=1 291=1") && fields.contains("298=1 299=11 385=2 418=10 419=1");
+        assert fields.contains("Setting 16 · 01 02 03") && fields.contains("Setting 32 · FF");
+        assert fields.contains("281=65534 282=258") && fields.contains("283=3 284=256 300=255");
+        assert fields.contains("Steering -91°") && fields.contains("Coolant 161 °F") && fields.contains("Battery 14.6 V");
+        assert fields.contains("Oil pressure 19.1 psi") && fields.contains("Intake 53 °F");
+        assert fields.contains("227=65445") && fields.contains("238=146 301=32861") && fields.contains("395=32768");
+        assert fields.contains("343=255 344=256") && fields.contains("347=1024");
+        assert fields.contains("368=6 375=7 376=8") && fields.contains("5C · raw 01");
+        for (int type : new int[]{0x17, 0x4D, 0x4E, 0x52, 0x5A, 0x60}) report(v, type, 1);
+        assert fields.equals(v.details());
+        v.reset();
+        assert v.summary().isEmpty() && v.details().isEmpty();
+    }
+
+    private static void wk2Motion() {
+        Wk2Motion motion = new Wk2Motion();
+        DecoderStream stream = new DecoderStream();
+        // Chrisuthe wiki pages 15 and 11. Idle followed by full left in one callback.
+        stream.accept(new int[]{46, 40, 4, 0}, motion::accept);
+        assert motion.summary().isEmpty();
+        stream.accept(new int[]{0, 178, 2, 31, 46, 41, 2, 75, 235, 158}, motion::accept);
+        String idle = motion.summary();
+        assert idle.contains("Speed (raw) 0") && idle.contains("690 RPM") : idle;
+        assert idle.contains("-530.1°") : idle;
+        stream.accept(new int[]{46, 41, 2, 16, 0, 196}, motion::accept);
+        assert motion.summary().contains("+1.6°") && motion.summary().contains("690 RPM");
+        stream.accept(new int[]{46, 41, 2, 228, 20, 220}, motion::accept);
+        assert motion.summary().contains("+534.8°");
+        // Synthetic unsigned words 0x8123 and 0xABCD.
+        stream.accept(new int[]{46, 40, 4, 35, 129, 205, 171, 183}, motion::accept);
+        String moving = motion.summary();
+        assert moving.contains("33059") && moving.contains("43981 RPM") : moving;
+        assert moving.contains("+534.8°");
+        // Bad checksum, wrong payload length, and unrelated valid outside temperature.
+        stream.accept(new int[]{46, 41, 2, 0, 0, 0, 46, 40, 0, 215, 46, 39, 2, 77, 1, 136}, motion::accept);
+        assert moving.equals(motion.summary());
+        motion.reset();
+        assert motion.summary().isEmpty();
+        stream.accept(new int[]{46, 41, 2, 255, 255, 214}, motion::accept);
+        assert motion.summary().contains("-0.1°") && motion.summary().contains("Engine —");
+    }
+
+    private static void wk2Climate() {
+        Wk2Climate readings = new Wk2Climate(false);
+        DecoderStream stream = new DecoderStream();
+        // Published WK2 captures, split mid-climate and joined to outside temperature.
+        stream.accept(new int[]{46, 33, 8, 204, 15, 69}, readings::accept);
+        assert readings.summary().isEmpty();
+        stream.accept(new int[]{68, 1, 0, 0, 0, 113, 46, 39, 2, 77, 1, 136}, readings::accept);
+        String live = readings.summary();
+        assert live.contains("Left 69 °F · Right 68 °F · Dual") : live;
+        assert live.contains("Climate auto · A/C on · Fan auto") && live.contains("Outside 37 °F");
+        stream.accept(new int[]{46, 39, 2, 0, 1, 0, 46, 32, 2, 1, 1, 219}, readings::accept);
+        assert live.equals(readings.summary());
+        stream.accept(new int[]{46, 39, 2, 78, 0, 136}, readings::accept);
+        assert readings.summary().contains("Outside -0.5 °C") && readings.summary().contains("Left 69");
+        stream.accept(new int[]{46, 39, 2, 0, 1, 213}, readings::accept);
+        assert readings.summary().contains("Outside Unavailable");
+        readings.reset();
+        assert readings.summary().isEmpty();
+        Wk2Climate swapped = new Wk2Climate(true);
+        assert !swapped.accept(new byte[]{46, 33, 0, -34});
+        byte[] frame = {46, 33, 8, (byte) 160, 99, 0, 68, 64, 33, 0, (byte) 147, 0};
+        for (int i = 1; i < frame.length - 1; i++) frame[11] -= frame[i];
+        frame[11]--;
+        assert swapped.accept(frame) && !swapped.accept(frame);
+        String text = swapped.summary();
+        assert text.contains("Left 20.0 °C · Right LO · Linked") && text.contains("Fan 3");
+        assert text.contains("Recirculation · Vents face feet") && text.contains("Rear on");
+        assert text.contains("Heat 2/1 · Vent 1/3") && text.contains("Heated wheel on");
+    }
+
+    private static void decoderStream() {
+        int[] sample = {0x2E, 0x20, 2, 1, 1, 0xDB};
+        byte[] expected = {0x2E, 0x20, 2, 1, 1, (byte) 0xDB};
+        java.util.List<byte[]> frames = new java.util.ArrayList<>();
+        for (int split = 1; split < sample.length; split++) {
+            DecoderStream stream = new DecoderStream();
+            stream.accept(Arrays.copyOf(sample, split), frames::add);
+            assert frames.isEmpty();
+            stream.accept(Arrays.copyOfRange(sample, split, sample.length), frames::add);
+            assert frames.size() == 1 && Arrays.equals(expected, frames.remove(0));
+        }
+        DecoderStream stream = new DecoderStream();
+        stream.accept(new int[]{99, 0x2E, 0x20, 2, 1, 1, 0, 0x2E, 0x20, 2, 1, 1, -37,
+                0x2E, 0x20, 2, 1, 1, 219}, frames::add);
+        assert frames.size() == 2 && Arrays.equals(expected, frames.remove(0))
+                && Arrays.equals(expected, frames.remove(0));
+        stream.accept(new int[]{46, 32, 2}, frames::add);
+        stream.profile(Wk2Reports.WK2);
+        stream.accept(new int[]{1, 1, 219}, frames::add);
+        assert frames.isEmpty();
+        stream.accept(new int[]{46, 32, 2}, frames::add);
+        stream.profile(Wk2Reports.WK2);
+        stream.accept(new int[]{1, 1, 219}, frames::add);
+        assert frames.size() == 1;
+        frames.clear();
+        stream.accept(new int[]{46, 32, 2}, frames::add);
+        stream = new DecoderStream(); // reconnect
+        stream.accept(new int[]{1, 1, 219}, frames::add);
+        assert frames.isEmpty();
+        // Chrisuthe 7870 wiki, page 15, observed module 7/1019 split.
+        stream.accept(new int[]{0x2E, 0x52, 0x17, 0xFF, 0xA5, 0, 0x10, 0x80, 0xC9,
+                0x80, 0xC9, 0x80, 0x93, 0, 0xBF, 0x92, 0x80, 0x5D}, frames::add);
+        assert frames.isEmpty();
+        stream.accept(new int[]{0x4C, 0xF8, 0x80, 0x28, 0, 0x37, 0x80, 0, 0x6C}, frames::add);
+        assert frames.size() == 1 && frames.remove(0).length == 27;
+
+        int[] longest = new int[259];
+        longest[0] = 46;
+        longest[2] = 255;
+        longest[3] = 46;
+        longest[258] = 210;
+        for (int b : longest) stream.accept(new int[]{b}, frames::add);
+        assert frames.size() == 1 && frames.get(0).length == 259;
+    }
+
+    private static DecoderAnalysis motionRun(String id, int scale, boolean swap) {
+        DecoderAnalysis run = new DecoderAnalysis();
+        run.recording = id;
+        run.event(1, 0, Wk2Reports.WK2, "start", 0);
+        for (int i = 0; i < 8; i++) {
+            int speed = 1000 + i, rpm = 800 + i % 4 * 100;
+            long time = i * 1000000000L;
+            run.motion.frame(time, new byte[]{46, 40, 4, (byte)speed, (byte)(speed >> 8),
+                    (byte)rpm, (byte)(rpm >> 8), 0});
+            run.motion.callback(time, 1031, swap ? rpm : speed * scale);
+            run.motion.callback(time, 1032, rpm);
+        }
+        return run;
+    }
+
+    private static GpsCalibration gpsRun(int frameScale, int syuScale, int base) {
+        GpsCalibration fit = new GpsCalibration(0);
+        for (int i = 0; i < 24; i++) {
+            long t = 1000L * i;
+            int kmh = base + (i % 8) * 9;
+            fit.frame.raw(t, kmh * frameScale);
+            if (syuScale != 0) fit.syu.raw(t, syuScale > 0 ? kmh * syuScale : 1000 - kmh);
+            fit.fix(t, t, kmh / 3.6, .2);
+            fit.advance(t + 400);
+        }
+        return fit;
+    }
+
+    private static void testGpsDrift() {
+        DashboardMotion dash = new DashboardMotion();
+        DashboardMotion.Mapping speed = new DashboardMotion.Mapping(1031, "speed", .01);
+        dash.install(speed);
+        dash.install(new DashboardMotion.Mapping(1032, "RPM", 1));
+        dash.calibrate(.01);
+        dash.callback(0, 1000, new int[]{Wk2Reports.WK2});
+        byte[] frame = {46, 40, 4, (byte)0xd0, 7, 0, 0, 0};
+        dash.frame(10, frame);
+        dash.callback(11, 1031, new int[]{20});
+        assert dash.display(11).contains("20.0 (SYU 1031)");
+        GpsHistory h = new GpsHistory();
+        h.add(java.util.UUID.randomUUID(), 1, gpsRun(100, 2, 18));
+        dash.revalidate(h, 0);
+        assert dash.pauseFlags() == 2 && dash.settings().contains("ratio conflict");
+        dash.callback(500, 1031, new int[]{40});
+        dash.callback(501, 1032, new int[]{800});
+        assert dash.display(501).contains("20.0 (2E 28)") && dash.display(501).contains("800 (SYU 1032)");
+        assert dash.display(501).contains("1031 paused");
+        dash.revalidate(new GpsHistory(), dash.pauseFlags());
+        assert dash.pauseFlags() == 2;
+        GpsHistory recovery = new GpsHistory();
+        for (int i = 1; i <= 3; i++) {
+            java.util.UUID id = java.util.UUID.randomUUID();
+            recovery.add(id, i, gpsRun(100, 1, 18));
+            recovery.add(id, i, gpsRun(100, 1, 18));
+            recovery.add(java.util.UUID.randomUUID(), i, new GpsCalibration(0));
+            dash.revalidate(GpsHistory.restore(recovery.encode()), dash.pauseFlags());
+            dash.revalidate(recovery, dash.pauseFlags());
+            assert dash.pauseFlags() == (i == 3 ? 0 : 2);
+        }
+        assert dash.settings().contains("SYU 1031 · revalidated");
+        dash.callback(600, 1031, new int[]{20});
+        assert dash.display(600).contains("20.0 (SYU 1031)");
+        recovery.add(java.util.UUID.randomUUID(), 9, gpsRun(120, 0, 18));
+        dash.revalidate(recovery, 0);
+        assert dash.pauseFlags() == 1;
+        assert dash.display(601).contains("Speed (raw) 2000 (2E 28)");
+        assert dash.display(601).contains("800 (SYU 1032)");
+        DashboardMotion restored = new DashboardMotion();
+        restored.install(speed);
+        restored.calibrate(.01);
+        restored.revalidate(new GpsHistory(), dash.pauseFlags());
+        assert restored.pauseFlags() == 1;
+        restored.revalidate(recovery, restored.pauseFlags());
+        assert restored.pauseFlags() == 1;
+        for (int i = 0; i < 3; i++) recovery.add(java.util.UUID.randomUUID(), 10 + i, gpsRun(100, 0, 18));
+        restored.revalidate(recovery, restored.pauseFlags());
+        assert restored.pauseFlags() == 0 && restored.validation().contains("2E 28 · revalidated");
+        GpsHistory high = new GpsHistory();
+        high.add(java.util.UUID.randomUUID(), 1, gpsRun(102, 0, 90));
+        assert high.checkFrame(.01, false).paused; // under 3% drift, over 2 km/h prediction error
+        assert h.check1031(0, speed, false).paused;
+        assert !h.check1031(0, new DashboardMotion.Mapping(1031, "RPM", 1), false).paused;
+        dash.clear();
+        assert dash.pauseFlags() == 0 && !dash.configured();
+    }
+
+    private static void testGpsHistory() {
+        GpsHistory h = new GpsHistory();
+        java.util.UUID first = java.util.UUID.randomUUID();
+        h.add(first, 1, gpsRun(100, 1, 18));
+        h.add(first, 2, gpsRun(10, 2, 18));
+        assert h.score(false).level == 1 && h.score(true).level == 1;
+        h.add(java.util.UUID.randomUUID(), 3, gpsRun(101, 0, 18));
+        assert h.score(false).level == 2 && h.score(true).level == 1;
+        h.add(java.util.UUID.randomUUID(), 4, gpsRun(100, 1, 18));
+        h.add(java.util.UUID.randomUUID(), 5, gpsRun(100, 1, 18));
+        assert h.score(false).level == 3 && h.score(true).level == 3;
+        assert Math.abs(h.dashboardScale(new DashboardMotion.Mapping(1031, "speed", .01)) - .01) < 1e-10;
+        assert h.dashboardScale(new DashboardMotion.Mapping(1031, "speed", 1)) == 0;
+        assert h.dashboardScale(new DashboardMotion.Mapping(1031, "RPM", 1)) == 0;
+        String stored = h.encode();
+        GpsHistory restored = GpsHistory.restore(stored + "\ninvalid");
+        assert stored.equals(restored.encode());
+        assert restored.report(null).equals(h.report(null));
+        assert GpsHistory.restore(stored.replace("gps1|2687350", "gps1|374")).score(false).level == 0;
+        assert GpsHistory.restore("gps1|2687350\n" + first + "|1|24,NaN,0,1|0,0,0,0").score(false).level == 0;
+        restored.add(java.util.UUID.randomUUID(), 6, gpsRun(120, 1, 18));
+        assert restored.score(false).level == 0 && restored.score(true).level == 3;
+        assert restored.dashboardScale(null) == 0;
+        h.add(java.util.UUID.randomUUID(), 7, gpsRun(100, -1, 18));
+        assert h.score(false).level == 3 && h.score(true).level == 0;
+        GpsHistory high = new GpsHistory();
+        high.add(java.util.UUID.randomUUID(), 8, gpsRun(100, 1, 90));
+        high.add(java.util.UUID.randomUUID(), 9, gpsRun(102, 1, 90));
+        assert high.score(false).text.contains("held-out RMS") && high.score(false).level == 0;
+        for (int i = 0; i < 20; i++) h.add(java.util.UUID.randomUUID(), 10 + i, new GpsCalibration(0));
+        assert h.encode().split("\n").length == 21 && !h.encode().contains(first.toString());
+        assert h.score(false).level == 0 && h.score(true).level == 0;
+    }
+
+    private static void testGpsCalibration() {
+        GpsCalibration fit = new GpsCalibration(1000);
+        GpsCalibration unstable = new GpsCalibration(1000);
+        GpsCalibration constant = new GpsCalibration(1000);
+        for (int i = 0; i < 20; i++) {
+            long t = (i + 1) * 1000L;
+            int kmh = 18 + 9 * (i % 8);
+            fit.frame.raw(t - 200, 9999);
+            fit.frame.raw(t + 100, kmh * 10);
+            fit.syu.raw(t - 400, kmh);
+            fit.fix(t + 200, t, kmh / 3.6, .25);
+            fit.fix(t + 300, t, kmh / 3.6, .25);
+            fit.advance(t + 399);
+            assert fit.frame.count() == i;
+            fit.advance(t + 400);
+            if (i < 19) assert fit.frame.verified() == 0;
+            unstable.frame.raw(t, kmh * (i % 2 + 1));
+            unstable.syu.raw(t, 100 - kmh);
+            unstable.fix(t, t, kmh / 3.6, .1);
+            constant.frame.raw(t, 36);
+            constant.fix(t, t, 10, .1);
+            constant.advance(t + 500);
+            unstable.advance(t + 500);
+        }
+        assert fit.frame.count() == 20 && fit.syu.count() == 20;
+        assert Math.abs(fit.frame.verified() - .1) < 1e-8;
+        assert Math.abs(fit.syu.verified() - 1) < 1e-8;
+        assert fit.report().contains("1/10 km/h");
+        assert !fit.conflicts(new DashboardMotion.Mapping(1031, "speed", .1));
+        assert fit.conflicts(new DashboardMotion.Mapping(1031, "speed", 10));
+        assert fit.conflicts(new DashboardMotion.Mapping(1031, "RPM", 1));
+        assert constant.frame.verified() == 0;
+        assert unstable.frame.verified() == 0 && unstable.syu.verified() == 0;
+        assert GpsCalibration.units(1.609344).contains("mph");
+        assert GpsCalibration.units(.036).contains("1/100 m/s");
+        assert GpsCalibration.units(.7).contains("No common");
+        GpsCalibration bad = new GpsCalibration(100);
+        bad.fix(200, 50, 20, .1);
+        bad.fix(200, 201, 20, .1);
+        bad.fix(3000, 900, 20, .1);
+        bad.fix(3000, 3000, 2, .1);
+        bad.fix(3000, 3000, Double.NaN, .1);
+        bad.fix(3000, 3000, 20, .6);
+        assert bad.report().contains("0 accepted · 6 skipped");
+        bad.frame.raw(2599, 72);
+        bad.fix(3000, 3000, 20, .1);
+        bad.advance(3500);
+        assert bad.frame.count() == 0;
+        DashboardMotion dash = new DashboardMotion();
+        dash.calibrate(fit.frame.verified());
+        dash.callback(1000, 1000, new int[]{Wk2Reports.WK2});
+        dash.frame(1100, new byte[]{46, 40, 4, (byte)200, 0, 0, 0, 0});
+        assert dash.display(1100).contains("20.0 (2E 28)");
+        dash.install(new DashboardMotion.Mapping(1031, "speed", .1));
+        dash.callback(1150, 1031, new int[]{20});
+        assert dash.display(1150).contains("20.0 (SYU 1031)");
+        dash.clear();
+        assert !dash.configured();
+    }
+
+    private static void testDashboardMotion() {
+        DecoderComparison comparison = new DecoderComparison();
+        comparison.include(motionRun("one", 100, false), 0);
+        comparison.include(motionRun("two", 100, false), 0);
+        assert comparison.verifiedMotion()[0] == null && comparison.verifiedMotion()[1] == null;
+        comparison.include(motionRun("three", 100, false), 0);
+        DashboardMotion.Mapping[] verified = comparison.verifiedMotion();
+        DashboardMotion dash = new DashboardMotion();
+        for (DashboardMotion.Mapping m : verified) {
+            assert m != null;
+            dash.install(DashboardMotion.Mapping.decode(m.encode()));
+        }
+        assert DashboardMotion.Mapping.decode("v1|2687350|1031|speed|NaN") == null;
+        assert DashboardMotion.Mapping.decode("v1|2687350|1031|speed|0") == null;
+        assert DashboardMotion.Mapping.decode("v1|374|1031|speed|1") == null;
+        assert DashboardMotion.Mapping.decode("bad") == null;
+        dash.callback(1, 1031, new int[]{1500});
+        assert dash.display(1).contains("waiting");
+        dash.callback(2, 1000, new int[]{Wk2Reports.WK2});
+        assert !dash.display(2).contains("SYU");
+        dash.callback(3, 1031, new int[]{1500, 7});
+        dash.callback(4, 1032, new int[]{760});
+        assert dash.display(4).contains("15 (SYU 1031)") && dash.display(4).contains("760 (SYU 1032)");
+        assert !dash.display(2003).contains("1031") && dash.display(2003).contains("1032");
+        assert !dash.display(2004).contains("SYU");
+        dash.frame(3000, new byte[]{46, 40, 4, 25, 0, 32, 3, 0});
+        dash.callback(3010, 1031, new int[]{9000});
+        dash.callback(3020, 1032, new int[]{801});
+        assert dash.display(3020).contains("25 (2E 28)") && dash.display(3020).contains("801 (SYU 1032)");
+        dash.callback(3030, 1032, new int[]{-1});
+        assert dash.display(3030).contains("800 (2E 28)");
+        dash.callback(3040, 1000, new int[]{374});
+        assert dash.display(3040).contains("waiting");
+        dash.callback(3050, 1000, new int[]{Wk2Reports.WK2});
+        assert !dash.display(3050).contains("2E 28");
+        dash.install(new DashboardMotion.Mapping(1031, "RPM", 0.5));
+        dash.callback(3060, 1031, new int[]{400});
+        assert dash.display(3060).contains("RPM 800 (SYU 1031)");
+        dash.callback(3070, 1031, new int[]{Integer.MAX_VALUE});
+        assert !dash.display(3070).contains("SYU");
+        dash.disconnect();
+        assert dash.configured() && dash.display(3080).contains("waiting");
+        dash.clear();
+        assert dash.display(3090).isEmpty();
+        comparison.include(motionRun("four", 120, false), 0);
+        assert comparison.verifiedMotion()[0] == null && comparison.verifiedMotion()[1] != null;
+    }
+
+    private static void testMotionConfidence() {
+        DecoderComparison c = new DecoderComparison();
+        DecoderAnalysis a = motionRun("a", 100, false);
+        c.include(a, 0);
+        c.include(a, 0);
+        c.include(motionRun("legacy-12", 200, false), 0);
+        c.include(motionRun("dropped", 200, false), 1);
+        DecoderAnalysis broken = motionRun("broken", 200, false);
+        broken.invalid();
+        c.include(broken, 0);
+        assert c.report().contains("1 usable IDs · 3 excluded files");
+        assert c.report().contains("1/3 · speed");
+        c.include(motionRun("b", 100, false), 0);
+        assert c.report().contains("2/3 · speed");
+        c.include(motionRun("c", 100, false), 0);
+        assert c.report().contains("3/3 · scale verified across captures · speed × 100.000");
+        assert c.report().contains("3/3 · scale verified across captures · RPM × 1.00000");
+        c.include(motionRun("d", 101, false), 0);
+        assert c.report().contains("prediction failed");
+        c.include(motionRun("e", 110, false), 0);
+        assert c.report().contains("conflicting scales");
+        c.include(motionRun("f", 100, true), 0);
+        assert c.report().contains("conflicting speed and RPM mappings");
+        assert c.report().contains("3/3 · scale verified across captures · RPM");
+        DecoderAnalysis sparse = motionRun("sparse", 100, false);
+        for (int i = 0; i < 3; i++) sparse.motion.callback(9900000000L, 1031, 10);
+        DecoderComparison low = new DecoderComparison();
+        low.include(sparse, 0);
+        assert low.report().contains("1031[0] · 0 usable IDs");
+        DecoderAnalysis uncertain = motionRun("uncertain", 1, false);
+        uncertain.motion.reset();
+        for (int i = 1; i <= 8; i++) {
+            uncertain.motion.frame(i, new byte[]{46, 40, 4, (byte)i, 0, (byte)(2*i), 0, 0});
+            uncertain.motion.callback(i, 1031, i);
+            uncertain.motion.callback(i, 1032, 10 - i);
+        }
+        low.include(uncertain, 0);
+        assert low.report().contains("1031[0] · 0 usable IDs · 0 excluded files · 2 inconclusive files");
+        assert low.report().contains("0/3 · varied capture failed both fits");
+        DecoderComparison duplicate = new DecoderComparison();
+        duplicate.include(a, 0);
+        duplicate.include(motionRun("a", 100, true), 0);
+        assert duplicate.report().contains("0/3 · conflicting snapshots");
+    }
+
+    private static void testMotionCorrelation() {
+        DecoderAnalysis capture = new DecoderAnalysis();
+        MotionCorrelation ambiguous = new MotionCorrelation(12);
+        SyuDiscovery live = new SyuDiscovery();
+        live.accept(0, 1000, new int[]{Wk2Reports.WK2});
+        long seq = 0;
+        for (int i = 1; i <= 8; i++) {
+            long t = i * 1_000_000_000L;
+            int speed = 100 * i, rpm = 800 + (i % 4) * 50;
+            byte[] f = {46, 40, 4, (byte)speed, (byte)(speed >> 8), (byte)rpm, (byte)(rpm >> 8), -1};
+            for (int j = 1; j < 7; j++) f[7] -= f[j];
+            StringBuilder hex = new StringBuilder();
+            for (byte b : f) hex.append(String.format("%02X", b & 255));
+            capture.event(++seq, t - 10, Wk2Reports.WK2, "callback", 0);
+            capture.callback(1031, i);
+            capture.event(++seq, t, Wk2Reports.WK2, "frame", 0);
+            capture.frame(hex.toString());
+            capture.event(++seq, t + 10, Wk2Reports.WK2, "callback", 0);
+            capture.callback(1032, rpm * 2);
+            live.frame(t, f);
+            live.accept(t, 1031, new int[]{rpm, 9});
+            live.accept(t, 1032, new int[]{speed});
+            ambiguous.frame(t, new byte[]{46, 40, 4, (byte)i, 0, (byte)(2*i), 0, 0});
+            ambiguous.callback(t, 1031, i);
+            ambiguous.callback(t, 1032, 0);
+        }
+        String report = capture.report(0);
+        assert report.contains("1031[0] · 8/8 paired · speed candidate") : report;
+        assert report.contains("Speed × 0.0100000") && report.contains("RPM × 2.00000");
+        assert live.summary().contains("1031[0] · 8/8 paired · RPM candidate");
+        assert live.summary().contains("1032[0] · 8/8 paired · speed candidate");
+        assert ambiguous.summary().contains("8/8 paired · ambiguous");
+        assert ambiguous.summary().contains("1032[0] · 8/8 paired · need");
+        live.baseline();
+        assert live.summary().contains("0/0 paired");
+        live.frame(0, new byte[]{46, 40, 4, 1, 0, 2, 0, 0});
+        live.accept(250000000, 1031, new int[]{1});
+        live.accept(250000000, 1031, new int[]{1});
+        live.accept(250000001, 1032, new int[]{2});
+        assert live.summary().contains("1/2 paired") && live.summary().contains("0/1 paired");
+        capture.event(++seq, 9000000000L, Wk2Reports.WK2, "frame", 0);
+        capture.frame("2E280400000000D3");
+        seq++;
+        capture.event(++seq, 9000000001L, Wk2Reports.WK2, "callback", 0);
+        capture.callback(1031, 0);
+        assert capture.report(0).contains("1031[0] · 8/9 paired");
+    }
+
+    private static void testDiscovery() {
+        SyuDiscovery live = new SyuDiscovery();
+        java.util.Set<Integer> codes = new java.util.HashSet<>();
+        for (int code : SyuDiscovery.subscriptions()) assert codes.add(code);
+        assert codes.contains(1031) && codes.contains(1032) && codes.contains(1019);
+        live.accept(0L, 1000, new int[]{Wk2Reports.WK2});
+        live.accept(0L, 1019, new int[]{46});
+        live.accept(0L, 1031, new int[]{0, 7});
+        live.accept(0L, 1031, new int[]{0, 8});
+        live.accept(0L, 1032, new int[]{750});
+        live.accept(0L, 1032, new int[]{750});
+        live.accept(0L, 1000, new int[]{Wk2Reports.WK2});
+        assert live.summary().contains("1031[1]  7 → 8 · 1");
+        assert live.summary().contains("1032[0]  750 → 750 · 0");
+        assert !live.summary().contains("1019[");
+        live.baseline();
+        assert live.summary().contains("1031[1]  8 → 8 · 0");
+        live.accept(0L, 1000, new int[]{374});
+        assert live.summary().contains("1032[0]  unseen");
+        live.accept(0L, 1032, new int[]{800});
+        live.reset();
+        assert !live.summary().contains("800");
+
+        DecoderCapture recording = new DecoderCapture();
+        recording.toggle();
+        recording.callback(1031, new int[]{12, 4});
+        recording.callback(1032, new int[]{875});
+        recording.toggle();
+        String jsonl = String.join("\n", recording.snapshot());
+        assert jsonl.contains("\"code\":1031,\"ints\":[12, 4]");
+        assert jsonl.contains("\"code\":1032,\"ints\":[875]");
+    }
+
+    private static void trialArchive() throws Exception {
+        File root = java.nio.file.Files.createTempDirectory("trial-test").toFile();
+        TrialArchive archive = new TrialArchive(root);
+        assert archive.recent().length == 0;
+        DecoderCapture recording = new DecoderCapture();
+        recording.toggle();
+        recording.mark("Température");
+        recording.toggle();
+        String[] snapshot = recording.snapshot();
+        archive.save(snapshot);
+        archive = new TrialArchive(root);
+        File first = archive.recent()[0];
+        assert Arrays.equals(java.nio.file.Files.readAllBytes(first.toPath()),
+                String.join("", snapshot).getBytes(StandardCharsets.UTF_8));
+        File partial = new File(first.getParentFile(), "pending.tmp");
+        assert partial.createNewFile();
+        assert archive.recent().length == 1;
+        for (int i = 1; i <= 12; i++) archive.save(new String[]{"trial " + i});
+        File[] files = archive.recent();
+        assert files.length == 12 && !first.exists() && !partial.exists();
+        for (int i = 0; i < files.length; i++)
+            assert java.nio.file.Files.readAllLines(files[i].toPath()).get(0).equals("trial " + (12 - i));
+        try {
+            new TrialArchive(files[0]).save(snapshot);
+            throw new AssertionError("Expected archive failure");
+        } catch (java.io.IOException expected) {
+            assert archive.recent().length == 12;
+        }
+        archive.clear();
+        assert archive.recent().length == 0;
+        assert first.getParentFile().delete() && root.delete();
+    }
+
     public static void main(String[] args) throws Exception {
+        trialArchive();
+        automaticQueue();
+        testGpsDrift();
+        testGpsHistory();
+        testGpsCalibration();
+        testDashboardMotion();
+        testMotionConfidence();
+        testMotionCorrelation();
+        testDiscovery();
+        decoderStream();
+        wk2Climate();
+        wk2Motion();
+        vendorLayouts();
+        wk2Vehicle();
+        telemetry();
+        wk2Settings();
+        wk2Reports();
+        decoderCapture();
+        decoderAnalysis();
+        decoderComparison();
+        confidenceTrends();
+        sessionHistory();
+        sessionReports();
+        trialSequence();
+        guidedTrials();
+        followUps();
+        retryOutcomes();
+        guidedRecovery();
+        trialQueue();
+        syuSettingsLabels();
         // 1. Valid stock image
         byte[] goodStock = makeStockImage("2025.06.04 12:00:00 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT");
         UpdateValidator.Result r = UpdateValidator.validateBytes(goodStock);
@@ -1394,6 +2769,55 @@ public final class CompanionTests {
         assert "WAKE_REFUSED".equals(OpenFytProtocol.EVENT_NAMES[21]);
         assert "CLOCK_GAP".equals(OpenFytProtocol.EVENT_NAMES[22]);
         assert "CLOCK_GAP".equals(new OpenFytProtocol.EventEntry(0, 22, 0).name());
+
+        assert java.util.Arrays.equals(NativeUart.request(OpenFytProtocol.cmdDiag()),
+                new int[]{0xF7, 'O', 'F', 1, 0xF2});
+        assert java.util.Arrays.equals(NativeUart.request(OpenFytProtocol.cmdFan(true)), new int[]{0x7C, 1});
+        assert NativeUart.request(OpenFytProtocol.cmdKeepAlive()) == null;
+        assert NativeUart.request(OpenFytProtocol.frame(new byte[]{(byte)0xEB,0,1})) == null;
+        assert NativeUart.request(OpenFytProtocol.cmdBenchConfirm(123)) == null;
+        byte[] damaged = OpenFytProtocol.cmdDiag();
+        damaged[5] ^= 1;
+        assert NativeUart.request(damaged) == null;
+        for (int length : new int[]{19, 70, 260}) {
+            byte[] bridge = new byte[length+4];
+            bridge[0]=31; bridge[1]='O'; bridge[2]='F'; bridge[3]=1;
+            bridge[4]=(byte)0xF2; bridge[5]=1;
+            byte[] wire = OpenFytProtocol.frame(bridge);
+            int[] callback = new int[length+6];
+            for (int i=4; i<wire.length; i++) callback[i-4]=wire[i]&255;
+            callback[callback.length-1]=0x88;
+            assert OpenFytProtocol.decodeDiag(NativeUart.reply(callback)) != null;
+            callback[6]^=1;
+            assert NativeUart.reply(callback)==null;
+            callback[6]^=1;
+            callback[3]=2;
+            assert NativeUart.reply(callback)==null;
+        }
+        assert NativeUart.reply(new int[]{31, 0, 0}) == null;
+
+        // FYT signal formatting must drop [null] / empty-only string arrays and parse valid MCU versions.
+        assert CompanionHelpers.extractMcuVersion(null) == null;
+        assert CompanionHelpers.extractMcuVersion(new String[]{null}) == null;
+        assert CompanionHelpers.extractMcuVersion(new String[]{"", "  ", "null"}) == null;
+        assert "2026.07.21 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT".equals(
+                CompanionHelpers.extractMcuVersion(new String[]{null, " 2026.07.21 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT "}));
+        assert CompanionHelpers.formatFytSignal(null, null, new String[]{null}) == null;
+        assert CompanionHelpers.formatFytSignal(null, null, new String[]{"", "null"}) == null;
+        assert "[0]".equals(CompanionHelpers.formatFytSignal(new int[]{0}, null, null));
+        assert "[-1]".equals(CompanionHelpers.formatFytSignal(new int[]{-1}, null, null));
+        assert "[ok]".equals(CompanionHelpers.formatFytSignal(null, null, new String[]{"ok"}));
+        assert CompanionHelpers.looksLikeMcuVersion("2026.07.21 NOR_53_L7870_N32P48F64_E60_V:1.0_FYT");
+        assert !CompanionHelpers.looksLikeMcuVersion("0");
+
+        // USB-UART bridge classification: CDC-ACM takes precedence for dual-mode WCH chips (CH9102/CH343).
+        assert "CP210x".equals(CompanionHelpers.serialBridgeKind(0x10C4, false));
+        assert "FTDI".equals(CompanionHelpers.serialBridgeKind(0x0403, false));
+        assert "CH340".equals(CompanionHelpers.serialBridgeKind(0x1A86, false));
+        assert "CDC-ACM".equals(CompanionHelpers.serialBridgeKind(0x1A86, true));
+        assert "PL2303".equals(CompanionHelpers.serialBridgeKind(0x067B, false));
+        assert "CDC-ACM".equals(CompanionHelpers.serialBridgeKind(0x2E8A, true));
+        assert CompanionHelpers.serialBridgeKind(0x1234, false) == null;
     }
 
     private static byte[] hexBytes(String hex) {

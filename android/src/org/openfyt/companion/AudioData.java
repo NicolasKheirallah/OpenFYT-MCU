@@ -464,7 +464,7 @@ final class AudioData {
 
     static List<String> why(DiagSnapshot d) {
         List<String> s = new ArrayList<>();
-        if (d == null) { s.add("Unknown. Connect the USB-UART adapter and refresh."); return s; }
+        if (d == null) { s.add("Unknown. Check the MCU connection and refresh."); return s; }
         if (!d.extendedAudio) { s.add("This firmware does not report the audio state."); return s; }
         int m = d.muteReason, f = d.audioFlags;
         if ((f & 1) != 0) s.add("The user mute is on.");

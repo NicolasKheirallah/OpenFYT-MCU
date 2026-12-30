@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Foreground service that feeds Android SoC temperature (0xF1 02) to the OpenFYT MCU every
- * 5 seconds over the shared USB-UART link so closed-loop fan control continues while driving
+ * 5 seconds over the shared MCU link so closed-loop fan control continues while driving
  * even when MainActivity is in the background or closed.
  */
 public final class ThermalFeedService extends Service {
@@ -102,6 +102,7 @@ public final class ThermalFeedService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final PollLoop loop = new PollLoop(handler::postDelayed, this::pollTemp, this::feed, INTERVAL_MS);
     private PowerManager.WakeLock wakeLock;
+    private SerialLink serial;
     private String lastNotificationText;
 
     private int pollTemp() {
@@ -126,13 +127,14 @@ public final class ThermalFeedService extends Service {
     private void feed(int temp) {
         acquireWakeLock();
         try {
-            SerialLink link = SerialLink.shared(this);
-            if (!link.isConnected()) link.connectFirstUsb(false);
+            SerialLink link = serial;
+            if (link == null) return;
+            if (!link.isConnected()) link.connectPreferred();
             if (temp >= 0 && link.isConnected()) {
                 link.send(OpenFytProtocol.cmdSocTemp(temp));
                 updateNotificationIfChanged("SoC " + temp + " °C · Feeding MCU every 5s");
             } else if (temp >= 0) {
-                updateNotificationIfChanged("SoC " + temp + " °C · Waiting for USB-UART");
+                updateNotificationIfChanged("SoC " + temp + " °C · Waiting for MCU UART");
             }
         } finally {
             releaseWakeLock();
@@ -143,7 +145,7 @@ public final class ThermalFeedService extends Service {
     public void onCreate() {
         super.onCreate();
         ensureChannel();
-        SerialLink.retain(this);
+        serial = SerialLink.retain(this);
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenFYT:ThermalFeed");
@@ -192,7 +194,10 @@ public final class ThermalFeedService extends Service {
         handler.removeCallbacksAndMessages(null);
         releaseWakeLock();
         // Release this service's reference; the Activity keeps its own while alive.
-        SerialLink.shared(this).close();
+        if (serial != null) {
+            serial.close();
+            serial = null;
+        }
         super.onDestroy();
     }
 

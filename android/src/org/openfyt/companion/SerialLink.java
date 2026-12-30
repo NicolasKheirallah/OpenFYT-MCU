@@ -26,7 +26,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Direct USB-Serial link (115200 8N1) for talking OpenFYT 0xF0-0xF4 over a USB-UART adapter.
+ * Native FYT Binder transport with opt-in USB-Serial (115200 8N1) for bench use.
  * Requests Android USB host permission when needed, listens for attach/detach events, and
  * configures CDC-ACM, CP210x, CH340/CH341, and FTDI adapters.
  */
@@ -43,7 +43,8 @@ public final class SerialLink {
     private static int sharedRefs;
 
     public static synchronized SerialLink shared(Context context) {
-        if (sharedInstance == null) {
+        if (sharedInstance == null || sharedInstance.closed) {
+            sharedRefs = 0;
             sharedInstance = new SerialLink(context.getApplicationContext());
         }
         sharedInstance.registerReceiver();
@@ -82,8 +83,8 @@ public final class SerialLink {
     private UsbEndpoint epIn, epOut;
     private UsbDevice activeDevice;
     private Thread reader;
-    private String lastStatus = "USB-UART: Idle";
-    private boolean lastConnected = false;
+    private volatile String lastStatus = "UART idle";
+    private volatile boolean lastConnected = false;
     private final boolean sharedHandle;
     private volatile boolean closed;
     private boolean autoReconnect;
@@ -103,14 +104,8 @@ public final class SerialLink {
     private final BroadcastReceiver permissionReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
-            UsbDevice dev = usbDeviceExtra(intent);
-            UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
-            if (dev == null || mgr == null || isConnected()) return;
-            if (mgr.hasPermission(dev)) runOnControl(() -> openDevice(mgr, dev));
-            else {
-                postStatus("USB permission denied", false);
-                scheduleReconnect();
-            }
+            // Re-enumerate supported adapters and check permission with UsbManager.
+            connectFirstUsb(false);
         }
     };
 
@@ -154,6 +149,10 @@ public final class SerialLink {
         registerReceiver();
     }
 
+    public void clearListener(Listener owner) {
+        if (listener == owner) listener = null;
+    }
+
     public void setListener(Listener l) {
         this.listener = l;
         if (l != null) {
@@ -175,62 +174,247 @@ public final class SerialLink {
         f.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(usbReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            context.registerReceiver(usbReceiver, f, Context.RECEIVER_EXPORTED);
             context.registerReceiver(permissionReceiver, answer, Context.RECEIVER_NOT_EXPORTED);
         } else {
             context.registerReceiver(usbReceiver, f);
-            // No such flag before Android 13: only a sender signed with our key holds this permission.
             context.registerReceiver(permissionReceiver, answer, PERMISSION_INTERNAL, null);
         }
         receiverRegistered = true;
     }
 
-    public boolean isConnected() { return running && conn != null && epOut != null; }
+    // All route changes and Binder lifecycle events run on the control executor.
+    private volatile FytServiceClient.Port port;
+    private volatile boolean nativeReady, usbSelected, suspended;
+    private android.content.ServiceConnection binding;
+    private int probes;
+    private Runnable replyDeadline;
+
+    // Arm only on a requested F2. An idle dashboard must not keep the MCU awake.
+    private void expectDiag(FytServiceClient.Port source) {
+        if (port != source || suspended || closed || replyDeadline != null) return;
+        replyDeadline = new Runnable() {
+            @Override public void run() {
+                runOnControl(() -> {
+                    if (replyDeadline == this && source == port && !suspended)
+                        nativeOffline("FYT UART diagnostic timeout");
+                });
+            }
+        };
+        ui.postDelayed(replyDeadline, 5000);
+    }
+
+    private void cancelDeadline() {
+        if (replyDeadline != null) ui.removeCallbacks(replyDeadline);
+        replyDeadline = null;
+    }
+
+    private final Runnable probeTimer = () -> runOnControl(this::probe);
+
+    public boolean isUsbSelected() { return usbSelected; }
+    public boolean isNative() { return nativeReady; }
+    public boolean isConnected() { return nativeReady || (running && conn != null && epOut != null); }
+
+    public void connectPreferred() {
+        if (closed || suspended || isConnected()) return;
+        if (usbSelected) { connectFirstUsb(false); return; }
+        runOnControl(() -> {
+            if (binding == null && !usbSelected && !closed && !suspended) bindNative();
+        });
+    }
+
+    public void selectUsb(boolean usb) {
+        runOnControl(() -> {
+            if (closed || suspended) return;
+            cancelReconnect();
+            stopNative();
+            closeConnection();
+            usbSelected = usb;
+            postStatus(usb ? "Scanning USB-UART…" : "Checking FYT UART…", false);
+            if (usb) connectFirstUsbBlocking(true, false);
+            else bindNative();
+        });
+    }
+
+    public void suspendForUpdate() {
+        suspended = true;
+        invalidateWrites();
+        ui.removeCallbacks(probeTimer);
+        runOnControl(this::stopNative);
+    }
+
+    private void bindNative() {
+        postStatus("Checking FYT internal UART…", false);
+        binding = new android.content.ServiceConnection() {
+            public void onServiceConnected(android.content.ComponentName name, android.os.IBinder kit) {
+                runOnControl(() -> {
+                    if (binding != this || closed || suspended) return;
+                    try {
+                        port = new FytServiceClient.Port(kit, (source, payload) ->
+                                runOnControl(() -> received(source, payload)));
+                        probes = 0;
+                        probe();
+                    } catch (Exception unavailable) {
+                        nativeOffline("FYT module 8 unavailable");
+                    }
+                });
+            }
+            public void onServiceDisconnected(android.content.ComponentName name) {
+                runOnControl(() -> {
+                    if (binding == this) nativeOffline("FYT UART disconnected");
+                });
+            }
+            public void onBindingDied(android.content.ComponentName name) { onServiceDisconnected(name); }
+            public void onNullBinding(android.content.ComponentName name) { onServiceDisconnected(name); }
+        };
+        try {
+            Intent intent = new Intent().setClassName("com.syu.ms", "app.ToolkitService");
+            if (context.bindService(intent, binding, Context.BIND_AUTO_CREATE)) {
+                ui.postDelayed(probeTimer, 4000);
+                return;
+            }
+        } catch (RuntimeException ignored) {}
+        binding = null;
+        nativeOffline("FYT service unavailable");
+    }
+
+    private void stopNative() {
+        cancelDeadline();
+        ui.removeCallbacks(probeTimer);
+        nativeReady = false;
+        invalidateWrites();
+        if (port != null) port.close();
+        port = null;
+        if (binding != null) {
+            try { context.unbindService(binding); } catch (IllegalArgumentException ignored) {}
+            binding = null;
+        }
+    }
+
+    private void nativeOffline(String reason) {
+        stopNative();
+        postStatus(reason + " · Tap UART to retry or choose USB", false);
+    }
+
+    private void probe() {
+        ui.removeCallbacks(probeTimer);
+        if (closed || suspended || usbSelected || binding == null) return;
+        if (port == null || probes >= 3 || !port.write(NativeUart.request(OpenFytProtocol.cmdDiag()))) {
+            nativeOffline("No native F2 reply · Requires OpenFYT bridge firmware");
+            return;
+        }
+        probes++;
+        ui.postDelayed(probeTimer, 1500);
+    }
+
+    private void received(FytServiceClient.Port source, byte[] payload) {
+        if (source != port || suspended || closed) return;
+        boolean diag = OpenFytProtocol.decodeDiag(payload) != null;
+        if (diag) cancelDeadline();
+        if (!nativeReady) {
+            if (!diag) return;
+            nativeReady = true;
+            postStatus("FYT internal UART · OpenFYT bridge verified", true);
+        }
+        probes = 0;
+        ui.removeCallbacks(probeTimer);
+        int observed = epoch.current();
+        ui.post(() -> {
+            Listener l = listener;
+            if (l != null && source == port && !suspended && epoch.valid(observed)) l.onFrame(payload);
+        });
+    }
+
+    private boolean sendNative(FytServiceClient.Port source, byte[] frame, int observed,
+                               java.util.function.BooleanSupplier valid, Runnable failed) {
+        int[] data = NativeUart.request(frame);
+        if (data == null) return false;
+        try {
+            writer.execute(() -> {
+                if (!epoch.valid(observed) || source != port || !nativeReady || suspended) return;
+                if (valid != null && !valid.getAsBoolean()) {
+                    if (failed != null) ui.post(failed);
+                    return;
+                }
+                if (data.length == 5 && data[0] == 0xF7 && data[4] == 0xF2)
+                    runOnControl(() -> expectDiag(source));
+                if (!source.write(data)) {
+                    if (failed != null) ui.post(failed);
+                    runOnControl(() -> { if (port == source) nativeOffline("FYT UART write failed"); });
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException full) {
+            return false;
+        }
+    }
+    public String status() { return lastStatus; }
 
     public void connectFirstUsb() {
         connectFirstUsb(true);
     }
 
     public void connectFirstUsb(boolean allowPrompt) {
-        if (isConnected()) return;
-        autoReconnect = true;
-        runOnControl(() -> connectFirstUsbBlocking(allowPrompt));
+        connectFirstUsb(allowPrompt, false);
     }
 
-    private synchronized void connectFirstUsbBlocking(boolean allowPrompt) {
-        if (isConnected()) return;
-        cancelReconnect();
+    private void connectFirstUsb(boolean allowPrompt, boolean retry) {
+        if (closed || suspended || !usbSelected || isConnected()) return;
+        autoReconnect = true;
+        runOnControl(() -> connectFirstUsbBlocking(allowPrompt, retry));
+    }
+
+    private synchronized void connectFirstUsbBlocking(boolean allowPrompt, boolean retry) {
+        if (closed || suspended || !usbSelected || isConnected()) return;
+        if (retry) {
+            // Keep the attempt counter so a failing retry backs off instead of looping at 1 s.
+            ui.removeCallbacks(reconnectTask);
+            reconnectTask = null;
+        } else {
+            cancelReconnect();
+        }
         closeConnection();
         UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
         if (mgr == null) {
             postStatus("USB host unavailable", false);
+            scheduleReconnect();
             return;
         }
         Map<String, UsbDevice> devices = mgr.getDeviceList();
         if (devices == null) {
-            postStatus("No USB-UART adapter found (FYT service mode active)", false);
+            postStatus("No USB-UART adapter detected", false);
+            scheduleReconnect();
             return;
         }
         UsbDevice needsPerm = null;
+        boolean openFailed = false;
+        StringBuilder otherUsb = new StringBuilder();
         for (UsbDevice dev : devices.values()) {
-            if (!isSerial(dev)) continue;
+            if (!isSerial(dev)) {
+                if (otherUsb.length() < 48) {
+                    if (otherUsb.length() > 0) otherUsb.append(", ");
+                    otherUsb.append(String.format(java.util.Locale.US, "%04X:%04X",
+                            dev.getVendorId(), dev.getProductId()));
+                }
+                continue;
+            }
             if (mgr.hasPermission(dev)) {
                 if (openDevice(mgr, dev)) return;
+                openFailed = true;
             } else if (needsPerm == null) {
                 needsPerm = dev;
             }
         }
         if (needsPerm != null) {
             if (!allowPrompt) {
-                postStatus("USB-UART awaiting permission", false);
+                postStatus("USB permission required · Tap Retry USB-UART", false);
                 scheduleReconnect();
                 return;
             }
             postStatus("Requesting USB-UART permission…", false);
             Intent permIntent = new Intent(ACTION_USB_PERMISSION);
             permIntent.setPackage(context.getPackageName());
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
             try {
                 PendingIntent pi = PendingIntent.getBroadcast(context, 0, permIntent, flags);
                 mgr.requestPermission(needsPerm, pi);
@@ -240,7 +424,13 @@ public final class SerialLink {
             }
             return;
         }
-        postStatus("No USB-UART adapter found (FYT service mode active)", false);
+        if (openFailed) {
+            scheduleReconnect();
+            return;
+        }
+        postStatus(otherUsb.length() > 0
+                ? "No USB-UART adapter found (USB seen: " + otherUsb + ")"
+                : "No USB-UART adapter detected", false);
         scheduleReconnect();
     }
 
@@ -258,17 +448,14 @@ public final class SerialLink {
         reconnectTask = () -> {
             reconnectTask = null;
             if (!autoReconnect || closed || isConnected()) return;
-            connectFirstUsb(false);
-            scheduleReconnect();
+            connectFirstUsb(false, true);
         };
         ui.postDelayed(reconnectTask, delay);
     }
 
     /** Known bridge chips and CDC-ACM only: a USB stick or phone also has a bulk pair. */
     private static boolean isSerial(UsbDevice dev) {
-        int vid = dev.getVendorId();
-        if (vid == 0x10C4 || vid == 0x1A86 || vid == 0x0403) return true;
-        return cdcControl(dev) >= 0;
+        return CompanionHelpers.serialBridgeKind(dev.getVendorId(), cdcControl(dev) >= 0) != null;
     }
 
     private static UsbInterface cdcControlInterface(UsbDevice dev) {
@@ -298,8 +485,10 @@ public final class SerialLink {
                     else outEp = ep;
                 }
             }
-            boolean data = dev.getVendorId() == 0x10C4 || dev.getVendorId() == 0x1A86 || dev.getVendorId() == 0x0403
-                    || uif.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA;
+            int vid = dev.getVendorId();
+            boolean data = cdcCtrl == null
+                    ? CompanionHelpers.serialBridgeKind(vid, false) != null
+                    : uif.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA;
             if (data && inEp != null && outEp != null) {
                 UsbDeviceConnection c;
                 try {
@@ -308,12 +497,20 @@ public final class SerialLink {
                     postStatus("USB permission denied", false);
                     return false;
                 }
-                if (c != null && c.claimInterface(uif, true)) {
+                if (c == null) {
+                    postStatus("USB-UART open failed (device busy or revoked)", false);
+                    return false;
+                }
+                if (c.claimInterface(uif, true)) {
                     UsbInterface claimedCtrl = null;
                     if (cdcCtrl != null && cdcCtrl != uif && c.claimInterface(cdcCtrl, true)) {
                         claimedCtrl = cdcCtrl;
                     }
-                    configure115200(c, dev, uif);
+                    if ((cdcCtrl != null && claimedCtrl == null) || !configure115200(c, dev, uif)) {
+                        c.close();
+                        postStatus(chipLabel(dev) + " setup failed", false);
+                        return false;
+                    }
                     this.conn = c;
                     this.iface = uif;
                     this.ctrlIface = claimedCtrl;
@@ -322,54 +519,64 @@ public final class SerialLink {
                     this.activeDevice = dev;
                     this.running = true;
                     cancelReconnect();
-                    postStatus("USB-UART connected: " + chipLabel(dev.getVendorId()), true);
+                    postStatus("USB-UART connected: " + chipLabel(dev), true);
                     startReader();
                     return true;
                 }
-                if (c != null) c.close();
+                c.close();
+                postStatus("USB-UART claimInterface failed", false);
+                return false;
             }
         }
+        postStatus("USB-UART missing bulk endpoints", false);
         return false;
     }
 
-    private static String chipLabel(int vid) {
-        if (vid == 0x10C4) return "CP210x 115200";
-        if (vid == 0x1A86) return "CH340 115200";
-        if (vid == 0x0403) return "FTDI 115200";
-        return "CDC-ACM 115200";
+    private static String chipLabel(UsbDevice dev) {
+        String kind = CompanionHelpers.serialBridgeKind(dev.getVendorId(), cdcControl(dev) >= 0);
+        return (kind != null ? kind : "Serial") + " 115200";
     }
 
-    /** Configures 115200 8N1 for CP210x, CH340/CH341, FTDI, and CDC-ACM bridges. */
-    private static void configure115200(UsbDeviceConnection c, UsbDevice dev, UsbInterface uif) {
-        int vid = dev.getVendorId();
+    /** Configures 115200 8N1 for CP210x, CH340/CH341, FTDI, PL2303, and CDC-ACM (incl. CH9102/CH343) bridges. */
+    private static boolean configure115200(UsbDeviceConnection c, UsbDevice dev, UsbInterface uif) {
+        String kind = CompanionHelpers.serialBridgeKind(dev.getVendorId(), cdcControl(dev) >= 0);
         int ifId = uif.getId();
-        if (vid == 0x10C4) {
+        if ("CP210x".equals(kind)) {
             // Silicon Labs CP210x
-            c.controlTransfer(0x41, 0x00, 0x0001, ifId, null, 0, 200);
+            if (c.controlTransfer(0x41, 0x00, 0x0001, ifId, null, 0, 200) != 0) return false;
             byte[] baud = new byte[]{0x00, (byte) 0xC2, 0x01, 0x00};
-            c.controlTransfer(0x41, 0x1E, 0, ifId, baud, baud.length, 200);
-            c.controlTransfer(0x41, 0x03, 0x0800, ifId, null, 0, 200);
-            c.controlTransfer(0x41, 0x07, 0x0303, ifId, null, 0, 200);
-        } else if (vid == 0x1A86) {
-            // WCH CH340 / CH341
-            c.controlTransfer(0x40, 0xA1, 0, 0, null, 0, 200);
-            c.controlTransfer(0x40, 0x9A, 0x1312, 0xCC03, null, 0, 200);
-            c.controlTransfer(0x40, 0x9A, 0x0F2C, 0x0008, null, 0, 200);
-            c.controlTransfer(0x40, 0x9A, 0x2518, 0x00C3, null, 0, 200);
-            c.controlTransfer(0x40, 0xA4, 0x9F, 0, null, 0, 200);
-        } else if (vid == 0x0403) {
+            if (c.controlTransfer(0x41, 0x1E, 0, ifId, baud, baud.length, 200) != baud.length) return false;
+            if (c.controlTransfer(0x41, 0x03, 0x0800, ifId, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x41, 0x07, 0x0303, ifId, null, 0, 200) != 0) return false;
+        } else if ("FTDI".equals(kind)) {
             // FTDI FT232R / FT2232 / FT231X
-            c.controlTransfer(0x40, 0x00, 0x0000, ifId + 1, null, 0, 200);
-            c.controlTransfer(0x40, 0x04, 0x0008, ifId + 1, null, 0, 200);
-            c.controlTransfer(0x40, 0x03, 0x001A, ifId + 1, null, 0, 200);
-            c.controlTransfer(0x40, 0x01, 0x0303, ifId + 1, null, 0, 200);
+            if (c.controlTransfer(0x40, 0x00, 0x0000, ifId + 1, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x04, 0x0008, ifId + 1, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x03, 0x001A, ifId + 1, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x01, 0x0303, ifId + 1, null, 0, 200) != 0) return false;
+        } else if ("CH340".equals(kind)) {
+            // WCH CH340 / CH341 (legacy vendor protocol)
+            if (c.controlTransfer(0x40, 0xA1, 0, 0, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x9A, 0x1312, 0xCC03, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x9A, 0x0F2C, 0x0008, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x9A, 0x2518, 0x00C3, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0xA4, 0x9F, 0, null, 0, 200) != 0) return false;
+        } else if ("PL2303".equals(kind)) {
+            // Prolific PL2303 / PL2303HX
+            byte[] lineCoding = new byte[]{0x00, (byte) 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08};
+            if (c.controlTransfer(0x40, 0x01, 0x0000, 0x0001, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x01, 0x0001, 0x0000, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x40, 0x01, 0x0002, 0x0044, null, 0, 200) != 0) return false;
+            if (c.controlTransfer(0x21, 0x20, 0, 0, lineCoding, lineCoding.length, 200) != lineCoding.length) return false;
+            if (c.controlTransfer(0x21, 0x22, 0x03, 0, null, 0, 200) != 0) return false;
         } else {
-            // CDC-ACM line coding 115200 8N1, addressed to the control interface
+            // CDC-ACM line coding 115200 8N1 (incl. CH9102/CH343/RP2040/STM32), addressed to the control interface
             ifId = Math.max(0, cdcControl(dev));
             byte[] lineCoding = new byte[]{0x00, (byte) 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08};
-            c.controlTransfer(0x21, 0x20, 0, ifId, lineCoding, lineCoding.length, 200);
-            c.controlTransfer(0x21, 0x22, 0x03, ifId, null, 0, 200);
+            if (c.controlTransfer(0x21, 0x20, 0, ifId, lineCoding, lineCoding.length, 200) != lineCoding.length) return false;
+            if (c.controlTransfer(0x21, 0x22, 0x03, ifId, null, 0, 200) != 0) return false;
         }
+        return true;
     }
 
     /** Returns queue admission only. A matching MCU response is required for confirmation. */
@@ -394,7 +601,10 @@ public final class SerialLink {
     }
 
     boolean send(byte[] framed, java.util.function.BooleanSupplier valid, Runnable failed) {
+        if (suspended || closed) return false;
         int observed = epoch.current();
+        FytServiceClient.Port source = port;
+        if (source != null && nativeReady) return sendNative(source, framed, observed, valid, failed);
         UsbDeviceConnection c = conn;
         UsbEndpoint out = epOut;
         if (!running || c == null || out == null || !epoch.valid(observed)) return false;
@@ -409,7 +619,10 @@ public final class SerialLink {
                     } catch (RuntimeException detached) {
                         written = -1;
                     }
-                    if (written != framed.length && failed != null) ui.post(failed);
+                    if (written != framed.length) {
+                        if (failed != null) ui.post(failed);
+                        recoverConnection(c, "USB-UART write failed");
+                    }
                 } else if (epoch.valid(observed) && failed != null) {
                     ui.post(failed);
                 }
@@ -420,19 +633,31 @@ public final class SerialLink {
         }
     }
 
+    private void recoverConnection(UsbDeviceConnection failed, String reason) {
+        runOnControl(() -> {
+            if (closed || conn != failed) return;
+            closeConnection();
+            postStatus(reason, false);
+            scheduleReconnect();
+        });
+    }
+
     private void startReader() {
         UsbDeviceConnection c = conn;
         UsbEndpoint in = epIn;
         UsbDevice dev = activeDevice;
-        int observed = epoch.current();
         reader = new Thread(() -> {
             byte[] buf = new byte[512];
             ByteArrayOutputStream acc = new ByteArrayOutputStream();
             while (running && c == conn) {
+                // Bind each read to the epoch it started in. An invalidation drops this batch,
+                // but the next read picks up the new epoch and keeps receiving on the open link.
+                int readEpoch = epoch.current();
                 int n;
                 try {
                     n = c.bulkTransfer(in, buf, buf.length, 150);
                 } catch (RuntimeException detached) {
+                    recoverConnection(c, "USB-UART read failed");
                     break;
                 }
                 if (n > 0) {
@@ -453,7 +678,7 @@ public final class SerialLink {
                     for (byte[] p : res.payloads) {
                         ui.post(() -> {
                             Listener l = listener;
-                            if (l != null && running && c == conn && epoch.valid(observed)) l.onFrame(p);
+                            if (l != null && running && c == conn && epoch.valid(readEpoch)) l.onFrame(p);
                         });
                     }
                 }
@@ -468,7 +693,7 @@ public final class SerialLink {
         running = false;
         writer.getQueue().clear();
         lastConnected = false;
-        lastStatus = "USB-UART: Idle";
+        lastStatus = "UART idle";
         Thread r = reader;
         reader = null;
         if (r != null) {
@@ -500,10 +725,10 @@ public final class SerialLink {
             if (sharedHandle) {
                 if (sharedInstance == this) {
                     sharedRefs = CompanionHelpers.nextRefs(sharedRefs, false);
-                    if (sharedRefs <= 0) {
-                        sharedRefs = 0;
-                        sharedInstance = null;
-                    }
+                    // Another owner still holds the link: release this reference only.
+                    if (sharedRefs > 0) return;
+                    sharedRefs = 0;
+                    sharedInstance = null;
                 }
             }
             closed = true;
@@ -516,7 +741,9 @@ public final class SerialLink {
             }
         }
         writer.getQueue().clear();
-        runOnControl(this::closeConnection);
+        runOnControl(() -> { stopNative(); closeConnection(); });
+        control.shutdown();
+        writer.shutdown();
     }
 
     private void postStatus(String msg, boolean ok) {
