@@ -5,7 +5,7 @@ import java.util.Arrays;
 /** Passive WK2 observations outside the guided trial scores. Only compare bits
  * within a single frame. Vendor callbacks may be cached, local or reordered. */
 final class Wk2Observations {
-    private static final int[] CODES = {195, 196, 197, 353, 354, 369, 397, 398, 490, 524};
+    private static final int[] CODES = {195, 196, 197, 227, 353, 354, 369, 388, 397, 398, 490, 524};
     static int[] subscriptions() { return CODES.clone(); }
     private final int[] callbacks = new int[CODES.length];
     private final int[] last = new int[CODES.length];
@@ -22,7 +22,13 @@ final class Wk2Observations {
     }
 
     void callback(int code, int value) {
-        int max = code == 197 ? 0xFFFFFF : code == 195 || code == 196 || code == 369 ? 65535 : code == 490 ? 255 : 1;
+        int max;
+        switch (code) {
+            case 197: max = 0xFFFFFF; break;
+            case 195: case 196: case 227: case 369: case 388: max = 65535; break;
+            case 490: max = 255; break;
+            default: max = 1;
+        }
         if (value < 0 || value > max) return;
         int i = Arrays.binarySearch(CODES, code);
         if (i < 0) return;
@@ -65,7 +71,8 @@ final class Wk2Observations {
         StringBuilder s = new StringBuilder();
         if (frames28 > 0) s.append("\n28 · Frames ").append(frames28)
                 .append(" · Last raw speed (369/1031) ").append(speed)
-                .append(" · RPM (1032) ").append(rpm);
+                .append(" · RPM (1032) ").append(rpm)
+                .append("\nVendor G-force screen · 369 in km/h · scale unverified on vehicle");
         if (frames33 > 0) s.append("\n33 · Frames ").append(frames33).append(" · Last ").append(last33)
                 .append(" · WK2 units unknown");
         if (frames524 > 0) s.append("\n40 70 · Frames with P3 ").append(frames524)
@@ -83,6 +90,9 @@ final class Wk2Observations {
             if (callbacks[i] == 0) continue;
             s.append("\nSYU ").append(CODES[i]).append(" · Callbacks ").append(callbacks[i])
                     .append(" · Last ").append(last[i]);
+            if (CODES[i] == 227) s.append(" · ").append(Wk2Telemetry.steering227(last[i]));
+            if (CODES[i] == 388) s.append(" · Race cooldown ambient ").append(Wk2Telemetry.ambient388(last[i]));
+            if (CODES[i] == 369) s.append(" km/h (vendor display)");
         }
         return s.toString();
     }

@@ -23,7 +23,7 @@ final class SyuDiscovery {
     private final Map<Integer, Slot> slots = new TreeMap<>();
     private Integer profile;
     private final Wk2Observations observations = new Wk2Observations();
-    private String nestedKey, nestedSetting, status490, panel;
+    private String nestedKey, nestedSetting, status490, ac416, panel;
     private final Decoder33 trip = new Decoder33();
     private final MotionCorrelation motion = new MotionCorrelation(512);
 
@@ -34,6 +34,8 @@ final class SyuDiscovery {
             motion.frame(time, frame);
             return;
         }
+        String ac = VendorFields.ac416(profile, frame);
+        if (ac != null) ac416 = ac;
         String status = VendorFields.status490(profile, frame);
         if (status != null) status490 = status;
         int base = profile & 0xFFFF, variant = profile >>> 16;
@@ -68,7 +70,7 @@ final class SyuDiscovery {
         motion.reset();
         observations.reset();
         profile = null;
-        nestedKey = nestedSetting = status490 = panel = null;
+        nestedKey = nestedSetting = status490 = ac416 = panel = null;
         trip.reset();
         slots.clear();
     }
@@ -110,8 +112,9 @@ final class SyuDiscovery {
                 .append(profile == null ? "unknown" : profile.toString())
                 .append("\nRaw integers · first 16 slots per callback\nBaseline → latest · changes");
         out.append(trip.summary424());
-        if (nestedKey != null || nestedSetting != null || status490 != null || panel != null) {
+        if (nestedKey != null || nestedSetting != null || status490 != null || ac416 != null || panel != null) {
             out.append("\n\nLast decoder fields · inferred from frames");
+            if (ac416 != null) out.append('\n').append(ac416);
             if (panel != null) out.append('\n').append(panel);
             if (status490 != null) out.append('\n').append(status490);
             if (nestedKey != null) out.append('\n').append(nestedKey);

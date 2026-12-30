@@ -874,6 +874,7 @@ public final class CompanionTests {
         for (int profile : new int[]{334,139,139+(7<<16),Wk2Reports.WK2,0}) {
             discovery.accept(0,1000,new int[]{profile});
             new DecoderStream().accept(packets, f -> discovery.frame(1,f));
+            observeFrame(discovery, 0x5D, 0, 3);
             String s = discovery.summary();
             assert s.contains("20 P0=5C") == (profile == 334);
             assert s.contains("233=1") == (profile == 334);
@@ -882,6 +883,10 @@ public final class CompanionTests {
     }
 
     private static void observeFrame(SyuDiscovery live, int type, int... data) {
+        live.frame(0, vendorFrame(type, data));
+    }
+
+    private static byte[] vendorFrame(int type, int... data) {
         byte[] frame = new byte[data.length + 4];
         frame[0] = 46;
         frame[1] = (byte)type;
@@ -892,7 +897,7 @@ public final class CompanionTests {
             sum += data[i];
         }
         frame[frame.length-1] = (byte)~sum;
-        live.frame(0, frame);
+        return frame;
     }
 
     private static void frame33AndPanel() {
@@ -1041,11 +1046,17 @@ public final class CompanionTests {
         for (int id : new int[]{2883958,4981110,2687350,374+(62<<16),160,160+(6<<16),0}) {
             discovery.accept(0,1000,new int[]{id});
             new DecoderStream().accept(packets, f -> discovery.frame(1,f));
+            observeFrame(discovery, 0x5D, 0, 3);
             String summary = discovery.summary();
+            assert summary.contains("416=3 · 16 Auto") == (id == 2883958 || id == 4981110) : summary;
             assert summary.contains("Ford door keypad · 490=1") == (id == 2883958 || id == 4981110) : summary;
             assert summary.contains("490=2 · High") == (id == 160) : summary;
         }
         discovery.accept(0,1000,new int[]{2883958});
+        observeFrame(discovery, 0x5D, 0);
+        assert !discovery.summary().contains("416=");
+        observeFrame(discovery, 0x5D, 0, 255);
+        assert discovery.summary().contains("416=255 · code 255");
         discovery.frame(2, new byte[]{46,76,1,1,0});
         assert !discovery.summary().contains("490=");
     }
@@ -1144,7 +1155,7 @@ public final class CompanionTests {
         assert fields.contains("290=1 291=1") && fields.contains("298=1 299=11 385=2 418=10 419=1");
         assert fields.contains("Setting 16 · 01 02 03") && fields.contains("Setting 32 · FF");
         assert fields.contains("281=65534 282=258") && fields.contains("283=3 284=256 300=255");
-        assert fields.contains("Steering -91°") && fields.contains("Coolant 161 °F") && fields.contains("Battery 14.6 V");
+        assert fields.contains("Steering -91° left") && fields.contains("Coolant 161 °F") && fields.contains("Battery 14.6 V");
         assert fields.contains("Oil pressure 19.1 psi") && fields.contains("Intake 53 °F");
         assert fields.contains("227=65445") && fields.contains("238=146 301=32861") && fields.contains("395=32768");
         assert fields.contains("343=255 344=256") && fields.contains("347=1024");
@@ -1592,7 +1603,16 @@ public final class CompanionTests {
         java.util.Set<Integer> codes = new java.util.HashSet<>();
         for (int code : SyuDiscovery.subscriptions()) assert codes.add(code);
         for (int code : new int[]{195,196,197,353,354,397,398,490,524}) assert codes.contains(code);
-        assert codes.contains(369);
+        assert codes.contains(369) && codes.contains(227) && codes.contains(388);
+        assert Wk2Telemetry.steering227(0).equals("Steering 0°");
+        assert Wk2Telemetry.steering227(32768).equals("Steering -32768° left");
+        assert Wk2Telemetry.ambient388(256).equals("Unavailable");
+        assert Wk2Telemetry.ambient388(333).equals("37 °F");
+        live.accept(0L, 1000, new int[]{Wk2Reports.WK2});
+        live.accept(0L, 388, new int[]{79});
+        live.accept(0L, 227, new int[]{90});
+        assert live.summary().contains("Race cooldown ambient -0.5 °C");
+        assert live.summary().contains("Steering 90° right");
         live.accept(0L, 1000, new int[]{Wk2Reports.WK2});
         observeFrame(live,0x28,0x34,0x80,0x56,0x12);
         assert live.summary().contains("Last raw speed (369/1031) 32820 · RPM (1032) 4694");
@@ -1606,9 +1626,17 @@ public final class CompanionTests {
         int[] packet = {46,40,4,52,128,86,18,183};
         new DecoderStream().accept(packet, log::frame);
         assert log.snapshot()[2].contains("\"369\":32820,\"1031\":32820,\"1032\":4694");
+        log.frame(vendorFrame(0x27,77,1));
+        log.frame(vendorFrame(0x27,0,1));
+        assert log.snapshot()[3].contains("\"388\":333") && !log.snapshot()[4].contains("wk2_layout");
+        int[] gauge = new int[23];
+        gauge[0] = 255;
+        gauge[1] = 165;
+        log.frame(vendorFrame(0x52, gauge));
+        assert log.snapshot()[5].contains("\"227\":65445");
         log.callback(1000, new int[]{374});
         new DecoderStream().accept(packet, log::frame);
-        assert !log.snapshot()[4].contains("wk2_layout");
+        assert !log.snapshot()[7].contains("wk2_layout");
         live.accept(0L,1000,new int[]{374});
         assert !live.summary().contains("Last raw speed");
         assert codes.contains(1031) && codes.contains(1032) && codes.contains(1019);

@@ -56,6 +56,19 @@ final class Wk2Telemetry {
         return code == 0 ? "unlocked" : code == 1 ? "engaged" : "code " + code;
     }
 
+    static String steering227(int raw) {
+        int angle = (short) raw;
+        return "Steering " + angle + "°" + (angle < 0 ? " left" : angle > 0 ? " right" : "");
+    }
+
+    // PAJeepRaceCoolDown uses a different Celsius offset from the main climate screen.
+    static String ambient388(int packed) {
+        int t = packed & 255;
+        if (t == 0) return "Unavailable";
+        return (packed >> 8) == 1 ? (t - 40) + " °F"
+                : String.format(Locale.US, "%.1f °C", (t - 80) / 2.0);
+    }
+
     static String gauges(int type, byte[] f) {
         switch (type) {
             case 0x17:
@@ -70,7 +83,7 @@ final class Wk2Telemetry {
                         + " / " + pressure(word(f, 2), u(f, 4), "psi");
             case 0x52:
                 int boost = word(f, 15), oil = word(f, 10);
-                return "Steering " + (short) word(f, 0) + "° · " + DRIVE[u(f, 2) >> 5]
+                return steering227(word(f, 0)) + " · " + DRIVE[u(f, 2) >> 5]
                         + " · Suspension " + option(HEIGHT, u(f, 3) >> 4) + " · Terrain " + option(TERRAIN, u(f, 3) & 15)
                         + "\nFront locker " + locker((u(f, 2) >> 1) & 3) + " · Rear locker " + locker((u(f, 2) >> 3) & 3)
                         + " · Sway bar " + ((u(f, 2) & 1) == 0 ? "disconnected" : "connected")

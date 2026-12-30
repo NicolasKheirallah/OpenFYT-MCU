@@ -31,7 +31,7 @@ public final class FytServiceClient implements ServiceConnection {
     public static final int CMD_MCU_UPDATE = 27;
     public static final int[] ROUTE_B_ARGS = new int[]{3, 0, 0};
 
-    private static final int[] MAIN_CODES = new int[]{0, 1, 2, 12, 34, 41, 46, 51};
+    private static final int[] MAIN_CODES = new int[]{0, 1, 2, 12, 34, 41, 46, 51, 114, 115};
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     public interface Listener {
@@ -239,6 +239,14 @@ public final class FytServiceClient implements ServiceConnection {
                 int[] ints = in.createIntArray();
                 float[] floats = in.createFloatArray();
                 String[] strs = in.createStringArray();
+                if (code == 114 || code == 115) {
+                    // DeviceTest reads only the first integer. No physical scale is specified.
+                    if (ints != null && ints.length > 0) {
+                        String value = Integer.toString(ints[0]);
+                        ui.post(() -> { if (generation == g) listener.onMainSignal(code, value); });
+                    }
+                    return true;
+                }
                 if (code == 34) {
                     String ver = CompanionHelpers.extractMcuVersion(strs);
                     if (ver != null) {
@@ -261,7 +269,12 @@ public final class FytServiceClient implements ServiceConnection {
         };
         for (int code : MAIN_CODES) {
             if (generation != g) break;
-            register(service, cb, code, true);
+            try {
+                register(service, cb, code, true);
+            } catch (RemoteException | RuntimeException unavailable) {
+                if (code == 114 || code == 115) continue;
+                throw unavailable;
+            }
             cleanup.add(() -> { try { register(service, cb, code, false); } catch (Exception ignored) {} });
         }
         if (generation == g && !receivedMcuVersion) {

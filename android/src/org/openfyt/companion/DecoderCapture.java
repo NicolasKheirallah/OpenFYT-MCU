@@ -77,7 +77,12 @@ final class DecoderCapture {
             fields.append('"').append(code).append("\":").append(value);
         };
         Wk2Reports.extract(frame, append);
-        // Keep these out of guided scoring. Other profiles reuse both layouts.
+        // Keep these out of guided scoring. Other profiles reuse these layouts.
+        // Zero temperature follows a separate service path without a 388 update.
+        if (wk2() && frame.length == 6 && frame[1] == 0x27 && frame[3] != 0)
+            append.accept(388, Wk2Motion.littleEndian(frame, 3));
+        if (wk2() && frame.length >= 27 && frame[1] == 0x52)
+            append.accept(227, Wk2Vehicle.word(frame, 0));
         if (wk2() && frame.length == 8 && frame[1] == 0x28) {
             int speed = Wk2Motion.littleEndian(frame, 3);
             append.accept(369, speed);

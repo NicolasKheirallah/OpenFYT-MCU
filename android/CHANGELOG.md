@@ -4,6 +4,9 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 
 ## Unreleased
 
+- Added optional main-module 114/115 raw voltage and current readings to dashboard diagnostics. Clear readings on disconnect.
+- Show vendor steering direction for 227 and race-cooldown temperature for 388. Export WK2 frame candidates separately from callbacks. Document the 369 km/h label without altering calibration. Decode 416 choices only on supported PA Ford profiles.
+
 - Show 514–521 in discovery on panel-enabled base 374 profiles, including Grand Cherokee 786806 and 852342. Clear 524 when P3 is absent. Treat track FFFF in frame 43 as unavailable and hide both clocks.
 
 - Reject the standard Android debug alias and certificate name in release builds. Pass signing passwords through environment variables. Added a disposable-key release test that verifies the APK signer and embedded update key.

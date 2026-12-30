@@ -21,7 +21,7 @@ layouts. A decoded value alone does not demonstrate a live SYU callback.
 | 17, 4D, 4E, 4F | Amplifier, vehicle attitude, tire targets and camera flags |
 | 21, 27, 51 | Front climate, outside temperature and rear climate |
 | 22, 23, 24 | Rear and front parking levels, doors. Level 10 is the fallback. No distance units. |
-| 28 | P0–1 → 369 and 1031 (raw speed), P2–3 → 1032 (RPM). Both words unsigned little-endian. |
+| 28 | P0–1 → 369 and 1031 (raw speed), P2–3 → 1032 (RPM). Both words unsigned little-endian. Vendor 369 display uses km/h. |
 | 29 | Signed little-endian steering. Check centre, direction and physical scale independently. |
 | 33 | P0–1 → 195, P2–3 → 196, P4–6 → 197, unsigned big-endian. WK2 units unknown. |
 | 40 | [Settings decoder](../android/src/org/openfyt/companion/Wk2Settings.java) for 00–03, 10, 20, 21, 30, 40, 41, 50, 51, 60, 70, 80, 90, A0, A1, B0, C0, D0, E0 |
@@ -55,8 +55,10 @@ for length checks and unit conversions.
 
 | SYU | Source | Current evidence |
 | --- | --- | --- |
+| 227 | 52 P0–1 | Signed big-endian degrees. Vendor labels negative left and positive right. |
+| 388 | 27 P0–1 | [Race cooldown ambient](chrisuthe-analysis.md#factory-diagnostics-and-display-conventions). P0 zero suppresses publication. |
 | 370 | 40 C0 P3 | [Brake-service message](chrisuthe-analysis.md#brake-service-and-periodic-5c-evidence). WK2 vendor registration confirmed, live publication unverified. |
-| 416 | 5D P1 | Shared selector excluded on WK2 |
+| 416 | 5D P1 | A/C selector on PA Ford variants 44–61 and 65–76. Excluded on WK2. |
 | 514–521 | 40 70 P2 bits 7–0 | [Panel](chrisuthe-analysis.md#full-lijun-application-and-system-package-review) hidden on 2687350 and 5308790, shown on Grand Cherokee 786806 and 852342 |
 | 522 | 40 80 P2 bit 7 | Vendor hybrid label Max Regeneration |
 | 523 | 40 80 P2 bit 6 | Vendor E-Save, 0 Battery Save, 1 Battery Charge |

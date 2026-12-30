@@ -390,3 +390,51 @@ Additional checks covered the November 2022 L6315 container, October
 2025 and January 2026 NOR binaries and checksum-checked HEX records,
 and June 2025 and July 2026 SHTU updates. None contained literal 2E 5C,
 2E 33 07 or 2E 40 04 70. These searches cannot exclude dynamic parsing.
+
+## Recursive firmware review
+
+The August 2026 6318_1.zip payload yielded 23 partitions. SHA-256 matched
+the manifest for every reconstructed image. The six EROFS filesystems
+were odm, product, system, system_ext, vendor and vendor_dlkm. The first
+product extraction stopped on case-colliding notification names. The
+full verification and retry succeeded. Both Arcturus.ogg and arcturus.ogg
+were read separately from the image and identified as Ogg audio.
+
+The review traversed the boot and vendor_boot LZ4 ramdisks, 27 APEX
+payload filesystems, nested APKs, JARs, skins and 143 Chromium resource
+packs. The September LiJun AllAppUpdateA13.bin and companion configuration
+archives were also traversed. File signatures identified ZIP containers
+including cabinet.data and Can_Back.ogg. The latter holds two WebP assets
+and can_1573316.xml for a different profile. The four launcher skins share
+identical DEX content. A byte sequence resembling profile 2687350 alone
+does not establish a handler.
+
+Four encrypted resource ZIPs inside AllAppUpdateA13.bin could be listed
+but their 6,031 entries could not be read with the available access.
+They are res_doublecamera.ogg, res_fourcamera2.ogg and the two res_bt.ogg
+files under core_ogg and core_ogg/UI1. No standalone decoder-box firmware
+or new WK2 mapping for 5C, 195–197, 354, 397, 398, 490 or 524 was confirmed
+in the readable files. The scan does not rule out code constructing frames
+at runtime or data in unrecognized proprietary formats.
+
+### Factory diagnostics and display conventions
+
+- system/priv-app/DeviceTest/DeviceTest.apk contains
+  com.DeviceTest.CanbusTestActivity. It enables module 7 callback 1019 and
+  main module 0 callbacks 114 and 115. Its main listener uses the first
+  integer for voltage and current respectively, with no stated scale.
+  OpenFYT subscribes passively. The factory activity also changes the
+  selected profile and transmits test data. OpenFYT does neither.
+- PAJeepGForceAct writes 369 directly to tv_text5. All six
+  layout_0374_pa_jeep_g_force.xml variants pair this field with km/h.
+  The same activity labels 227 as negative left, zero neutral or positive
+  right. This applies to the signed big-endian word at 52 P0–1. It does
+  not determine the physical calibration of the separate 29 overlay.
+- The 2025 i0.sc and 2026 k0.rc handlers for 27 send nonzero P0 plus
+  P1 shifted left eight bits to 388 on variant 41. Zero P0 takes a
+  separate unavailable path. PAJeepRaceCoolDown uses P0 minus 40 °F
+  when P1 is 1 and (P0 minus 80) / 2 °C otherwise. The main climate
+  path uses (P0 minus 79) / 2 °C. Both conventions are preserved.
+- Activity_374_Other and AdapterCarInfo index 416 directly on base 374
+  variants 44–61 and 65–76. Values 0–4 display 14 Hand, 14 Auto,
+  16 Hand, 16 Auto and 18 Hand. WK2 retains the raw 5D P1 value.

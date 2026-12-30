@@ -10,11 +10,23 @@ final class VendorFields {
 
     private static String state(int bit) { return bit == 1 ? "on" : "off"; }
 
+    private static boolean paFord(int profile) {
+        int variant = profile >>> 16;
+        return (profile & 65535) == 374 && ((variant >= 44 && variant <= 61) || (variant >= 65 && variant <= 76));
+    }
+
+    static String ac416(int profile, byte[] f) {
+        if (!paFord(profile) || f[1] != 0x5D || f.length < 6) return null;
+        int value = u(f,1);
+        return "5D · Ford A/C selector · 416=" + value + " · "
+                + option(value, "14 Hand", "14 Auto", "16 Hand", "16 Auto", "18 Hand");
+    }
+
     // Only the base-374 Ford entries routed to PAFordAllIndexActi and the
     // base-160 variants listed by ConstGolf.isRZCGolf in the 2026 build.
     static String status490(int profile, byte[] f) {
         int base = profile & 65535, variant = profile >>> 16;
-        if (base == 374 && ((variant >= 44 && variant <= 61) || (variant >= 65 && variant <= 76))
+        if (paFord(profile)
                 && f[1] == 0x4C && f.length >= 5) {
             int value = u(f,0);
             String message;

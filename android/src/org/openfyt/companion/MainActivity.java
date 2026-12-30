@@ -1863,6 +1863,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onFytStatus(String status, boolean connected) {
         if (!connected) {
+            dashboardScreen.clearMainSignals();
             closeGps();
             dashboardMotion.disconnect();
             motionRefresh.run();

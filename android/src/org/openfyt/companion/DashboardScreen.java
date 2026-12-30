@@ -405,6 +405,10 @@ public final class DashboardScreen {
         rebuildRawDiag();
     }
 
+    void clearMainSignals() {
+        mainSignals.clear();
+    }
+
     public void updateMainSignal(int code, String value) {
         mainSignals.put(code, value);
         rebuildRawDiag();
@@ -557,6 +561,8 @@ public final class DashboardScreen {
             if (raw.length() > 0 && raw.charAt(raw.length() - 1) != '\n') raw.append('\n');
             raw.append("FYT Main Signals:");
             for (Map.Entry<Integer, String> e : mainSignals.entrySet()) {
+                if (e.getKey() == 114) raw.append("\nDeviceTest voltage (raw)");
+                if (e.getKey() == 115) raw.append("\nDeviceTest current (raw)");
                 raw.append(' ').append(e.getKey()).append('=').append(e.getValue());
             }
         }

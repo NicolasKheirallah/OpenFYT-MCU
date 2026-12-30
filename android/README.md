@@ -219,7 +219,16 @@ negative means left and positive means right. The display preserves the
 measured center offset. Readings clear on FYT disconnect and can remain
 unchanged when traffic stops while connected.
 
+Dashboard raw diagnostics show FYT main-module 114 and 115 as DeviceTest
+voltage and current when available. Their units are unverified.
+
 #### SYU signal discovery and motion correlation
+
+The Jeep G-force screen labels 369 in km/h. Road calibration remains
+independent. WK2 discovery shows steering direction for 227 and the race
+cooldown screen’s ambient temperature for 388. Its Celsius reading is
+0.5 °C lower than the main climate screen by vendor convention.
+PA Ford variants 44–61 and 65–76 show the vendor A/C choices for 416.
 
 WK2 discovery and individual recording reports count frame 33 and panel 40 70
 observations separately from direct callbacks 195–197 and 524. The three
@@ -486,7 +495,7 @@ vehicle identifiers and text. Review exports before sharing.
 - `chunk` holds the original 1019 integer array, including noise and partial
   frames. A `frame` row records the complete checksum-valid hex, including
   header and checksum, after the chunk that completed it.
-- `wk2_layout` includes some candidates with an unknown profile. Candidates 195–197, 369, 524 and 1031–1032 require profile 2687350 and complete fields.
+- `wk2_layout` includes some candidates with an unknown profile. Candidates 195–197, 227, 369, 388, 524 and 1031–1032 require profile 2687350 and complete fields.
   Restrict WK2 analysis to profile 2687350. Compare 40 C0 P3 with 370,
   40 80 P2 bits 7 and 6 with 522 and 523, 40 70 P2 with 514–521, and
   5D P1 with 416. P0 is the first payload byte.
