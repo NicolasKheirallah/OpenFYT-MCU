@@ -15,6 +15,12 @@
 #ifndef OPENFYT_AMP_CYCLE_BACKOFF_MS
 #define OPENFYT_AMP_CYCLE_BACKOFF_MS 30000u
 #endif
+#ifndef OPENFYT_DSP_GATE
+#define OPENFYT_DSP_GATE 0
+#endif
+#ifndef OPENFYT_DSP_ROUTE_GRACE_MS
+#define OPENFYT_DSP_ROUTE_GRACE_MS 1500u
+#endif
 
 /* Head-unit controller logic without hardware access. The board calls core_byte for
  * host bytes, core_bus for vehicle-adapter bytes, and core_tick once per millisecond,
@@ -234,7 +240,7 @@ typedef struct {
 enum { QUIET_NONE, QUIET_DEBUG, QUIET_POWER, QUIET_HOST, QUIET_START, QUIET_TEMP, QUIET_SOURCE, QUIET_PULSE, QUIET_REVERSE, QUIET_DIP };
 enum { AMP_IS_OFF, AMP_PENDING, AMP_WARMING, AMP_IS_ON, AMP_STOPPING, AMP_INHIBITED };
 /* Mutes that have no bit of their own in mute_reason, where they count as the unmute lag or reverse. */
-enum { MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
+enum { MORE_DSP=1, MORE_SOURCE=2, MORE_REVERSE_LAG=4, MORE_BUZZER=8 };
 
 enum { IPM_STATES=11 };
 /* What the settings amount to. power_refresh works it out when they change. */
@@ -301,7 +307,10 @@ typedef struct {
     uint8_t mute_reason, mute_more, beep_more;
     bool beep_off;
     bool warm;                                  /* The host kept its power since the amplifier was last on. */
-    uint8_t gm_telemetry;                       /* 0 disabled, 1..4 volatile heartbeat phase. */
+    bool amp_fault;                             /* Supply/ADC fault: hold PB6 muted until the host re-arms. */
+    uint32_t gm_beat_at;
+    uint8_t gm_ack_mode;
+    uint8_t gm_telemetry;                       /* 0 off, 1..4 full, 5..8 reduced, 9 immediate, 10/11 periodic pending/armed. */
     bool native_reply, native_tap;              /* FYT module 8 callback routing, never persisted. */
     bool resting;                               /* Asleep and nothing changed in this tick. */
     bool steady, bus_clear, booted, saved, save_outstanding;

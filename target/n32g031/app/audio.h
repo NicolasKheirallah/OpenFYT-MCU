@@ -25,5 +25,9 @@ void audio_record(Core *c);
 enum { AUDIO_DIAG=12, AUDIO_TRACE=9+TRACE_MAX*6, AUDIO_STATS=34 };
 void audio_diag(const Core *c, uint8_t out[AUDIO_DIAG]);
 void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]);
+#if OPENFYT_DSP_GATE
+/* Low two bits of the F2 mute_more high nibble when the DSP gate is built. */
+uint8_t audio_dsp_diag(const Core *c);
+#endif
 void audio_clear(Core *c);
 #endif

@@ -44,7 +44,8 @@ AUDIO_FLAGS = ('user_muted', 'waiting_host', 'pa13_released', 'host_silent', 'be
 AMP_PHASES = ('off', 'pending', 'warming', 'on', 'stopping', 'inhibited')
 PA13_CAUSES = ('clear', 'debug', 'power_or_dip', 'host', 'startup', 'temporary', 'source',
                'pulse', 'reverse', 'dip_recovery')
-MUTE_MORE = ('gain_change', 'source_change', 'reverse_lag', 'buzzer_active')
+MUTE_MORE = ('dsp_gate', 'source_change', 'reverse_lag', 'buzzer_active')
+DSP_STATES = ('held', 'settling', 'ready', 'route_lost')
 PINS = ('low', 'high', 'released')
 POWER = ('off', 'supply', 'host', 'run', 'ask', 'confirm', 'settle', 'suspend', 'sleep', 'deep', 'wake')
 SAVES = ('clean', 'pending', 'save_failed')
@@ -164,6 +165,9 @@ def audio_diag(payload):
             label(payload[66], PA13_CAUSES), label(payload[67], SAVES))
     if len(payload) >= 70:
         text += ' more=%s' % bits(payload[69], MUTE_MORE)
+        dsp = (payload[69] >> 4) & 3
+        if dsp or (payload[69] & 1):
+            text += ' dsp_state=%s' % DSP_STATES[dsp]
     return text + ')'
 
 
@@ -247,10 +251,14 @@ def why_silent(payload):
     if cause & 8:
         text.append('The mute after reverse still runs.' if more & 4 else 'Reverse is engaged and set to mute.')
     if more & 1:
-        text.append('The gain is changing.')              # Firmware up to v0.5.0.
+        dsp = (payload[69] >> 4) & 3 if len(payload) > 69 else 0
+        text.append({3: 'The DSP audio route was lost; waiting for a matching release.',
+                     1: 'The DSP audio route is settling or waiting for its preamp mute.',
+                     2: 'The DSP route is ready; waiting for amplifier and unmute timing.',
+                     0: 'The DSP audio gate is held or has no route heartbeat.'}[dsp])
     if more & 2:
         text.append('The source just changed.')
-    if cause & 128 and not more & 3:
+    if cause & 128 and not more & 2:
         text.append('The unmute delay still runs.')
     if payload[13] & 8:
         text.append('The second mute, PA13, is on. Cause: %s.' % label(payload[66], PA13_CAUSES).replace('_', ' '))
@@ -690,12 +698,9 @@ def audio_config(client, args):
         wanted = {}
     for item in args.change:
         name, _, value = item.partition('=')
-        if name.startswith('source_gain:'):
-            source = int(name[12:], 0)
-            slots = [s for s in wanted.get('source_gain', []) if s['source'] != source]
-            wanted['source_gain'] = slots + ([] if value == 'off' else [{'source': source, 'gain': int(value)}])
-        else:
-            wanted[name] = None if value == 'off' else int(value, 0)
+        if name in ('call_gain', 'reverse_gain', 'gain_mute_10ms') or name.startswith('source_gain:'):
+            raise ValueError('%s is retired: it controls the panel AVDD pins only in old builds and has no effect now' % name)
+        wanted[name] = None if value == 'off' else int(value, 0)
     data = audio_bytes(wanted)
     if audio_fields(data) == before:
         return {'options': before, 'changed': False}
@@ -844,13 +849,14 @@ def main(argv=None):
     actions.add_parser('audio-trace', help='recent changes of the sound lines, by the millisecond (F4 09)')
     count = actions.add_parser('audio-stats', help='amplifier and mute counters (F4 0A)')
     count.add_argument('--clear', action='store_true')
-    sound = actions.add_parser('audio-config', help='show or change the audio options (F4 0B, F4 0C)')
+    sound = actions.add_parser('audio-config', help='show or change active audio options; retired gain fields are preserved but not editable')
     sound.add_argument('change', nargs='*', help='NAME=VALUE, for example amp_rest_ds=20. off unsets')
     sound.add_argument('--export', type=Path, help='save the present options to a new file')
     sound.add_argument('--load', type=Path, help='start from a saved file')
     sound.add_argument('--reset', action='store_true', help='start from the defaults, which follow the original')
     test = actions.add_parser('audio-test', help='switch each sound line in turn. Bench only')
     test.add_argument('--step', action='store_true', help='wait for Enter after each step')
+    test.add_argument('--bench', action='store_true', help='allow audio-test while F5 00 reports a moving vehicle (isolated bench only)')
     cfg = actions.add_parser('config', help='read or set an OpenFYT policy byte (F1)')
     cfg.add_argument('offset', type=int, nargs='?')
     cfg.add_argument('value', type=int, nargs='?')
@@ -951,6 +957,10 @@ def main(argv=None):
                       if args.json else '%10d ms  %s' % (at, trace_text(signal, value)))
             return 0
         if args.action == 'audio-test':
+            if not args.bench:
+                status = client.ask(b'\xf5\x00', b'\xf5\x00')
+                if status and len(status) >= 20 and status[19] & 16:
+                    raise ValueError('Vehicle is moving according to F5 00; stop before testing audio lines (use --bench only on an isolated bench)')
             wait = (lambda name: input('Measured. Enter for the next step: ')) if args.step else (lambda name: None)
             for step in self_test(client, wait):
                 print(json.dumps(step) if args.json else '%(step)-18s expected: %(expected)-38s PB6=%(PB6)d PA13=%(PA13)d PB13=%(PB13)d' % step, flush=True)

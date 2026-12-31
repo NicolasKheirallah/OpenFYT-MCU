@@ -256,7 +256,10 @@ void power_supply(Core *c) {
         silence(c,QUIET_POWER);
         c->out.unmute=PIN_LOW;
         c->dipped=true;
-        if(c->out.amp==PIN_HIGH) core_amp_off_hold(c);
+        /* Keep the ordered mute/hold path: PB6 low now, PB13 after amp_hold().
+         * Clearing the session blocks immediate restart until the host re-arms. */
+        c->amp_fault=true;
+        amp_off(c);
         return;
     }
     c->out.sleep_adc_s=pm->lim.sample_s;
@@ -333,6 +336,7 @@ static void rest(Core *c) {
     /* The source and standby come back with the panel. */
     c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
+    c->amp_fault=false;
     c->warm=false; c->source_until=c->reverse_until=0; c->mute_more=0;
     core_amp_off_hold(c);
 }

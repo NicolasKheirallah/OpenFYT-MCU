@@ -47,9 +47,24 @@ Host link parameters: `115200 8N1` on `USART1` (`PA9` MCU TX, `PA10` MCU RX).
 
 **Request:** `F0`
 
-For GM61/158, an explicit serial request `F0 3D 9E` also opts in to volatile telemetry on the existing `01 AA 55` heartbeat. The immediate response is the standard health report. While running with protocol 0/61 and option 158, each heartbeat returns F0. The first and every fourth heartbeat thereafter also return F2 and F5 00, in that order. A plain F0, reset, or a heartbeat outside that power/profile combination clears the subscription. Other hosts retain the silent heartbeat by default.
+For GM61/158, direct serial hosts can opt into volatile telemetry on the existing `01 AA 55` heartbeat. Both requests return a health report immediately. Heartbeats count from 1 while the MCU is running with protocol 0/61 and option 158.
 
-MainServer keeps the health watchdog. It defers explicit probes only while fresh responses arrive and resumes polling on older controllers. This removes extra steady-state requests in the supported profile. The returned telemetry is an OpenFYT extension.
+| Request | Health F0 | Diagnostics F2 and CAN status F5 00 |
+|---|---|---|
+| `F0 3D 9E` | Every heartbeat | 1, 5, 9 and every fourth thereafter |
+| `F0 3D 9E 02` | 1, 3, 5 and every second thereafter | 1, 5, 9 and every fourth thereafter |
+
+A plain F0, reset, or a heartbeat outside the required power/profile combination clears the subscription. Other hosts retain the silent heartbeat by default.
+
+MainServer requests the second mode by default. Received health reports defer probes for 2.5 seconds and both diagnostics and CAN status must be fresh to defer their polls. The 6.5-second health timeout and CAN profile expiry remain in force. The returned telemetry is an OpenFYT extension.
+
+### Optional GM61 stock wire mode
+
+A system build with `GM61_STOCK_WIRE=1` requests `F0 3D 9E 03` after activation. OpenFYT-MCU acknowledges with the same four-byte payload and the standard health response only when ready in RUN, trial-confirmed, on family 61 option 158 with a valid baud and no baud mismatch or lost CAN link. Existing telemetry modes remain available.
+
+In mode 03 each `01 AA 55` heartbeat arms one actual `01 00 17 <indicator>` event at the next native one-second tick, immediately before the ACC status. Multiple heartbeats during one tick coalesce. Mode 00 retains the older immediate response for existing clients. Neither mode emits additional periodic telemetry during normal operation. The MCU checks readiness and the original CAN acknowledgment setting at each heartbeat and on its one-second tick. A failed check or a heartbeat age over 1800 ms at that tick ends the mode and emits `F0 3D 9E 01`, health, diagnostics and CAN status.
+
+The opted-in host accepts a mode 03 acknowledgment within 500 ms. A valid indicator within 1350 ms of the first unanswered keepalive renews an existing profile only. Sending another heartbeat cannot extend that deadline. A missed reply clears the profile and restarts probing. Without agreement the host continues explicit checks. This mode sacrifices continuous diagnostics and has no per-reply sequence number. It does not provide strict equivalence at startup, during faults, or across independently scheduled inputs.
 
 **Response (23 bytes):**
 
@@ -110,13 +125,29 @@ Values reported via `F1 06` expire after 5 s without refresh:
 - Bit `3` (`VEH_DOOR_DRIVER`): opening the driver door after ACC-off accelerates the suspend grace countdown (Retained Accessory Power).
 - Bit `4` (`VEH_MOVING`) or `speed_kmh > 0`: advisory moving interlock that blocks bootloader handover (`EB 00 01`), CAN injection (`F5 02`), and calibration (`F6 0A`) while a recent (`< 5 s`) report indicates motion. When no report has been received for 5 s, vehicle speed is unknown and the interlock treats the unit as stationary for stock compatibility.
 
+### `F1 7D`: Optional MainServer DSP readiness gate
+
+Only firmware built with `build.py --dsp-gate` handles this request; the default build answers with the normal `F1` refusal. It advertises feature bit `24` in `F4 02` and never changes persistent policy, user mute, reverse state or host silence.
+
+**Request:** `F1 7D <op> <source>` (`3` argument bytes).
+
+| `op` | Meaning |
+|---|---|
+| `0` | Hold the gate and stop the amplifier. Clears the route heartbeat. |
+| `1` | Release the gate for an exact current-source match. A matching release is the only request that renews the route heartbeat. |
+| `2` | Read-only status. Does not renew the heartbeat or change the route. |
+
+**Response (5 bytes):** `F1 7D <op> <current_source> <flags>`. `flags`: bit `0` PB6 is low (muted), bit `1` PB13 is high, bit `2` route accepted for the current source, bit `3` standby. A release with another source or while the unit is not ready is not accepted.
+
+The gate starts closed and holds PB6 muted and PB13 low without a release heartbeat. A release accepted for the current source starts the ordered sequence: 100 ms preamp mute, amplifier enable, 300 ms stabilization, 100 ms route settling and at least 150 ms mute lead before shutdown. The heartbeat expires after 2 s without an accepted op `1`; status-only op `2` polling cannot keep the gate open. If the source changes while the route is committed, the amplifier stays warm for at most `1500 ms` (`OPENFYT_DSP_ROUTE_GRACE_MS`) while waiting for a matching release; the grace expiry clears readiness and runs the normal mute/shutdown sequence. A supply/ADC fault uses the same ordered mute/amp hold path and keeps PB6 muted until the host re-arms the amplifier session.
+
 ### Validation rules
 
 A write is refused if any of these is broken: `low_off` <= 105 and `low_on` <= 115, with the effective recovery threshold strictly greater than the effective shutoff (a zero stands for 64 and 70); `crank_ds` <= 100; `acc_grace_s` <= 120; `fan_on_c` and `fan_off_c` <= 120, with `fan_off_c` <= `fan_on_c` when `fan_on_c` is set; `night_floor` and `rgb_night_pct` <= 100; `fade_ms_10` and `dblclick_ds` <= 50; `key_tol` <= 100; `bus_sum` <= 4; `overtemp_c` <= 150; the effective `low_off` plus `low_hyst_adc` of the power policy (`F6`) <= 140; `amp_on_ds`, `amp_off_ds` and `beep_ms_10` <= 50; `temp_mute_ds` <= 100. All eight bits of `Policy.flags` (offset `16`) are valid, including bit `7` (`POLICY_HOST_PROMPT`).
 
 ### FYT temperature and fan commands
 
-`01 7D <temp_c>` accepts exactly one unsigned Celsius sample from 0 through 150. It updates the same temperature, freshness, overtemperature and automatic fan state as `F1 02` below, silently. Invalid or missing samples do not renew the timeout. The unrelated `F1 7D` DSP interlock is unchanged.
+`01 7D <temp_c>` accepts exactly one unsigned Celsius sample from 0 through 150. It updates the same temperature, freshness, overtemperature and automatic fan state as `F1 02` below, silently. Invalid or missing samples do not renew the timeout. The numeric `0x7D` is shared with the optional `F1 7D` DSP gate above, addressed by a different opcode (`F1`).
 
 `7C <level>` requests a binary fan output when automatic thermal control is disabled. Zero requests low and nonzero requests high. A configured MCU fan policy takes precedence. Manual mode has no automatic stale-temperature fallback.
 
@@ -209,7 +240,7 @@ With flag bit `3` set, `2E`, `5A A5`, `A5 5A`, `AA 55`, `55 AA`, and configured 
 | `53..54` | 2 | `can_damaged` | Frames dropped by the checksum filter |
 | `55` | 1 | `can_tx_pin` | `1` once `PA14` carries `USART2_TX` |
 | `56` | 1 | `panel_avdd` | LCD panel AVDD step (`0..3`, on `PF0`/`PF1`), as set by `0B 05`. Called `gain` before |
-| `57` | 1 | `mute_reason` | Bitmask of active `PB6` mute causes (`0` = `PB6` on. `PA13` can still mute, see `dig_in` bit `3`; bit `0`: muted by the user, or waiting for the host, `1`: `temp_mute`, `2`: `crank_mute`, `3`: `rev_mute`, `4`: `amp_warming`, `5`: `amp_stopping`, `6`: `!on`/`!alive`, `7`: `unmute_lag`) |
+| `57` | 1 | `mute_reason` | Bitmask of active `PB6` mute causes (`0` = `PB6` on. `PA13` can still mute, see `dig_in` bit `3`; bit `0`: muted by the user, or waiting for the host, `1`: `temp_mute`, `2`: `crank_mute`, `3`: `rev_mute`, `4`: `amp_warming`, `5`: `amp_stopping`, `6`: `!on`/`!alive`/amplifier fault hold, `7`: `unmute_lag`) |
 | `58` | 1 | `audio_flags` | Bit `0`: `user_muted`; `1`: `waiting_host`; `2`: `pa13_released`; `3`: `host_silent`; `4`: `beep_enabled`; `5`: `amp_saved`; `6`: `explicit_off`; `7`: `amp_released` |
 | `59` | 1 | `amp_state` | `0` off, `1` pending, `2` warming, `3` on, `4` stopping, `5` inhibited |
 | `60` | 1 | `source` | Active [source](../specifications/head-unit.md#sound-source) byte (`0x0E` = none) |
@@ -219,7 +250,7 @@ With flag bit `3` set, `2E`, `5A A5`, `A5 5A`, `AA 55`, `55 AA`, and configured 
 | `66` | 1 | `pa13_cause` | `0` clear, `1` debug, `2` power/dip, `3` host, `4` startup, `5` temporary, `6` source, `7` pulse, `8` reverse, `9` dip recovery |
 | `67` | 1 | `settings_state` | `0` clean, `1` dirty or awaiting board completion, `2` save failed. This reports global state and does not identify a particular transaction |
 | `68` | 1 | `panel_avdd` | The same as `56`. Up to v0.5.0 it was `gain_now` and could differ |
-| `69` | 1 | `mute_more` | Details of `mute_reason`. Bit `0`: not used since the gain options are gone, `1`: source change (also sets bit `7` there), `2`: the mute after reverse still runs, `3`: the buzzer sounds (not a mute) |
+| `69` | 1 | `mute_more` | Details of `mute_reason`. Bit `0`: DSP gate/warm-up path (only when the optional DSP gate is built), `1`: source change (also sets bit `7` there), `2`: the mute after reverse still runs, `3`: the buzzer sounds (not a mute). In `--dsp-gate` builds bits `4..5` carry the DSP gate state: `0` held/off, `1` settling or preamp wait, `2` ready, `3` route lost in grace; otherwise those bits are zero |
 
 `F4 03` clears all CAN-box counts. The two byte counts at `19..22` are the low halves of the totals.
 
@@ -276,7 +307,7 @@ A run of the same sound event (`13` or `14`) keeps only its first and its latest
 ## `0xF4`: Safe maintenance
 
 - `F4 01`: resets the 24-byte OpenFYT `Policy` struct to its defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
-- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x00FFFFBF`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` always `0` (was gamma and fade), `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving bootloader interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`), `23` `0xF6` Intelligent Power Management (`F6 00`–`0C`). The mask above is that of a full build. `build.py --without` clears bit `23` for `power`, bits `18`, `19` and `21` for `can`, bit `14` for `macros` and bit `22` for `audio-log`, and the requests of that part then get no answer. Bits `14` and `22` cover several requests, so `F4 08`, `F4 0B` and `F4 0C` still work when they are clear.
+- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x00FFFFBF`; `0x01FFFFBF` with `--dsp-gate`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` always `0` (was gamma and fade), `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving bootloader interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`), `23` `0xF6` Intelligent Power Management (`F6 00`–`0C`), `24` optional MainServer DSP readiness gate (`F1 7D` and `F2` DSP state). The mask above is that of a full build. `build.py --without` clears bit `23` for `power`, bits `18`, `19` and `21` for `can`, bit `14` for `macros` and bit `22` for `audio-log`, and the requests of that part then get no answer. Bits `14` and `22` cover several requests, so `F4 08`, `F4 0B` and `F4 0C` still work when they are clear.
 - `F4 03`: clears the CAN-box counters in `F2` and lets the next bus error be logged again. Replies `F4 03 00`.
 - `F4 04` + image ID (4 bytes, from `F4 05`): two-step bench confirmation that ends trial mode for the running image. First call arms and replies `F4 04 02`; a matching second call within 5 s commits confirmation and replies `F4 04 00`, or `F4 04 01` if the ID differs, the supply is low, flash was not usable, or the record could not be written. Use only on a bench: it vouches for a host link that has not proven itself.
 - `F4 05`: status (23 bytes; older builds send 21). `F4 05` + image ID (4), reset flags (1), fault exception number (1), fault stack pointer (4), host UART overrun, framing and ring-overflow counts (2 each), fan mode (`0` manual, `1` automatic, `2` fail-safe), over-temperature flag (1), consecutive failed saves (1), successful flash saves since boot (2).
@@ -306,7 +337,7 @@ All zero is the default and behaves like the original.
 
 | Offset | Field | Range | Meaning |
 |---|---|---|---|
-| `0..13` | `source_gain` | 7 pairs | **No effect**, as are the next three. Stored so that older options stay valid. They switched `PF0` and `PF1`, the LCD panel's AVDD supply |
+| `0..13` | `source_gain` | 7 pairs | **No effect**, as are the next three. Stored so that older options stay valid. They used to switch `PF0` and `PF1`, which are the LCD panel's AVDD supply pins, not audio gain |
 | `14` | `call_gain` | `0..4` | No effect |
 | `15` | `reverse_gain` | `0..4` | No effect |
 | `16` | `gain_mute` | `0..50` | No effect |
@@ -317,6 +348,8 @@ All zero is the default and behaves like the original.
 | `21` | `reverse_lag` | `0..50` | How long the mute in reverse outlasts it, in 0.1 s. Needs policy flag `rev_mute` |
 | `22` | `flags` | | Bit `0`: remember the beep setting over a restart, `1`: two beeps for a long press, `2`: three beeps for high temperature. Bit `3` is the remembered setting and is not an option |
 | `23` | | `0` | Must be zero |
+
+The four gain fields (`source_gain`, `call_gain`, `reverse_gain`, `gain_mute`) were a speculative OpenFYT extension and never controlled audio volume: audio volume, per-source level balancing, EQ and balance/fade are handled in Android/DSP (`com.syu.ms` and the audio processor), not by MCU GPIO. The fields stay in the 24-byte options block only so saved settings and older hosts remain compatible; changing them has no audible or pin effect.
 
 ---
 

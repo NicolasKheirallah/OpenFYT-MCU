@@ -582,6 +582,7 @@ APART static void announce(Core *c) {
     if(audio_up(c) && !c->amp_session) {
         c->amp_session=c->amp_due=true;
         c->amp_at=c->now;
+        c->amp_fault=false;
     }
 }
 void ask_reboot(Core *c) {
@@ -864,18 +865,19 @@ static void report_temperature(Core *c,uint8_t temp) {
 APART static void policy_command(Core *c, const uint8_t *p, unsigned n) {
     if(n<1) return;
 #if OPENFYT_DSP_GATE
-    /* Volatile interlock. Never alter saved AMP, user mute, reverse or host silence. */
+    /* Volatile DSP readiness interlock. Never alter saved AMP, user mute, reverse or host silence. */
     if(n==3 && p[0]==0x7d && p[1]<=2) {
         if(!p[1]) c->dsp_run=c->dsp_routed=false;
-        if(audio_up(c) && c->acc && c->alive && c->ready) {
-            c->dsp_seen=c->now;
-            if(p[1]==1 && p[2]==c->source && c->source!=SOURCE_NONE &&
-               c->out.unmute==PIN_LOW && !c->standby && !c->dsp_routed) {
-                c->dsp_source=p[2];
-                c->dsp_run=c->dsp_routed=true;
-                c->dsp_settle=c->now;
+        else if(p[1]==1) {
+            if(c->source!=c->dsp_source && c->dsp_routed) { c->dsp_routed=false; c->dsp_settle=c->now; }
+            if(audio_up(c) && c->acc && c->alive && c->ready && p[2]==c->source &&
+               c->source!=SOURCE_NONE && !c->standby) {
+                if(!c->dsp_routed) { c->dsp_source=p[2]; c->dsp_routed=true; c->dsp_settle=c->now; }
+                c->dsp_run=true;
+                c->dsp_seen=c->now;
             }
         }
+        /* op 02 is read-only status: it never renews readiness or the route heartbeat. */
         uint8_t flags=(c->out.unmute==PIN_LOW ? 1 : 0) | (c->out.amp==PIN_HIGH ? 2 : 0)
             | (c->dsp_routed ? 4 : 0) | (c->standby ? 8 : 0);
         uint8_t reply[]={0x7d,p[1],c->source,flags};
@@ -1244,20 +1246,46 @@ static void power_mgr_cmd(Core *c, const uint8_t *p, unsigned n) {
     }
     if(rlen) send(c,0xF6,reply,rlen);
 }
+static bool stock_ready(const Core *c) {
+    return c->power==PWR_RUN && c->ready && c->trial[0]==1 &&
+        !c->set.protocol[0] && c->set.protocol[1]==61 && c->set.can_opt==158 &&
+        hardware_baud(c) && !c->bus_baud_mismatch && !c->bus_lost &&
+        c->gm_ack_mode==c->set.can_cfg.auto_ack_ms;
+}
+static void stock_indicator(Core *c) {
+    static const uint8_t indicator_code[]={0,1,3,5};
+    ev(c,0x17,indicator_code[c->in.indicators&3]);
+}
+static void stop_stock(Core *c) {
+    c->gm_telemetry=0;
+    send3(c,0xF0,61,158,1);
+    send_health(c);
+    send_diag(c);
+    send_can_status(c);
+}
 APART static void cmd_01(Core *c, const uint8_t *p, unsigned n) {
     if(n<2) return;
     if(p[0]==0x7D && n==2 && p[1]<=150) report_temperature(c,p[1]);
     else if(p[0]==0xAA && p[1]==0x55 && n==2 && c->gm_telemetry) {
+        if(c->gm_telemetry>=9) {
+            if(!stock_ready(c)) { stop_stock(c); return; }
+            c->gm_beat_at=c->now;
+            if(c->gm_telemetry==9) stock_indicator(c);
+            else c->gm_telemetry=11;
+            return;
+        }
         if(c->power!=PWR_RUN || c->set.protocol[0] || c->set.protocol[1]!=61 || c->set.can_opt!=158) {
             c->gm_telemetry=0;
             return;
         }
-        send_health(c);
-        if(c->gm_telemetry==1) {
+        /* Phase 5..8 negotiates one health report per two heartbeats. */
+        uint8_t phase=c->gm_telemetry-1;
+        if(phase<4 || !(phase&1)) send_health(c);
+        if(!(phase&3)) {
             send_diag(c);
             send_can_status(c);
         }
-        c->gm_telemetry=c->gm_telemetry==4 ? 1 : c->gm_telemetry+1;
+        c->gm_telemetry=(phase&4)+((phase+1)&3)+1;
     }
     else if(p[0]==0xAA) power_command(c,p[1]);
     else if(p[0]==0) state_command(c,p[1]);
@@ -1290,7 +1318,19 @@ APART static void cmd_hi(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0xE9: bus_send(c,p,n); break;
     case 0xEB: if(n==2 && !p[0] && p[1]==1 && !veh_moving(c)) { log_event(c,EVT_BOOTLOADER,0); c->out.bootloader=true; } break;
     case 0xF0:
-        c->gm_telemetry=FEATURE_CAN && !c->native_reply && n==2 && p[0]==61 && p[1]==158;
+        c->gm_telemetry=0;
+        if(FEATURE_CAN && !c->native_reply && n>=2 && p[0]==61 && p[1]==158) {
+            if(n==2) c->gm_telemetry=1;
+            else if(n==3 && p[2]==2) c->gm_telemetry=5;
+            else if(n==3 && (!p[2] || p[2]==3)) {
+                c->gm_ack_mode=c->set.can_cfg.auto_ack_ms;
+                if(stock_ready(c)) {
+                    c->gm_telemetry=p[2]==3 ? 10 : 9;
+                    c->gm_beat_at=c->now;
+                    send3(c,0xF0,61,158,p[2]);
+                }
+            }
+        }
         send_health(c); break;            /* Extensions, not stock requests. */
     case 0xF1: policy_command(c,p,n); break;
     case 0xF2: send_diag(c); break;
@@ -2139,6 +2179,7 @@ void core_amp_off_hold(Core *c) {
 #if OPENFYT_DSP_GATE
     c->dsp_run=c->dsp_routed=false;
 #endif
+    c->amp_fault=false;
     amp_off(c);
     c->amp_off_until=0; c->amp_off_host=false;
     c->out.unmute=PIN_LOW;
@@ -2190,17 +2231,17 @@ APART static void outputs(Core *c) {
         bool wish=c->amp_want || ((pol->flags&POLICY_AMP_ALWAYS_ON) && !c->amp_explicit_off
             && on && c->alive && c->amp_session && !c->amp_due);
 #if OPENFYT_DSP_GATE
-        if(!on || !c->acc || !c->alive || !c->ready || age(c,c->dsp_seen)>=2000)
+        if(!on || !c->acc || !c->alive || !c->ready || age(c,c->dsp_seen)>=2000u ||
+           c->standby || c->source==SOURCE_NONE) c->dsp_run=c->dsp_routed=false;
+        if(c->source!=c->dsp_source && c->dsp_routed) { c->dsp_routed=false; c->dsp_settle=c->now; }
+        if(c->dsp_run && !c->dsp_routed && age(c,c->dsp_settle)>=OPENFYT_DSP_ROUTE_GRACE_MS)
             c->dsp_run=c->dsp_routed=false;
-        if(c->standby || c->source==SOURCE_NONE) c->dsp_run=c->dsp_routed=false;
-        if(c->source!=c->dsp_source) c->dsp_routed=false;
         /* Keep an already running amplifier warm through a mux change. Never
          * start a stopped amplifier before the new route is committed. */
         if(!c->dsp_run || (!c->dsp_routed && out->amp!=PIN_HIGH)) wish=false;
-        bool dsp_wait=wish && out->amp!=PIN_HIGH;
-        if(!dsp_wait) c->dsp_preamp=c->now;
-        if(dsp_wait && age(c,c->dsp_preamp)<100) wish=false;
+        if(!wish || out->amp==PIN_HIGH) c->dsp_preamp=c->now;
 #endif
+        if(c->in.supply_failed) wish=false;
         /* It starts only with the unit up, and not too soon after it stopped. */
 #if OPENFYT_AMP_CYCLE_MAX > 0
         audio_amp_cycle_gate(c,wish);
@@ -2220,7 +2261,8 @@ APART static void outputs(Core *c) {
                 if(hold && (int32_t)(c->now+hold-c->amp_off_until)>0) c->amp_off_until=(c->now+hold)|1u;
             }
             if(!c->amp_off_until && hold) { c->amp_off_until=(c->now+hold)|1u; c->amp_off_host=on; }
-            else if(!c->amp_off_until || (int32_t)(c->now-c->amp_off_until)>=0) amp_drive(c,false,on ? AMP_HOST : AMP_POWER);
+            else if(!c->amp_off_until || (int32_t)(c->now-c->amp_off_until)>=0)
+                amp_drive(c,false,on && !c->in.supply_failed ? AMP_HOST : AMP_POWER);
         }
         bool rev_mute=(pol->flags&POLICY_REV_MUTE) && rev_eff;
         /* The mute in reverse can outlast it a little. */
@@ -2237,7 +2279,7 @@ APART static void outputs(Core *c) {
         if(rev_mute || rev_lag) reason|=8;
         if(pol->amp_on_ds && out->amp==PIN_HIGH && age(c,c->amp_on_at)<(uint32_t)pol->amp_on_ds*100u) reason|=16;
         if(c->amp_off_until) reason|=32;
-        if(!on || !c->alive || c->in.supply_failed) reason|=64;
+        if(!on || !c->alive || c->in.supply_failed || c->amp_fault) reason|=64;
         if(c->lagging) {
             uint32_t t_unmute=pol->unmute_lag_ds ? (uint32_t)pol->unmute_lag_ds*100u : T_UNMUTE;
             c->lagging=age(c,c->mute_at)<t_unmute;
@@ -2246,7 +2288,7 @@ APART static void outputs(Core *c) {
 #if OPENFYT_DSP_GATE
         if(!c->dsp_routed || age(c,c->dsp_settle)<100 ||
            (out->amp==PIN_HIGH && age(c,c->amp_on_at)<300) ||
-           (out->amp!=PIN_HIGH && (dsp_wait || c->amp_due))) reason|=16;
+           (out->amp!=PIN_HIGH && (c->amp_want || c->amp_due))) { reason|=16; more|=MORE_DSP; }
 #endif
         c->mute_reason=reason;
         Pin sound=c->mute_reason==0 ? PIN_HIGH : PIN_LOW;
@@ -2374,8 +2416,13 @@ APART static void hold_ages(Core *c) {
 static void every_second(Core *c) {
     uint8_t slot=c->seconds;
     if(++c->seconds>=3) c->seconds=0;
-    static const uint8_t indicator_code[]={0,1,3,5};
-    ev(c,0x17,indicator_code[c->in.indicators&3]);
+    if(c->gm_telemetry>=9 && (!stock_ready(c) || age(c,c->gm_beat_at)>1800u)) stop_stock(c);
+    /* Restore the stock indicator/ACC ordering without emitting a second indicator.
+       A periodic confirmation requires a heartbeat since the last tick. */
+    if(c->gm_telemetry==11) {
+        stock_indicator(c);
+        c->gm_telemetry=10;
+    } else if(c->gm_telemetry<9) stock_indicator(c);
     if(!c->ready) send3(c,0x0A,c->set.mask,0,0);
     /* With 0C 0B 01 the loss is reported once the panel is dark. */
     if(c->in.acc || (c->set.bits[1]&8 ? c->acc || age(c,c->off_since)<T_PANEL_OFF : c->acc_held)) ev0(c,0x31);

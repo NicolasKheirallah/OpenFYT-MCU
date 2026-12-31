@@ -1974,7 +1974,7 @@ public final class CompanionTests {
         audioControl();
         linkStateAndTransactions();
         effectiveReverse();
-        antiPopProfiles();
+        timingPresets();
         ampTimingWizard();
         buzzerPatterns();
         reverseProfiles();
@@ -2007,6 +2007,43 @@ public final class CompanionTests {
         assert AudioData.why(OpenFytProtocol.decodeDiag(diag(70, 0, 0))).get(0).contains("nothing muted");
         java.util.List<String> why = AudioData.why(OpenFytProtocol.decodeDiag(diag(70, 3, 0x49)));
         assert why.size() == 4 && why.get(0).contains("user mute") && why.get(1).contains("Waiting for Android") : why;
+
+        // Optional DSP gate state shares mute_more bits 4..5; no F2 length change.
+        for (int[] pair : new int[][]{{0x13, 1}, {0x23, 2}, {0x33, 3}, {0x01, 0}}) {
+            byte[] dspPayload = diag(70, 0, 0);
+            dspPayload[69] = (byte) pair[0];
+            OpenFytProtocol.DiagSnapshot dsp = OpenFytProtocol.decodeDiag(dspPayload);
+            assert dsp != null && dsp.dspState == pair[1] && (dsp.muteMore & 1) != 0;
+            assert AudioData.why(dsp).toString().contains("DSP");
+        }
+        byte[] probe = diag(70, 0, 0);
+        OpenFytProtocol.DiagSnapshot probeBase = OpenFytProtocol.decodeDiag(probe);
+        assert AudioData.audioTestMatched(1, probeBase) && AudioData.audioTestMatched(3, probeBase)
+                && !AudioData.audioTestMatched(0, probeBase) && !AudioData.audioTestMatched(2, probeBase)
+                && !AudioData.audioTestMatched(4, probeBase) && !AudioData.audioTestMatched(5, probeBase)
+                && AudioData.audioTestMatched(6, probeBase);
+        probe[58] = 1;
+        probe[14] &= ~0x20;                                       // PB6 low for the user-mute assertion.
+        OpenFytProtocol.DiagSnapshot muted = OpenFytProtocol.decodeDiag(probe);
+        assert AudioData.audioTestMatched(0, muted) && !AudioData.audioTestMatched(1, muted);
+        probe[58] = 0;
+        probe[14] |= 0x20;
+        OpenFytProtocol.DiagSnapshot userOff = OpenFytProtocol.decodeDiag(probe);
+        assert AudioData.audioTestMatched(1, userOff) && !AudioData.audioTestMatched(0, userOff);
+        probe[58] = 1;
+        probe[14] &= ~0x20;
+        probe[13] |= 8;
+        OpenFytProtocol.DiagSnapshot second = OpenFytProtocol.decodeDiag(probe);
+        assert AudioData.audioTestMatched(2, second) && !AudioData.audioTestMatched(3, second);
+        probe[14] &= ~0x40;
+        probe[58] &= ~1;
+        OpenFytProtocol.DiagSnapshot ampOff = OpenFytProtocol.decodeDiag(probe);
+        assert AudioData.audioTestMatched(4, ampOff) && !AudioData.audioTestMatched(5, ampOff);
+        probe[14] |= 0x40;
+        probe[58] |= 0x20;
+        OpenFytProtocol.DiagSnapshot ampOn = OpenFytProtocol.decodeDiag(probe);
+        assert AudioData.audioTestMatched(5, ampOn) && !AudioData.audioTestMatched(4, ampOn);
+        assert !AudioData.audioTestMatched(0, OpenFytProtocol.decodeDiag(diag(58, 0, 0)));
 
         int[] v = new int[AudioData.SIZE];
         for (int s = 0; s < AudioData.SLOTS; s++) { v[2 * s] = s; v[2 * s + 1] = 1 + s % 4; }
@@ -2306,35 +2343,36 @@ public final class CompanionTests {
         assert !AudioData.canDuck(OpenFytProtocol.decodeDiag(f2), null);
     }
 
-    /** Anti-pop profiles write only the nine existing fields, clamped to MCU bounds. */
-    private static void antiPopProfiles() {
-        assert Arrays.equals(AudioData.ANTIPOP_PROFILES, new String[]{"Stock", "Gentle", "Fast"});
-        assert AudioData.ANTIPOP_LIMITS.length == 9
-                && AudioData.ANTIPOP_POLICY_INDEX.length == 9 && AudioData.ANTIPOP_OPTIONS_INDEX.length == 9;
-        assert Arrays.equals(AudioData.antiPopValues("Stock"), new int[9]);
-        assert AudioData.antiPopValues("Unknown") == null && AudioData.antiPopPatch(null) == null;
+    /** Timing presets write only the eight active fields, clamped to MCU bounds, and never the retired gain_mute byte. */
+    private static void timingPresets() {
+        assert Arrays.equals(AudioData.TIMING_PROFILES, new String[]{"Stock", "Gentle", "Fast"});
+        assert AudioData.TIMING_LIMITS.length == 8
+                && AudioData.TIMING_POLICY_INDEX.length == 8 && AudioData.TIMING_OPTIONS_INDEX.length == 8;
+        assert Arrays.equals(AudioData.timingValues("Stock"), new int[8]);
+        assert AudioData.timingValues("Unknown") == null && AudioData.timingPatch(null) == null;
 
         int[] policy = OpenFytProtocol.Policy.defaults().raw;
         policy[4] = 65; policy[6] = 30; policy[16] = 0x7F; policy[18] = 11;
         int[] options = new int[AudioData.SIZE];
-        options[0] = 3; options[1] = 2; options[14] = 3; options[15] = 4; options[21] = 7;
-        for (String name : AudioData.ANTIPOP_PROFILES) {
-            int[] values = AudioData.antiPopValues(name);
+        options[0] = 3; options[1] = 2; options[14] = 3; options[15] = 4; options[16] = 5; options[21] = 7;
+        for (String name : AudioData.TIMING_PROFILES) {
+            int[] values = AudioData.timingValues(name);
             for (int i = 0; i < values.length; i++) {
-                assert values[i] >= 0 && values[i] <= AudioData.ANTIPOP_LIMITS[i] : name + " field " + i;
+                assert values[i] >= 0 && values[i] <= AudioData.TIMING_LIMITS[i] : name + " field " + i;
             }
-            int[][] patch = AudioData.antiPopPatch(name);
+            int[][] patch = AudioData.timingPatch(name);
             for (int i = 0; i < patch[0].length; i++)
                 assert patch[0][i] == -1 || i == 6 || i == 7 || i == 17 || i == 18;
             for (int i = 0; i < patch[1].length; i++)
-                assert patch[1][i] == -1 || i == 16 || i == 17 || i == 18 || i == 19 || i == 20;
-            int[][] applied = AudioData.antiPopProfile(name, policy, options);
+                assert patch[1][i] == -1 || i == 17 || i == 18 || i == 19 || i == 20;
+            assert patch[1][16] == -1;
+            int[][] applied = AudioData.timingProfile(name, policy, options);
             assert applied != null;
             assert OpenFytProtocol.validatePolicyValues(applied[0]) == null && AudioData.check(applied[1]) == null;
             assert applied[0][4] == 65 && applied[0][16] == 0x7F;
-            assert applied[1][0] == 3 && applied[1][1] == 2 && applied[1][21] == 7;
+            assert applied[1][0] == 3 && applied[1][1] == 2 && applied[1][16] == 5 && applied[1][21] == 7;
             for (int i = 0; i < values.length; i++) {
-                int p = AudioData.ANTIPOP_POLICY_INDEX[i], o = AudioData.ANTIPOP_OPTIONS_INDEX[i];
+                int p = AudioData.TIMING_POLICY_INDEX[i], o = AudioData.TIMING_OPTIONS_INDEX[i];
                 if (p >= 0) assert applied[0][p] == values[i];
                 if (o >= 0) assert applied[1][o] == values[i];
             }
@@ -2345,12 +2383,12 @@ public final class CompanionTests {
             int[] mergedOptions = AudioData.mergePatch(liveOptions, patch[1]);
             assert OpenFytProtocol.validatePolicyValues(mergedPolicy) == null && AudioData.check(mergedOptions) == null;
             assert mergedPolicy[0] == 70 && mergedPolicy[1] == 80;
-            assert mergedOptions[0] == 3 && mergedOptions[21] == 7;
+            assert mergedOptions[0] == 3 && mergedOptions[16] == 5 && mergedOptions[21] == 7;
         }
-        // Stock restores all nine fields to zero while keeping everything else.
-        int[][] stock = AudioData.antiPopProfile("Stock", policy, options);
+        // Stock restores all eight active fields to zero while keeping everything else, including retired gain_mute.
+        int[][] stock = AudioData.timingProfile("Stock", policy, options);
         assert stock[0][6] == 0 && stock[0][7] == 0 && stock[0][17] == 0 && stock[0][18] == 0
-                && stock[1][16] == 0 && stock[1][17] == 0 && stock[1][18] == 0
+                && stock[1][16] == 5 && stock[1][17] == 0 && stock[1][18] == 0
                 && stock[1][19] == 0 && stock[1][20] == 0;
     }
 

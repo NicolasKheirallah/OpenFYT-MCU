@@ -513,8 +513,10 @@ public final class OpenFytProtocol {
 
         public final boolean extendedAudio;
         public final int audioFlags, ampState, source, standby, ampRemainingMs, pa13RemainingMs, pa13Cause, settingsState;
-        /** Bits: gain change (firmware up to v0.5.0), source, after reverse, buzzer. */
+        /** Bits: DSP gate, source, after reverse, buzzer; high bits 4..5 hold the optional DSP state. */
         public final int muteMore;
+        /** 0 held/off, 1 settling/preamp, 2 ready, 3 route lost, when the optional DSP gate is built. */
+        public final int dspState;
         static final String[] AMP = {"off", "pending", "warming", "on", "stopping", "inhibited"};
         static final String[] PA13 = {"clear", "debug", "power/dip", "host", "startup",
                 "temporary", "source", "pulse", "reverse", "dip recovery"};
@@ -560,6 +562,7 @@ public final class OpenFytProtocol {
             pa13Cause = extendedAudio ? p[66] & 255 : -1;
             settingsState = extendedAudio ? p[67] & 255 : -1;
             muteMore = p.length >= 70 ? p[69] & 255 : 0;
+            dspState = (muteMore >> 4) & 3;
         }
 
         public boolean userMuted() { return (audioFlags & 1) != 0; }

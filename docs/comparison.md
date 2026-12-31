@@ -90,7 +90,7 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 | Shutdown delay `7E 00 hi lo`, in seconds | Holds PB6, PC13 and the ignition-off reports. PA13 mutes for the last 4 s of the hold | Same |
 | Start-stop `0C 0B 01` | Delays only the ignition-off report `01 00 00 32` until PC13 goes dark | Same |
 | Ignore the reverse input `0C 00 01` | Yes | Same |
-| Turn signals PF6 (left) and PF7 (right), reported each second as `01 00 17 n` | Yes | Same |
+| PF6/PF7 active-low indicator inputs (vendor service label), reported each second as `01 00 17 n` | Yes | Same. Separate from CAN turn-signal data; harness wiring not measured |
 | Host supply, power and power-key sequencing | Yes | Same |
 | Suspend handshake after ignition off (30 s) | Yes | Same |
 | Sleep, deep off, wake by ignition | Yes | Same |

@@ -624,28 +624,28 @@ static void bus_tx_pin_enable(void) {
     brd.pa14_tx=true;
 }
 __attribute__((noinline)) static void apply(Outputs *out) {
-    enum { MAP_UNMUTE=4, MAP_AMP=8 };
     static const struct { uint8_t pin, off; } map[]={
         {P(B,14),offsetof(Outputs,supply)}, {P(B,3),offsetof(Outputs,host_power)}, {P(B,15),offsetof(Outputs,power_key)},
-        {P(A,8),offsetof(Outputs,camera)}, [MAP_UNMUTE]={P(B,6),offsetof(Outputs,unmute)}, {P(C,13),offsetof(Outputs,panel)},
-        {P(C,14),offsetof(Outputs,acc_out)}, {P(C,15),offsetof(Outputs,fan)},
-        [MAP_AMP]={P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)}
+        {P(A,8),offsetof(Outputs,camera)}, {P(C,13),offsetof(Outputs,panel)}, {P(C,14),offsetof(Outputs,acc_out)},
+        {P(C,15),offsetof(Outputs,fan)}, {P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)}
     };
-    /* PB6 must always be written before PB13 so a mute leads the amplifier edge. */
-    _Static_assert(MAP_UNMUTE<MAP_AMP,"PB6-before-PB13 ordering");
     static bool asleep, quiet;
     bool full=!apply_valid;                    /* speed_up()/slow_down() invalidate the shadow. */
+    bool unmute_change=full || out->unmute!=apply_shadow.unmute;
+    bool mute_change=out->mute!=PIN_RELEASED && (full || out->mute!=apply_shadow.mute);
+    /* Assert mutes (PB6 low, PA13 high) before the amplifier pin changes, and release
+     * them only after it. A fixed pin order cannot do both for opposite edge directions. */
+    if(unmute_change && out->unmute==PIN_LOW) pin(P(B,6),PIN_LOW);
+    if(mute_change && out->mute==PIN_HIGH) { pin(P(A,13),PIN_HIGH); bus_tx_pin_enable(); }
     for(unsigned i=0;i<sizeof map/sizeof *map;++i) {
         unsigned off=map[i].off;
         if(full || *(const Pin *)((const uint8_t *)out+off)!=*(const Pin *)((const uint8_t *)&apply_shadow+off))
             pin(map[i].pin,*(const Pin *)((const uint8_t *)out+off));
     }
+    if(unmute_change && out->unmute!=PIN_LOW) pin(P(B,6),out->unmute);
+    if(mute_change && out->mute!=PIN_HIGH) { pin(P(A,13),out->mute); bus_tx_pin_enable(); }
     if(full || out->avdd0!=apply_shadow.avdd0 || out->avdd1!=apply_shadow.avdd1)
         avdd_pins(out->avdd0,out->avdd1);
-    if(out->mute!=PIN_RELEASED && (full || out->mute!=apply_shadow.mute)) {
-        pin(P(A,13),out->mute);
-        bus_tx_pin_enable();
-    }
     if(asleep!=out->sleep) {
         asleep=out->sleep;
         Pin spare=asleep ? PIN_RELEASED : PIN_LOW;

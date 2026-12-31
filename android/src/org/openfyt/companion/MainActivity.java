@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -768,8 +769,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             }
 
             @Override
-            public void onAntiPopProfile(String name) {
-                int[][] patch = AudioData.antiPopPatch(name);
+            public void onTimingPreset(String name) {
+                int[][] patch = AudioData.timingPatch(name);
                 if (patch == null) return;
                 writeCoalescedPatch(patch[0], patch[1], 0, 0, null);
             }
@@ -830,6 +831,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                         .setMessage("Replaces all policy values and audio options on the controller.")
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Restore", (d, w) -> writeBoth(saved[0], saved[1])).show();
+            }
+
+            @Override
+            public boolean onAudioTestAllowed() {
+                return power != null && power.stationary(SystemClock.uptimeMillis());
             }
 
             @Override

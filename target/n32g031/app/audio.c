@@ -82,9 +82,12 @@ void audio_amp_cycle_gate(Core *c, bool wish) {
 #endif
 bool audio_amp_resting(const Core *c) { return amp_rest_left(c)!=0; }
 bool audio_amp_start_allowed(const Core *c) {
-    if(!(c->power==PWR_RUN && c->alive && c->ready && !c->amp_off_at && audio_up(c))) return false;
+    if(!(c->power==PWR_RUN && c->alive && c->ready && !c->amp_off_at && audio_up(c)) || c->amp_fault) return false;
 #if OPENFYT_AMP_CYCLE_MAX > 0
     if(amp_cycle_recent(c)>=amp_cycle_limit()) return false;
+#endif
+#if OPENFYT_DSP_GATE
+    if(!c->dsp_run || !c->dsp_routed || core_age(c,c->dsp_preamp)<100u) return false;
 #endif
     return true;
 }
@@ -207,7 +210,12 @@ void audio_diag(const Core *c, uint8_t out[AUDIO_DIAG]) {
     (void)put_be16_sat(put_be16_sat(out+4,amp),quiet);
     out[8]=audio_quiet_cause(c);
     out[9]=c->save_failures ? 2 : c->dirty || c->save_outstanding ? 1 : 0;
-    out[10]=c->set.avdd; out[11]=(uint8_t)(c->mute_more|(c->out.beep || c->beep_more ? MORE_BUZZER : 0));
+    out[10]=c->set.avdd;
+    uint8_t more=(uint8_t)(c->mute_more|(c->out.beep || c->beep_more ? MORE_BUZZER : 0));
+#if OPENFYT_DSP_GATE
+    more|=(uint8_t)(audio_dsp_diag(c)<<4);
+#endif
+    out[11]=more;
 }
 void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
     static const uint16_t counts[]={
@@ -225,3 +233,14 @@ void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
     to=core_be32(to,c->out.amp==PIN_HIGH ? core_age(c,c->amp_on_at) : 0);
     *to++=c->source; *to=c->standby;
 }
+#if OPENFYT_DSP_GATE
+uint8_t audio_dsp_diag(const Core *c) {
+    /* 0 held/off, 1 settling/preamp wait, 2 ready, 3 route lost (grace). */
+    uint32_t now=c->now;
+    if(!c->dsp_run) return 0;
+    if(!c->dsp_routed) return 3;
+    if(now-c->dsp_settle<100u) return 1;
+    if(c->out.amp==PIN_HIGH) return now-c->amp_on_at<300u ? 1 : 2;
+    return now-c->dsp_preamp<100u ? 1 : 2;
+}
+#endif

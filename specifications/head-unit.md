@@ -2,7 +2,9 @@
 
 Behavior of the replacement application in [target/n32g031](../target/n32g031/README.md).
 
-**Evidence.** Behavior was observed by running one private original image in a machine model and watching its pins, memory and serial output. The purpose of a line comes from the FYT software on the Android side: the names its service gives the commands and reports, and the kernel driver and device tree that read the reverse line. Nothing has been measured on a board, and the model itself was written from the public device header. Voltages, loads and the wiring behind a pin [need a unit](#only-a-unit-can-tell).
+**Evidence.** Behavior was observed by running one private original image in a machine model and watching its pins, memory and serial output. The purpose of a line comes from FYT software on the Android side: the names its service gives the commands and reports, and the kernel driver and device tree that read the reverse line. Nothing has been measured on a board, and the model itself was written from the public device header. Voltages, loads and the wiring behind a pin [need a unit](#only-a-unit-can-tell). Where this page calls a pin a turn-signal or panel-supply pin, that is the vendor software's label, not a continuity measurement.
+
+Related public **FYT 6315 (UIS7862)** material, used only as cross-platform context because FYT 6315 uses different hardware and MCU protocol: [Joying JY-TQ160N4G-1 MCU frame notes](https://github.com/open-fyt7862/joying-jy-tq160n4g-1/blob/main/mcu-and-can/frames-inbound.md#L63) (logs `0B 06` as `MCU Vavdd` and matches it with outbound `0B 05`) and [FYT vendor DSP findings](https://github.com/chrisuthe/fyt-vendor-dsp/blob/main/hudsp/docs/audio-platform-findings.md) (audio EQ/balance/volume offsets belong to the Android/DSP path). A separate community project for a **different platform**, Jancar/Autochips AC8257 (UJC201), not FYT 6315: [LibreHU-service TurnSignalFilter.kt](https://github.com/open-fyt7862/LibreHU-service/blob/main/core/src/main/kotlin/org/librehu/core/unit/TurnSignalFilter.kt#L4) and [ivi hardware notes](https://github.com/open-fyt7862/LibreHU-service/blob/main/docs/ivi-services/02-hardware.md#L58) read dedicated active-low turn-signal GPIOs (SoC GPIO 7/6) only when 360-camera is enabled and note most installs leave them unwired. None of these prove N32G031 board wiring.
 
 ## Lines
 
@@ -10,7 +12,7 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 |---|---|---|
 | PB12, PB2 | Ignition and reverse inputs | Active low. The ignition counts as on after 20 ms, and as off at the first one-second tick that is at least 0.5 s after the loss. Reverse: 5 ms |
 | PB11 | Parking-light (illumination) input | Active low. Lights PC13 and the buttons, off 0.9 s after release. Reports `01 00 13 00` on and `01 00 12 00` off |
-| PF6, PF7 | Left and right turn signal | Active low. Reported each second as `01 00 17 n`: `00` none, `01` left (PF6), `03` right (PF7), `05` both, which the service shows as hazard lights |
+| PF6, PF7 | Left/right indicator inputs (vendor service label) | Active low, input-only with internal pull-up (LQFP48 pins 35/36). Stock firmware debounces about 400 ms on and 1.1 s off, rechecks both-low for ~30 ms as hazard, emits `01 00 17 n` on change and then about once per second: `00` none, `01` left (PF6), `03` right (PF7), `05` both (the service shows hazard lights). The vendor service consumes this report only when platform/camera conditions are active and uses it for turn-camera views, not audio. Separate from CAN data: CAN decoders can set the same camera state directly via IPC `1049[11]` (for example Raise GM61 uses CAN `2E 7D 01` -> `1049[11]`/`0x4F13`), and a harness may leave PF6/PF7 unwired. OpenFYT currently reports raw sampled PF6/PF7 once per second; stock transient debounce timing is not reproduced yet |
 | PA1, PA3 | Supply and light level | Low below 64 of 255 for 0.5 s. Normal again from 70 for 1.2 s |
 | PA0, PA2 | Panel key ladders | A few counts of noise are ignored |
 | PA4 | Rotary knob level | Four levels |
@@ -19,8 +21,8 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 | PA8 | Reverse signal to the host, low in reverse | High while running. The host's kernel driver reads its reverse input as active low, which matches |
 | PB6 | Sound enable | Held low until the host is up |
 | PC13, PC14, PC15 | Illumination, camera power, fan | "Panel" below means PC13. The service calls it the small-light ("lamplet") output. `0C 0D` is its setting "camera always powered" |
-| PF0, PF1 | LCD panel supply AVDD, 4 steps | Set only by `0B 05`. **Not an audio gain**, as earlier versions of this document said |
-| PB4 | LCD panel supply VCOM, PWM on TIM3 channel 1 | Set only by `0B 03`. **Not the brightness.** Percent of 320 counts, never below 2 |
+| PF0, PF1 | LCD panel supply AVDD, 4 steps | Set only by `0B 05` (vendor service/factory-menu label; not board-measured). **Not an audio gain**: per-source volume balancing and EQ are in the Android/DSP path, not MCU GPIO, as earlier versions of this document wrongly assumed |
+| PB4 | LCD panel supply VCOM, PWM on TIM3 channel 1 | Set only by `0B 03` (vendor service/factory-menu label; not board-measured). **Not the brightness**; backlight brightness is handled on the SoC side. Percent of 320 counts, never below 2 |
 | PB5, PA15, TIM8 channel 2 | Three lights that cross-fade | Until the host takes over |
 | PA11, PA12 | Infrared output, buzzer | NEC without carrier. 2 kHz for 60 ms |
 | PA9, PA10 | Host serial, 115200 8N1 | PA10 also detects activity during suspend |
@@ -28,6 +30,18 @@ Behavior of the replacement application in [target/n32g031](../target/n32g031/RE
 | PB7, PB13 | Antenna supply, amplifier enable | Active high. Follow saved settings |
 | PB10 | Handbrake input | High is on, 50 ms. Pulled up, so an open line reads as on |
 | USART2 | Vehicle adapter | 1200 to 230400 (default 38400), set by the host |
+
+## Pin-role evidence chain
+
+Checked on 2026-12-31 against the stock `Stm32ud.bin` (2026.07.21, application linked at `0x08002000`), the vendor `com.syu.ms` decompile, the N32G031 datasheet/SDK, and the earlier stock-vs-OpenFYT machine comparison:
+
+| Pin(s) | Stock firmware evidence | Vendor software evidence | Board-level status |
+|---|---|---|---|
+| PF0, PF1 | `0B 05` handler `0x080055CC` stores `0..3` and calls `0x08006DC4`, which sets/clears **GPIOF** base `0x40011C00` bit masks `0x1` and `0x2` through helper `0x0800425A` (`PBSC` +0x18 sets, `PBC` +0x28 clears). Boot restores the saved byte from `0x20000C71`. | `C_VAVDD=79` reaches `u0.i` case 79, which calls `u0.d.f()` -> `0B 05`; the `0B 06` reply is logged as `MCU Vavdd` and stored for `U_AVDD=116`. The factory setting key is `vcom_avdd`. | Register path and vendor label verified; the physical rail is not measured. |
+| PB4 | `0B 03` (`0..100`) stores the value at `0x20000C70`; `0x08006CFE` writes TIM3 (`0x40000400`) CCR1 (`+0x34`) with duty `p1*256/101`, minimum 2. Stock pin init configures PB4/PB5 as AF2; the N32G031 datasheet lists **TIM3_CH1 on PB4** (TIM3_CH2 on PB5). | `C_VCOM_VOTAGE=73` reaches `u0.i` case 73, which calls `u0.d.g()` -> `0B 03`; `U_VCOM_VATAGE=109` carries the VCOM value. The factory setting key is `vcom_avdd`. | Register/TIM3 path and datasheet pin function verified; the physical VCOM net is not measured. |
+| PF6, PF7 | Function `0x08003F2C` reads GPIOF input register `PID` (`+0x10`) masks `0x40` (PF6) and `0x80` (PF7). PF6 active gives event `0x17` value `1`, PF7 active gives `3`, both give `5`, none gives `0`, sent through `0x080047FA(0, 0x17, value)`. | `z/i.java` handles MCU subcommand `0x17`: `1` -> `g4(4096, ...)`, `3` -> `g4(8192, ...)`, `5` -> update 139; `l0/c0.N1` names 4096 left and 8192 right. It feeds the turn-camera options when the platform/camera path is active. | Pin reads and event values verified; whether the harness wires PF6/PF7 or delivers turn signals only over CAN is board/vehicle-specific. |
+| Address correction | Earlier vendor audit prose labels `0x40011C00` as GPIOD. On N32G031 only GPIOA/B/C/F exist; SDK `GPIOF_BASE = APB2PERIPH_BASE + 0x1C00 = 0x40011C00`, and the 48-pin part carries PF0/PF1/PF6/PF7. The stock `0B 05` handler therefore writes PF0/PF1, not PD pins. | | |
+| PF6/PF7 configuration | Stock main pin init `0x080042FC` configures masks `0x40`/`0x80` as input with pull-up (`GPIOF` registers `PMODE=0x00000005`, `PUPD=0x00005000`); the sleep helper `0x080046B8` clears them to floating. OpenFYT `board.c` uses the same input mode and `PUPD=0x5000`. The vendor `GPIO-PIN-STATE.md` omitted PF6/PF7 because its decoder skips mode-0 pins. Datasheet: LQFP48 pins 35/36, input absolute maximum VDD+0.3 V (not 5 V tolerant in the current datasheet), alternate functions only I2C2_SCL/SDA, no audio/PWM/CAN function. | | |
 
 ## Power
 
@@ -136,6 +150,8 @@ Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are report
 - A supply that counted as low, even briefly, stays low for at least 1.1 s and then needs 1.2 s to recover.
 - `01 AA 71` silences both mute lines at once. They lift by themselves, PB6 after 2.9 s, on `01 AA 60` or on a state request, PA13 after 5 s.
 - A saved amplifier request takes effect 6.5 s after the first full-state query with power up. Under stock timing a new `57` at or after 4.5 s can start it immediately. With an explicit start or warm delay, even a configured 6.5 s, the entire delay applies. Repeated state queries do not restart the wait. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle. A command that arrives while power is going is saved but does not start it.
+- Optional `--dsp-gate` firmware adds a volatile MainServer interlock: PB6 stays muted and PB13 stays low until a matching `F1 7D` release heartbeat exists. Status-only polls do not renew the heartbeat; a source change has a 1.5 s route grace. F2 `mute_more` bits 4..5 expose the gate state and F4 02 bit 24 advertises the build. See [the protocol](../docs/protocol.md#f1-7d-optional-mainserver-dsp-readiness-gate).
+- The board writes mute assertions before PB13 and mute releases after PB13: PB6 low and PA13 high precede amplifier changes; PB6 high and PA13 low follow them. A supply/ADC fault uses the configured mute lead and keeps PB6 muted until the host re-arms the session.
 - The antenna comes on once the host has asked for the full state, returns with the panel and goes off 3 s after the ignition or supply is lost.
 - `01 00 06 n` reports the handbrake: 1 on, 0 off. The host allows video on 1. With reporting off it is always 1.
 - **An unconnected handbrake line reads as on, as in the original.** The input cannot tell the two apart. Until the line has been steady for 50 ms after a start it counts as off.

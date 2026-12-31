@@ -6,11 +6,12 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.widget.TextView;
 
 /**
  * Optional foreground-only focus request (AIP-024, AIP-025).
- * GPIO-only boundary: the MCU controls PB6/PA13 mutes and 2-bit gain; Android owns stream
+ * GPIO-only boundary: the MCU controls PB6/PA13 mutes and PB13 amplifier enable; Android owns stream
  * volume, focus and the mixer. Never call setStreamVolume/adjustStreamVolume/setStreamMute.
  * Effective reverse combines physical dig_in from F2 with F5 00 status_bits bit5.
  */
@@ -25,6 +26,8 @@ final class ReverseDucking {
     private OpenFytProtocol.DiagSnapshot diag;
     private OpenFytProtocol.CanStatus can;
     private Runnable onChange;
+    private long retryAt;
+    private int failures;
 
     ReverseDucking(Context context, TextView status) {
         this.status = status;
@@ -60,6 +63,8 @@ final class ReverseDucking {
         toggle.setCheckedQuiet(enabled);
         if (enabled) {
             status.setText("Waiting for fresh diagnostics");
+            retryAt = 0;
+            failures = 0;
             ui.postDelayed(expire, 3500);
             if (diag != null || can != null) evaluate();
         } else stop();
@@ -85,28 +90,43 @@ final class ReverseDucking {
         if (!AudioData.canDuck(diag, can)) {
             release();
             attempted = false;
+            failures = 0;
+            retryAt = 0;
             status.setText("Waiting for reverse with audio enabled and no standby");
             return;
         }
-        if (attempted) return;
+        if (attempted || SystemClock.uptimeMillis() < retryAt) return;
         attempted = true;
         if (manager == null || manager.getMode() != AudioManager.MODE_NORMAL) {
             status.setText("Audio focus unavailable");
+            scheduleRetry();
             return;
         }
         AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                 .setOnAudioFocusChangeListener(change -> {
                     if (change < 0 && held != null) {
                         release();
-                        status.setText("Another app took audio focus");
+                        scheduleRetry();
+                        status.setText("Another app took audio focus; retrying in a moment");
                     }
                 }, ui).build();
         if (manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             held = request;
+            failures = 0;
+            retryAt = 0;
             status.setText("Focus granted. Playback depends on the player.");
-        } else status.setText("Android declined the focus request");
+        } else {
+            scheduleRetry();
+            status.setText("Android declined the focus request; retrying in a moment");
+        }
+    }
+
+    private void scheduleRetry() {
+        attempted = false;
+        if (failures < 4) ++failures;
+        retryAt = SystemClock.uptimeMillis() + Math.min(5000L, 500L << failures);
     }
 
     private void release() {
@@ -119,6 +139,8 @@ final class ReverseDucking {
         ui.removeCallbacks(expire);
         release();
         attempted = false;
+        failures = 0;
+        retryAt = 0;
         diag = null;
         can = null;
         toggle.setCheckedQuiet(false);

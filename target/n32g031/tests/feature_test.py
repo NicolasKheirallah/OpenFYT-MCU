@@ -50,9 +50,13 @@ def limits(out):
     done = build_py(out, '--max-size', str(size - 4))
     assert done.returncode and '%d bytes, 4 over the limit' % size in done.stderr, done
     assert not (out / 'openfyt.bin').exists() and not (out / 'Stm32ud.bin').exists()
-    for wrong in (['--max-size', '49153'], ['--max-size', '0'], ['--without', 'powr'], ['--without', 'can,x']):
+    for wrong in (['--max-size', '49153'], ['--max-size', '0'], ['--without', 'powr'], ['--without', 'can,x'],
+                  ['--amp-cycle-max', '5'], ['--amp-cycle-max', '3', '--amp-cycle-window-ms', '0'],
+                  ['--amp-cycle-max', '3', '--amp-cycle-backoff-ms', '0']):
         done = build_py(out, *wrong)
-        assert done.returncode == 2 and ('--max-size must' in done.stderr or 'unknown feature' in done.stderr), done
+        assert done.returncode == 2 and any(word in done.stderr for word in (
+            '--max-size must', 'unknown feature', '--amp-cycle-max must',
+            '--amp-cycle-window-ms must', '--amp-cycle-backoff-ms must')), done
     print('limit: ok')
 
 

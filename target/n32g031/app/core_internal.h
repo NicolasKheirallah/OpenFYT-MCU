@@ -27,6 +27,11 @@ enum { NONE = 0xFF, IDLE = 0xFF };
 #ifndef OPENFYT_AMP_CYCLE_BACKOFF_MS
 #define OPENFYT_AMP_CYCLE_BACKOFF_MS 30000u
 #endif
+/* Bounded grace after a source change before an uncommitted DSP route
+ * releases the warm amplifier and lets the normal mute/off sequence run. */
+#ifndef OPENFYT_DSP_ROUTE_GRACE_MS
+#define OPENFYT_DSP_ROUTE_GRACE_MS 1500u
+#endif
 /* Opt-in per-source mute durations in 0.1 s, as {source_code, tenths} pairs with a
  * trailing comma, e.g. -DOPENFYT_SOURCE_MUTE_TABLE="{0x01,30},{0x04,15},". Empty by default.
  * source_code is the reported source in 01 00 04 (ev(c,4,code)), not the 01 00 <cmd>

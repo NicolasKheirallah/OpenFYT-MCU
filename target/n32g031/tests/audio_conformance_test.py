@@ -292,7 +292,8 @@ def conformance(image_bytes):
     feat = next((d[2:6] for d in frames if len(d) >= 6 and d[:2] == b'\xf4\x02'), None)
     assert feat is not None, 'no F4 02 reply'
     mask = int.from_bytes(feat, 'big')
-    assert mask in variant_masks().values(), 'unexpected feature mask 0x%08X' % mask
+    # Bit 24 is the optional DSP gate, compiled in only with build.py --dsp-gate.
+    assert (mask & ~(1 << 24)) in variant_masks().values(), 'unexpected feature mask 0x%08X' % mask
     assert not mask & (1 << 6), 'retired bit 6 set'
 
     d2 = next((d for d in ask((0xF2,)) if d[:2] == b'\xf2\x01'), None)

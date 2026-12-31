@@ -146,6 +146,48 @@ def buzzer():
     assert not m.pin('A', 12) and not m.regs[TIM6] & 1
 
 
-for check in (handovers, gains, buzzer):
+def sequencing():
+    def pin_events(names):
+        out = []
+        for entry in m.log:
+            if len(entry) == 4 and entry[1] == 'pin' and entry[2] in names:
+                out.append((entry[2], entry[3]))
+        return out
+
+    m = ready(AudioBoard())
+    m.run(4000)                         # Past PA13's debug window and the stock amp wait.
+    m.send(1, 0, 0xA0); m.run(20)       # Drive PA13 low.
+    m.send(1, 0, 0x05); m.run(20)       # User mute on: PB6 low.
+    m.send(1, 0, 0x56); m.run(20)       # Amplifier off.
+    assert not m.pin('B', 6) and not m.pin('B', 13) and not m.pin('A', 13)
+    m.take(); m.log.clear()
+    m.send(1, 0xAA, 0x56)               # Host up clears user mute.
+    m.send(1, 0, 0x57)                  # Amplifier on in the same tick as PB6 release.
+    m.run(2)
+    assert m.pin('B', 6) and m.pin('B', 13)
+    events = pin_events(('B6', 'B13'))
+    assert events.index(('B13', 1)) < events.index(('B6', 1)), events
+
+    m.send(1, 0, 0x56); m.run(10)
+    m.take(); m.log.clear()
+    m.send(1, 0, 0xA2)                  # Host silence asserts PA13.
+    m.send(1, 0, 0x57)                  # Enable amplifier in the same tick.
+    m.run(2)
+    assert m.pin('A', 13) and m.pin('B', 13)
+    events = pin_events(('A13', 'B13'))
+    assert events.index(('A13', 1)) < events.index(('B13', 1)), events
+
+    m.send(1, 0, 0xA0); m.send(1, 0xAA, 0x56); m.send(1, 0, 0x57); m.run(20)
+    assert m.pin('A', 13) == 0 and m.pin('B', 6) and m.pin('B', 13)
+    m.take(); m.log.clear()
+    m.send(1, 0, 0x05)                  # User mute on.
+    m.send(1, 0, 0x56)                  # Amplifier off in the same tick.
+    m.run(2)
+    assert not m.pin('B', 6) and not m.pin('B', 13)
+    events = pin_events(('B6', 'B13'))
+    assert events.index(('B6', 0)) < events.index(('B13', 0)), events
+
+
+for check in (handovers, gains, buzzer, sequencing):
     check()
     print('ok', check.__name__)

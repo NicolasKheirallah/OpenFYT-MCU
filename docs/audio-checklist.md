@@ -4,7 +4,7 @@ This tracks the 42 findings from the audio review against the combined working t
 
 ## Amplifier and mute firmware
 
-The [controller](../target/n32g031/app/core.c) owns the GPIO decisions. The [audio module](../target/n32g031/app/audio.c) derives gain, amplifier state, diagnostics and the timeline. The test names below refer to [core_test.c](../target/n32g031/tests/core_test.c).
+The [controller](../target/n32g031/app/core.c) owns the GPIO decisions. The [audio module](../target/n32g031/app/audio.c) derives amplifier state, diagnostics and the timeline; the old per-source gain fields are stored but inert (panel AVDD mislabeling). The test names below refer to [core_test.c](../target/n32g031/tests/core_test.c).
 
 - [x] **01** Block amplifier activation during soft off and restart. `audio_regressions` sends a late ON, and `amp_gate` tries requests during shutdown.
 - [x] **02** Latch low supply independently of raw recovery. The dip sweep covers every duration from 499 through 610 ms.
@@ -35,7 +35,7 @@ The [controller](../target/n32g031/app/core.c) owns the GPIO decisions. The [aud
 - [x] **22** Use zero for stock lag. Explicit 9 ds has different behavior at host startup.
 - [x] **23** Reload and verify policy after reset. Independent audio options retain their own reset path.
 - [x] **24** Separate USB queue admission, acknowledgement, timeout, rejection and observed output. Cancel outstanding configuration work on disconnect or detected restart.
-- [x] **25** Display PB6 and PA13 separately. Export gate details, gain, mute mask, preference and commanded amplifier state.
+- [x] **25** Display PB6 and PA13 separately. Export gate details, panel AVDD step, mute mask, preference and commanded amplifier state.
 - [x] **26** Show unknown before synchronization. Expire stale state and read the buzzer setting from the MCU.
 - [x] **27** Queue USB writes away from the UI thread and bind them to the intended connection. Invalidate queued audio and configuration requests on timeout, disconnect or restart. Report a short transfer without replaying it.
 - [x] **28** Explain stock startup, holds, temporary mute, independent beep and the reverse warning in controls and [user guide](user-guide.md#sound-and-amplifier).
@@ -44,8 +44,8 @@ The [controller](../target/n32g031/app/core.c) owns the GPIO decisions. The [aud
 
 - [x] **29** Update PF0 and PF1 as a pair. The board test checks all 16 transitions and release on sleep.
 - [x] **30** Prioritize IR over the buzzer, resume only the outstanding interval and bound flash deferral. Disable cancels remaining tones.
-- [ ] **31** Measure actual bias on released PB13, PA13, PB7 and gain lines, sleep current and wake transients. The [bench plan](audio-board-validation.md) lists the instruments and acceptance evidence. The emulator verifies the change to input mode only.
-- [x] **32** Extend F2 with user preference, host wait, PA13 ownership and cause, amplifier phase, remaining times, source, call, save status, active gain and extra reasons. Preserve prefix readers.
+- [ ] **31** Measure actual bias on released PB13, PA13, PB7 and PF0/PF1 (AVDD) lines, sleep current and wake transients. The [bench plan](audio-board-validation.md) lists the instruments and acceptance evidence. The emulator verifies the change to input mode only.
+- [x] **32** Extend F2 with user preference, host wait, PA13 ownership and cause, amplifier phase, remaining times, source, standby, save status, panel AVDD step and extra reasons. Preserve prefix readers.
 - [x] **33** Keep a 40-entry millisecond audio timeline and separate counters. The ordinary event log remains available for faults.
 - [x] **34** Label user mute cleared separately from audible sound. Decode defaults, timing, masks and event arguments in the CLI. The capture test pairs ignition off with mute cleared. The control test checks the event and the absolute reply.
 - [x] **35** Replace the obsolete reserved test. Assert upper limits and rejection for fields 17–20 and reject offset 24.
@@ -55,11 +55,11 @@ The [controller](../target/n32g031/app/core.c) owns the GPIO decisions. The [aud
 - [x] **39** Compare the audio sequence before general debounce. Negative tests inject extra 1, 10 and 700 ms pulses, reversed edges and reordered or repeated replies.
 - [x] **40** Add replayable pin and mute-mask assertions. [Scenario tests](../target/n32g031/tests/scenario_test.py) replay the generated edges and prove that an inverted amplifier edge fails.
 - [x] **41** [JVM tests](../android/test/CompanionTests.java) exercise repeated taps, external mute, stale replies, stale snapshots, short writes, boot count and uptime changes, reset readback, flag conflicts and profile backups. The decoder test checks every F2 prefix length through 70 bytes, including incomplete 69-byte frames. Android UI and USB hardware checks are listed below.
-- [x] **42** Round-trip saved gain and amplifier through the four settings layouts, imported settings, damaged records and policy fallback. Vary both fields between successive records. Simulated clean and torn writes must return the entire old or new record. Corrupting the newest page must restore the matching gain and amplifier pair.
+- [x] **42** Round-trip the saved (now inert) gain fields and amplifier through the four settings layouts, imported settings, damaged records and policy fallback. Vary both fields between successive records. Simulated clean and torn writes must return the entire old or new record. Corrupting the newest page must restore the matching stored values.
 
 ## Additional features and open verification
 
-- [x] Silence diagnostics, millisecond timeline, replay, counters, installation profiles, audio backup and restore, gain by source, reverse and call, and optional mute around gain transitions.
+- [x] Silence diagnostics, millisecond timeline, replay, counters, installation profiles, audio backup and restore. The retired per-source/call/reverse gain and gain-mute fields round-trip as inert bytes; real per-source volume balancing, EQ and balance/fade are handled by Android/DSP, not MCU GPIO.
 - [x] Foreground Android reverse ducking requests transient audio focus. It leaves the system volume setting untouched. Device behavior depends on focus policy and the media player.
 - [ ] Test live Android focus with music, spoken navigation, calls, a player that pauses, manual volume changes, focus denial, disconnect and foreground loss. Verify USB detach during both configuration writes and compare the next live read with the intended edits.
 - [x] Find out what `0B 05` does. It is the LCD panel's AVDD supply, not a gain, so the gain options no longer act.

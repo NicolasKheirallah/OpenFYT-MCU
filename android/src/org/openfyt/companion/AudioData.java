@@ -9,8 +9,8 @@ import org.openfyt.companion.OpenFytProtocol.DiagSnapshot;
 /**
  * Audio options, timeline, counters and explanations (F4 09 to 0C). No Android classes.
  *
- * GPIO-only boundary (AIP-025): the MCU drives PB6/PA13 mutes, PB13 amplifier and 2-bit gain
- * selection. Android owns stream volume, audio focus and the mixer. Companion code must never
+ * GPIO-only boundary (AIP-025): the MCU drives PB6/PA13 mutes and PB13 amplifier enable.
+ * Android owns stream volume, audio focus and the mixer. Companion code must never
  * write an Android stream volume; it only requests transient focus in the foreground.
  */
 final class AudioData {
@@ -23,17 +23,19 @@ final class AudioData {
     static final int BEEP_AGAIN_MS = 100, BEEP_PATTERN_GAP_MS = 120;
     static final String[] BUZZER_PATTERNS = {"Confirm", "Double", "Warning"};
 
-    /** Anti-pop fields in order: mute_lead_ds, unmute_lag_ds, amp_on_ds, amp_off_ds,
-     *  gain_mute_10ms, source_mute_10ms, amp_start_ds, amp_warm_ds, amp_rest_ds.
-     *  Bounds are the Policy byte limits (core.c:50-55) and audio.c:8-11 MCU limits. */
-    static final String[] ANTIPOP_PROFILES = {"Stock", "Gentle", "Fast"};
-    static final int[] ANTIPOP_LIMITS = {255, 255, 50, 50, 50, 100, 150, 150, 100};
-    static final int[] ANTIPOP_POLICY_INDEX = {6, 7, 17, 18, -1, -1, -1, -1, -1};
-    static final int[] ANTIPOP_OPTIONS_INDEX = {-1, -1, -1, -1, 16, 17, 19, 20, 18};
-    private static final int[][] ANTIPOP_VALUES = {
-            {0, 0, 0, 0, 0, 0, 0, 0, 0},
-            {5, 4, 10, 5, 5, 10, 65, 20, 20},
-            {1, 1, 3, 2, 2, 3, 20, 10, 5}
+    /** Timing-preset fields in order: mute_lead_ds, unmute_lag_ds, amp_on_ds, amp_off_ds,
+     *  source_mute_10ms, amp_start_ds, amp_warm_ds, amp_rest_ds. These are eight existing
+     *  delay fields only, not a diagnosis or measured fix for speaker pops. Retired gain_mute
+     *  (options offset 16) is deliberately not touched because the MCU ignores it.
+     *  Bounds are the Policy byte limits (core.c:46-59) and audio.c:7-13 MCU limits. */
+    static final String[] TIMING_PROFILES = {"Stock", "Gentle", "Fast"};
+    static final int[] TIMING_LIMITS = {255, 255, 50, 50, 100, 150, 150, 100};
+    static final int[] TIMING_POLICY_INDEX = {6, 7, 17, 18, -1, -1, -1, -1};
+    static final int[] TIMING_OPTIONS_INDEX = {-1, -1, -1, -1, 17, 19, 20, 18};
+    private static final int[][] TIMING_VALUES = {
+            {0, 0, 0, 0, 0, 0, 0, 0},
+            {5, 4, 10, 5, 10, 65, 20, 20},
+            {1, 1, 3, 2, 3, 20, 10, 5}
     };
 
     /** Step-by-step amplifier timing wizard fields and their MCU/wizard upper bounds. */
@@ -165,33 +167,33 @@ final class AudioData {
         return out;
     }
 
-    /** Named one-step anti-pop profiles, clamped to each field's MCU upper bound. Null if unknown. */
-    static int[] antiPopValues(String name) {
+    /** Named mute/amplifier timing presets, clamped to each field's MCU upper bound. Null if unknown. */
+    static int[] timingValues(String name) {
         if (name == null) return null;
-        for (int i = 0; i < ANTIPOP_PROFILES.length; i++) {
-            if (!ANTIPOP_PROFILES[i].equals(name)) continue;
-            int[] v = new int[ANTIPOP_LIMITS.length];
-            for (int j = 0; j < v.length; j++) v[j] = Math.max(0, Math.min(ANTIPOP_LIMITS[j], ANTIPOP_VALUES[i][j]));
+        for (int i = 0; i < TIMING_PROFILES.length; i++) {
+            if (!TIMING_PROFILES[i].equals(name)) continue;
+            int[] v = new int[TIMING_LIMITS.length];
+            for (int j = 0; j < v.length; j++) v[j] = Math.max(0, Math.min(TIMING_LIMITS[j], TIMING_VALUES[i][j]));
             return v;
         }
         return null;
     }
 
-    /** Sparse policy/options patches for a named anti-pop profile. */
-    static int[][] antiPopPatch(String name) {
-        int[] v = antiPopValues(name);
+    /** Sparse policy/options patches for a named mute/amplifier timing preset. */
+    static int[][] timingPatch(String name) {
+        int[] v = timingValues(name);
         if (v == null) return null;
         int[] p = patch(OpenFytProtocol.POLICY_SIZE), o = patch(SIZE);
         for (int i = 0; i < v.length; i++) {
-            if (ANTIPOP_POLICY_INDEX[i] >= 0) p[ANTIPOP_POLICY_INDEX[i]] = v[i];
-            if (ANTIPOP_OPTIONS_INDEX[i] >= 0) o[ANTIPOP_OPTIONS_INDEX[i]] = v[i];
+            if (TIMING_POLICY_INDEX[i] >= 0) p[TIMING_POLICY_INDEX[i]] = v[i];
+            if (TIMING_OPTIONS_INDEX[i] >= 0) o[TIMING_OPTIONS_INDEX[i]] = v[i];
         }
         return new int[][]{p, o};
     }
 
-    /** Complete policy and options with only the nine anti-pop fields replaced. */
-    static int[][] antiPopProfile(String name, int[] policy, int[] options) {
-        int[][] patch = antiPopPatch(name);
+    /** Complete policy and options with only the eight active timing fields replaced. */
+    static int[][] timingProfile(String name, int[] policy, int[] options) {
+        int[][] patch = timingPatch(name);
         if (patch == null || policy == null || policy.length != OpenFytProtocol.POLICY_SIZE
                 || options == null || options.length != SIZE) return null;
         int[] p = mergePatch(policy, patch[0]), o = mergePatch(options, patch[1]);
@@ -416,10 +418,25 @@ final class AudioData {
     private static String name(String[] names, int i) { return i < names.length ? names[i] : String.valueOf(i); }
 
     private static String more(int bits) {
-        String[] names = {"gain change", "source change", "after reverse"};
+        String[] names = {"DSP gate", "source change", "after reverse", "buzzer"};
         StringBuilder s = new StringBuilder();
         for (int i = 0; i < names.length; i++) if ((bits & 1 << i) != 0) s.append(s.length() > 0 ? ", " : "").append(names[i]);
         return s.toString();
+    }
+
+    /** Observed F2 predicate for each companion "Test each line" step. */
+    static boolean audioTestMatched(int index, DiagSnapshot d) {
+        if (d == null || !d.extendedAudio) return false;
+        switch (index) {
+            case 0: return d.userMuted() && !d.unmuted();
+            case 1: return !d.userMuted() && d.unmuted();
+            case 2: return d.secondMute();
+            case 3: return !d.secondMute();
+            case 4: return !d.ampRequested() && !d.ampOn();
+            case 5: return d.ampRequested() && d.ampOn();
+            case 6: return true;      // Audible beep has no F2 observation; one fresh snapshot suffices.
+            default: return false;
+        }
     }
 
     static String timeline(List<Entry> list) {
@@ -475,9 +492,14 @@ final class AudioData {
         if ((m & 16) != 0) s.add("The amplifier is warming up.");
         if ((m & 32) != 0) s.add("The amplifier is about to be switched off.");
         if ((m & 64) != 0) s.add("The ignition, the supply or Android is not up.");
-        if ((d.muteMore & 1) != 0) s.add("The gain is changing.");
+        if ((d.muteMore & 1) != 0) {
+            if (d.dspState == 3) s.add("The DSP audio route was lost; waiting for a matching release.");
+            else if (d.dspState == 1) s.add("The DSP audio route is settling or waiting for its preamp mute.");
+            else if (d.dspState == 2) s.add("The DSP route is ready; waiting for amplifier and unmute timing.");
+            else s.add("The DSP audio gate is held or has no route heartbeat.");
+        }
         if ((d.muteMore & 2) != 0) s.add("The source just changed.");
-        if ((m & 128) != 0 && (d.muteMore & 3) == 0) s.add("The unmute delay still runs.");
+        if ((m & 128) != 0 && (d.muteMore & 2) == 0) s.add("The unmute delay still runs.");
         if (d.secondMute()) s.add("The second mute, PA13, is on (" + name(DiagSnapshot.PA13, d.pa13Cause) + ").");
         else if ((f & 4) != 0) s.add("PA13 is not driven yet, so its level depends on the board.");
         if (d.ampState != 3) s.add("The amplifier output is " + name(DiagSnapshot.AMP, d.ampState)

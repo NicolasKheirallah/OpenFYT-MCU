@@ -230,6 +230,12 @@ if __name__ == '__main__':
                         help='output directory (default: build/firmware under the repository root)')
     parser.add_argument('--dsp-gate', action='store_true',
                         help='require MainServer DSP readiness before releasing amplifier mute')
+    parser.add_argument('--amp-cycle-max', type=int, default=0, metavar='N',
+                        help='opt-in amplifier cycling protection: max ON edges per window (0..4, 0 = off)')
+    parser.add_argument('--amp-cycle-window-ms', type=int, default=60000, metavar='MS',
+                        help='amplifier cycling window in milliseconds (default 60000)')
+    parser.add_argument('--amp-cycle-backoff-ms', type=int, default=30000, metavar='MS',
+                        help='extra amplifier off time after the limit in milliseconds (default 30000)')
     parser.add_argument('--platform', type=str.upper, choices=PLATFORMS, default='L7870',
                         help='head unit: L7870 (UIS7870, default) or L6315 (UIS7862 such as TS10, N32G031 boards only)')
     parser.add_argument('--variant', default='NOR', help='FYT MCU branch: NOR (default), SHTU, YIN, AYI, or custom')
@@ -252,11 +258,21 @@ if __name__ == '__main__':
             parser.error('--version must contain printable ASCII without quotes or backslashes')
     if not 0 < args.max_size <= LIMIT - BASE:
         parser.error('--max-size must be 1 to %d' % (LIMIT - BASE))
+    if not 0 <= args.amp_cycle_max <= 4:
+        parser.error('--amp-cycle-max must be 0 to 4')
+    if args.amp_cycle_max and not (1 <= args.amp_cycle_window_ms <= 86400000):
+        parser.error('--amp-cycle-window-ms must be 1 to 86400000')
+    if args.amp_cycle_max and not (1 <= args.amp_cycle_backoff_ms <= 86400000):
+        parser.error('--amp-cycle-backoff-ms must be 1 to 86400000')
     try:
         defines = variant_defines(args.variant, e60=args.e60, custom_version=args.version,
                                   platform=args.platform) + without(args.without.split(','))
         if args.dsp_gate:
             defines += ('OPENFYT_DSP_GATE=1',)
+        if args.amp_cycle_max:
+            defines += ('OPENFYT_AMP_CYCLE_MAX=%d' % args.amp_cycle_max,
+                        'OPENFYT_AMP_CYCLE_WINDOW_MS=%du' % args.amp_cycle_window_ms,
+                        'OPENFYT_AMP_CYCLE_BACKOFF_MS=%du' % args.amp_cycle_backoff_ms)
         if args.settings:
             left_out = [name for name in FEATURES if without([name])[0] in defines]
             preset, sections = presets.defines(args.settings, left_out)

@@ -310,6 +310,25 @@ static void extensions(void) {
         SEND(1,0xAA,0x55); drain(); CHECK(out_length==28+75+61 && out[4]==0xF0 && out[32]==0xF2 && out[107]==0xF5);
         SEND(1,0xAA,0x55); drain(); CHECK(out_length==28);
         SEND(0xF0); drain(); SEND(1,0xAA,0x55); drain(); CHECK(!c.gm_telemetry && !out_length);
+        SEND(0xF0,61,158,2); drain();
+        for(unsigned beat=0;beat<8;beat++) {
+            SEND(1,0xAA,0x55); drain();
+            CHECK(out_length==(beat%4==0 ? 164 : beat%2==0 ? 28 : 0));
+        }
+        SEND(0xF0); drain();
+        uint8_t oldTrial=c.trial[0]; bool oldReady=c.ready;
+        uint32_t oldBaud=c.health.bus_hw_baud;
+        c.trial[0]=1; c.ready=true; c.health.bus_hw_baud=9600;
+        SEND(0xF0,61,158,0); drain(); CHECK(c.gm_telemetry==9 && out_length==37);
+        SEND(1,0xAA,0x55); drain(); CHECK(SAID(1,0,0x17,0));
+        c.set.can_opt=157;
+        SEND(1,0xAA,0x55); drain(); CHECK(!c.gm_telemetry && out_length==173);
+        c.set.can_opt=158;
+        SEND(0xF0,61,158,3); drain(); CHECK(c.gm_telemetry==10 && out_length==37);
+        SEND(1,0xAA,0x55); drain(); CHECK(c.gm_telemetry==11 && !out_length);
+        SEND(1,0xAA,0x55); drain(); CHECK(c.gm_telemetry==11 && !out_length);
+        SEND(0xF0); drain(); CHECK(!c.gm_telemetry);
+        c.trial[0]=oldTrial; c.ready=oldReady; c.health.bus_hw_baud=oldBaud;
         c.set.protocol[0]=saved0; c.set.protocol[1]=saved1; c.set.can_opt=opt;
     }
     /* M6+S4: F2 returns 70 bytes with the audio state (bytes 58..69). */
@@ -2213,6 +2232,16 @@ static void battery_protection(void) {
     CHECK(SAID(0xF6,3,0) && c.pm.lim.low_off==108 && c.pm.lim.sleep_low==127);
     set(POLICY_AT(low_sleep_adc),115); CHECK(c.pm.lim.sleep_low==115);
     quiet.supply=100; run(30); CHECK(!core_can_save(&c)); quiet.supply=140; run(30); CHECK(core_can_save(&c));
+    /* 6. Sleep cutoff is not the running cutoff: a ~11 V dip while awake does not enter low
+     *    or deep sleep; the same reading asleep ends sleep after three low samples. */
+    drive(PWR_PROF_BALANCED); CHECK(c.pm.lim.low_off==64 && c.pm.lim.sleep_low==127);
+    quiet.supply=124; live(15000);
+    CHECK(c.power==PWR_RUN && !c.low && !c.pm.low_batt_latched);
+    quiet.supply=140; live(1500);
+    quiet.acc=false; CHECK(until(PWR_SLEEP,400000)); live(16000);
+    quiet.supply=124; took=park_ms(PWR_DEEP,60000);
+    CHECK(took<=17100 && c.pm.last_shutdown_reason==SHUT_LOW_BATT);
+    quiet.supply=140; quiet.acc=true; CHECK(until(PWR_RUN,4000));
 }
 static void crank_and_latch(void) {
     /* Too many starts: at ignition-off the unit goes down at once, although the supply came back. */

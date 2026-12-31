@@ -5,7 +5,7 @@ import org.openfyt.companion.OpenFytProtocol.DiagSnapshot;
 
 /**
  * UI-thread controller. Keep user intent, acknowledgements and observed GPIO distinct.
- * GPIO-only boundary (AIP-025): the MCU owns PB6/PA13 mutes, PB13 amplifier and 2-bit gain;
+ * GPIO-only boundary (AIP-025): the MCU owns PB6/PA13 mutes and PB13 amplifier enable;
  * Android owns stream volume, focus and the mixer. This class never sets a stream volume.
  */
 final class AudioControl {

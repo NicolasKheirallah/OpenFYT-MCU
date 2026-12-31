@@ -2,6 +2,9 @@ package org.openfyt.companion;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -15,7 +18,7 @@ public final class AudioScreen {
         void onAudioRefresh();
         void onAudioApply(int[] baseline, int[] edited);
         void onAudioProfile(String name);
-        void onAntiPopProfile(String name);
+        void onTimingPreset(String name);
         void onAmpTiming(int[] values);
         void onBuzzerPattern(String pattern);
         void onReverseProfile(String name);
@@ -23,8 +26,11 @@ public final class AudioScreen {
         void onAudioCopy(String report);
         void onAudioBackup();
         void onAudioRestore();
+        boolean onAudioTestAllowed();
         boolean onAudioTestStep(byte[] frame);
     }
+
+    private static final long TEST_TIMEOUT_MS = 18000;
 
     /** Name, command and what to measure. The last steps put common states back. */
     private static final Object[][] TEST = {
@@ -48,6 +54,11 @@ public final class AudioScreen {
     private final M3Components.FilterChip[] reverseChips;
     private final TextView buzzerState, buzzerStatus;
     private final AmpTimingWizard timingWizard;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private AlertDialog testDialog;
+    private int testIndex = -1;
+    private long testDeadline;
+    private Runnable testTimeout;
     private OpenFytProtocol.DiagSnapshot diag;
     private int[] synced, policy;
     private String reverseSelection = AudioData.REVERSE_PROFILES[2];
@@ -82,14 +93,14 @@ public final class AudioScreen {
         for (String name : new String[]{"No amplifier", "Factory amplifier", "External amplifier"})
             add(row, M3Components.outlinedButton(ctx, name, 0, v -> confirmProfile(name)));
 
-        card = card("Anti-pop sequencing");
+        card = card("Mute and amplifier timing presets");
         TextView popWarning = body(card);
         popWarning.setTextColor(M3Tokens.WARNING);
-        popWarning.setText("Named timing profiles set only the existing mute and amplifier delays. "
-                + "These are starting points, not measured on a vehicle: check the amplifier's turn-on and turn-off transients with a scope before relying on them.");
+        popWarning.setText("Named presets fill eight existing mute and amplifier delay fields only. "
+                + "They are unmeasured starting points, not a diagnosed fix for speaker pops: check the amplifier's turn-on and turn-off transients with a scope before relying on them.");
         row = row(card);
-        for (String name : AudioData.ANTIPOP_PROFILES)
-            add(row, M3Components.outlinedButton(ctx, name, 0, v -> confirmAntiPop(name)));
+        for (String name : AudioData.TIMING_PROFILES)
+            add(row, M3Components.outlinedButton(ctx, name, 0, v -> confirmTimingPreset(name)));
         row = row(card);
         add(row, M3Components.tonalButton(ctx, "Amplifier timing wizard", 0, v -> timingWizard.start(wizardValues())));
 
@@ -253,6 +264,7 @@ public final class AudioScreen {
     }
 
     public void disconnected() {
+        cancelTest();
         synced = null;
         policy = null;
         updateDiag(null);
@@ -277,6 +289,7 @@ public final class AudioScreen {
                 : AudioData.beepOff(d) ? "Controller buzzer is off (F2 audio_flags bit 4 clear); patterns are suppressed."
                 : "Controller buzzer is on (F2 audio_flags bit 4 set).");
         changed();
+        refreshTestDialog();
     }
 
     String liveGates() {
@@ -349,13 +362,13 @@ public final class AudioScreen {
                 .setPositiveButton("Use it", (d, w) -> actions.onAudioProfile(name)).show();
     }
 
-    private void confirmAntiPop(String name) {
-        new AlertDialog.Builder(ctx).setTitle("Anti-pop profile · " + name)
-                .setMessage("Sets only the nine existing mute and amplifier sequencing fields on the controller, "
-                        + "keeping all other policy and audio values. The timings are starting points, not measured on a vehicle; "
+    private void confirmTimingPreset(String name) {
+        new AlertDialog.Builder(ctx).setTitle("Timing preset · " + name)
+                .setMessage("Sets only the eight active mute and amplifier timing fields on the controller, "
+                        + "keeping all other policy and audio values and leaving retired gain fields untouched. The timings are starting points, not measured on a vehicle; "
                         + "verify the amplifier's transients before relying on them. Copy a backup first if you want to go back.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Use it", (d, w) -> actions.onAntiPopProfile(name)).show();
+                .setPositiveButton("Use it", (d, w) -> actions.onTimingPreset(name)).show();
     }
 
     private void confirmReverse(String name) {
@@ -373,6 +386,13 @@ public final class AudioScreen {
     }
 
     private void confirmTest() {
+        if (!actions.onAudioTestAllowed()) {
+            new AlertDialog.Builder(ctx).setTitle("Audio line test blocked")
+                    .setMessage("Wait for a fresh stationary vehicle signal (CAN status or F1 06) before switching amplifier lines. "
+                            + "The test is only for a parked vehicle or an isolated bench with a stationary vehicle proof.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
         if (diag == null || !diag.extendedAudio) {
             actions.onAudioRefresh();
             return;
@@ -380,26 +400,86 @@ public final class AudioScreen {
         OpenFytProtocol.DiagSnapshot before = diag;
         new AlertDialog.Builder(ctx).setTitle("Test each line")
                 .setMessage("Switches the mutes and the amplifier in turn so you can measure or listen. Only while parked, "
-                        + "at low volume. At the end the app requests the previous settings. Verify them after the test. An AMP OFF request can override automatic startup until the next host restart.")
+                        + "at low volume. The Next button unlocks only after F2 shows the expected state. "
+                        + "At the end the app restores the previous settings. Verify them after the test. An AMP OFF request can override automatic startup until the next host restart.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Start", (d, w) -> step(0, before)).show();
+                .setPositiveButton("Start", (d, w) -> step(0, before, false)).show();
     }
 
-    private void step(int index, OpenFytProtocol.DiagSnapshot before) {
-        if (index == TEST.length || !actions.onAudioTestStep((byte[]) TEST[index][1])) {
+    private void step(int index, OpenFytProtocol.DiagSnapshot before, boolean sent) {
+        if (index == TEST.length) {
             putBack(before);
             return;
         }
-        new AlertDialog.Builder(ctx).setTitle((index + 1) + " of " + TEST.length + " · " + TEST[index][0])
-                .setMessage("Expected: " + TEST[index][2]).setCancelable(false)
-                .setNegativeButton("Stop", (d, w) -> putBack(before))
-                .setPositiveButton(index + 1 == TEST.length ? "Finish" : "Next", (d, w) -> step(index + 1, before)).show();
+        if (!actions.onAudioTestStep((byte[]) TEST[index][1])) {
+            if (sent) putBack(before); else actions.onAudioRefresh();
+            return;
+        }
+        testIndex = index;
+        testDeadline = SystemClock.uptimeMillis() + TEST_TIMEOUT_MS;
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx)
+                .setTitle((index + 1) + " of " + TEST.length + " · " + TEST[index][0])
+                .setMessage("Expected: " + TEST[index][2] + "\n\nWaiting for the observed F2 state...")
+                .setCancelable(false)
+                .setNegativeButton("Stop", (d, w) -> { cancelTest(); putBack(before); });
+        b.setPositiveButton(index + 1 == TEST.length ? "Finish" : "Next", null);
+        AlertDialog dialog = b.create();
+        dialog.setOnShowListener(x -> {
+            testDialog = dialog;
+            android.widget.Button next = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            next.setOnClickListener(v -> {
+                if (!next.isEnabled()) return;
+                int nextIndex = testIndex + 1;
+                cancelTest();
+                step(nextIndex, before, true);
+            });
+            refreshTestDialog();
+            testTimeout = this::refreshTestDialog;
+            ui.postDelayed(testTimeout, TEST_TIMEOUT_MS + 50);
+        });
+        dialog.setOnDismissListener(x -> {
+            if (testDialog != dialog) return;
+            testDialog = null;
+            if (testTimeout != null) ui.removeCallbacks(testTimeout);
+            testTimeout = null;
+            testIndex = -1;
+        });
+        dialog.show();
+    }
+
+    private void refreshTestDialog() {
+        if (testDialog == null || testIndex < 0 || testIndex >= TEST.length) return;
+        boolean matched = AudioData.audioTestMatched(testIndex, diag);
+        boolean timedOut = SystemClock.uptimeMillis() >= testDeadline;
+        String observed = diag == null ? "No fresh F2 diagnostics yet." : diag.gates() + "\n" + diag.amplifier();
+        String status = matched ? "Observed the expected state."
+                : timedOut ? "Timed out waiting for the expected state. You can continue or Stop."
+                : "Waiting for the observed F2 state...";
+        testDialog.setMessage("Expected: " + TEST[testIndex][2] + "\n\n" + status + "\n" + observed);
+        android.widget.Button next = testDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (next != null) next.setEnabled(matched || timedOut);
+    }
+
+    private void cancelTest() {
+        if (testTimeout != null) ui.removeCallbacks(testTimeout);
+        testTimeout = null;
+        testIndex = -1;
+        AlertDialog dialog = testDialog;
+        testDialog = null;
+        if (dialog != null) dialog.dismiss();
     }
 
     private void putBack(OpenFytProtocol.DiagSnapshot d) {
-        actions.onAudioTestStep(OpenFytProtocol.cmdAmp(d.ampRequested()));
-        actions.onAudioTestStep(OpenFytProtocol.frame(new byte[]{1, 0, (byte) ((d.audioFlags & 8) != 0 ? 0xA2 : 0xA0)}));
-        actions.onAudioTestStep(OpenFytProtocol.cmdUserMute(d.userMuted()));
-        actions.onAudioRefresh();
+        cancelTest();
+        byte[][] frames = {
+                OpenFytProtocol.cmdAmp(d.ampRequested()),
+                OpenFytProtocol.frame(new byte[]{1, 0, (byte) ((d.audioFlags & 8) != 0 ? 0xA2 : 0xA0)}),
+                OpenFytProtocol.cmdUserMute(d.userMuted())
+        };
+        for (int i = 0; i < frames.length; i++) {
+            final byte[] frame = frames[i];
+            ui.postDelayed(() -> actions.onAudioTestStep(frame), i * 350L);
+        }
+        ui.postDelayed(actions::onAudioRefresh, frames.length * 350L);
     }
 }

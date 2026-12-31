@@ -103,6 +103,9 @@ static void test_adc_freshness_inhibit(void) {
     send_frame(&c, 0x01, amp_on, sizeof amp_on);
     tick(&c, in, 7000);
     assert(c.out.unmute == PIN_HIGH && c.out.amp == PIN_HIGH);
+    uint8_t amp_off_ds[] = { 0xF1, 1, 18, 5 };   /* 500 ms mute-to-amp-off hold. */
+    send_frame(&c, 0xF1, amp_off_ds + 1, 3);
+    tick(&c, in, 1);
     /* Supply is sampled normally; saves are allowed. */
     c.supply_at = c.now;
     tick(&c, in, 1);
@@ -112,8 +115,23 @@ static void test_adc_freshness_inhibit(void) {
     in.supply_failed = true;
     tick(&c, in, 5);
     assert(c.out.unmute == PIN_LOW);
+    assert(c.out.amp == PIN_HIGH);              /* Mute leads PB13; hold is still running. */
     assert(!core_can_save(&c));
     assert(c.pm.adc_fault);
+    tick(&c, in, 300);
+    assert(c.out.amp == PIN_HIGH && c.out.unmute == PIN_LOW);
+    tick(&c, in, 250);
+    assert(c.out.amp == PIN_LOW && c.amp_fault);
+    /* Clearing the fault must not release PB6 or restart the amplifier until the host re-arms. */
+    in.supply_sampled = true;
+    in.supply_failed = false;
+    tick(&c, in, 50);
+    assert(c.out.amp == PIN_LOW && c.out.unmute == PIN_LOW && c.amp_fault);
+    send_frame(&c, 0x01, ready_cmd, sizeof ready_cmd);
+    tick(&c, in, 1);
+    assert(!c.amp_fault);
+    tick(&c, in, 6600);
+    assert(c.out.amp == PIN_HIGH && c.out.unmute == PIN_HIGH);
 }
 
 static void test_streaming_f4_09_trace(void) {
@@ -171,11 +189,45 @@ static void test_optin_amp_cycle_and_source_mute(void) {
     assert(!(c.mute_more & MORE_SOURCE));
 }
 
+static void test_amp_cycle_protection(void) {
+    Core c;
+    core_init(&c, NULL, "optin");
+    Inputs in = { .acc = true, .supply = 130, .supply_sampled = true };
+    tick(&c, in, 2100);
+    uint8_t ready_cmd[] = { 0x00, 0x00 };
+    send_frame(&c, 0x01, ready_cmd, sizeof ready_cmd);
+    uint8_t host_up[] = { 0xAA, 0x60 };
+    send_frame(&c, 0x01, host_up, sizeof host_up);
+    uint8_t amp_on[] = { 0x00, 0x57 }, amp_off[] = { 0x00, 0x56 };
+    send_frame(&c, 0x01, amp_on, sizeof amp_on);
+    tick(&c, in, 6600);
+    assert(c.out.amp == PIN_HIGH && c.audio.cycle_count == 1);
+    /* Two complete off/on cycles fill the three-edge limit. */
+    for (unsigned i = 0; i < 2; ++i) {
+        send_frame(&c, 0x01, amp_off, sizeof amp_off);
+        tick(&c, in, 2);
+        send_frame(&c, 0x01, amp_on, sizeof amp_on);
+        tick(&c, in, 2);
+        assert(c.out.amp == PIN_HIGH);
+    }
+    assert(c.audio.cycle_count == 3);
+    send_frame(&c, 0x01, amp_off, sizeof amp_off);
+    tick(&c, in, 2);
+    send_frame(&c, 0x01, amp_on, sizeof amp_on);
+    tick(&c, in, 10);
+    assert(c.out.amp != PIN_HIGH && c.audio.cycle_hold && c.audio.amp_blocked >= 1);
+    tick(&c, in, 20000);
+    assert(c.out.amp != PIN_HIGH);
+    tick(&c, in, 50000);   /* Past both the window and the first backoff. */
+    assert(c.out.amp == PIN_HIGH && !c.audio.cycle_hold);
+}
+
 int main(void) {
     test_host_not_ready_watch();
     test_adc_freshness_inhibit();
     test_streaming_f4_09_trace();
     test_optin_amp_cycle_and_source_mute();
+    test_amp_cycle_protection();
     puts("optin_test: all assertions passed");
     return 0;
 }

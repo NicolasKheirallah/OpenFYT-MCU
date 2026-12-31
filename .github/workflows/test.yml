@@ -68,12 +68,20 @@ jobs:
             done
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-settings" --compiler "$compiler" --settings target/n32g031/settings.example.json)
             echo "- $compiler with example settings $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-dsp" --compiler "$compiler" --dsp-gate)
+            echo "- $compiler with DSP gate $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-cycle" --compiler "$compiler" --amp-cycle-max 3)
+            echo "- $compiler with amplifier cycling protection $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Flash and RAM budget
         run: |
           for compiler in clang gcc; do
             python .github/workflows/check_flash_budget.py \
               "$RUNNER_TEMP/size-$compiler/openfyt.bin" "$RUNNER_TEMP/size-$compiler/openfyt.elf"
+            python .github/workflows/check_flash_budget.py \
+              "$RUNNER_TEMP/size-$compiler-dsp/openfyt.bin" "$RUNNER_TEMP/size-$compiler-dsp/openfyt.elf"
+            python .github/workflows/check_flash_budget.py \
+              "$RUNNER_TEMP/size-$compiler-cycle/openfyt.bin" "$RUNNER_TEMP/size-$compiler-cycle/openfyt.elf"
           done
       - name: Stack usage report
         run: |

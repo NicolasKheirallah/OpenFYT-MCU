@@ -112,6 +112,15 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
 endif()
 add_test(NAME n32g031-optin COMMAND n32g031-optin-tests)
 
+# Optional MainServer DSP gate protocol and diagnostics (OPENFYT_DSP_GATE=1).
+add_executable(n32g031-dsp-gate-tests ${N32_DIR}/tests/dsp_gate_test.c ${N32_DIR}/app/core.c ${N32_DIR}/app/audio.c ${N32_DIR}/app/power_mgr.c)
+target_include_directories(n32g031-dsp-gate-tests PRIVATE ${N32_DIR}/app)
+target_compile_definitions(n32g031-dsp-gate-tests PRIVATE OPENFYT_DSP_GATE=1)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(n32g031-dsp-gate-tests PRIVATE -Wno-conversion)
+endif()
+add_test(NAME n32g031-dsp-gate COMMAND n32g031-dsp-gate-tests)
+
 option(OPENFYT_EMULATE "Build and test the virtual Cortex-M0 image" OFF)
 if(OPENFYT_EMULATE)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)

@@ -150,12 +150,18 @@ code, text = run(sim, 'audio-stats', '--clear')
 assert code == 0 and 'amp_starts=0' in text, text
 with tempfile.TemporaryDirectory() as folder:
     saved = str(Path(folder, 'audio.json'))
-    code, text = run(sim, 'audio-config', '--export', saved, 'amp_rest_ds=20', 'source_gain:1=2', 'reverse_gain=0')
-    assert code == 0 and json.loads(text)['options']['source_gain'] == [{'source': 1, 'gain': 2}] and json.loads(text)['changed'], text
-    assert json.loads(text)['options']['reverse_gain'] == 0 and json.loads(text)['options']['call_gain'] is None, text
+    code, text = run(sim, 'audio-config', '--export', saved, 'amp_rest_ds=20', 'source_mute_10ms=5')
+    assert code == 0 and json.loads(text)['options']['source_mute_10ms'] == 5 and json.loads(text)['changed'], text
+    assert json.loads(text)['options']['source_gain'] == [] and json.loads(text)['options']['reverse_gain'] is None, text
+    assert run(sim, 'audio-config', 'source_gain:1=2')[0] == 1
+    assert run(sim, 'audio-config', 'reverse_gain=0')[0] == 1
     assert run(sim, 'audio-config', '--load', saved)[0] == 0
     assert run(sim, 'audio-config', '--export', saved)[0] == 1          # Never overwrites a backup.
 assert run(sim, 'audio-config', 'amp_rest_ds=101')[0] == 1 and run(sim, 'audio-config', 'nonsense=1')[0] == 1
+probe = bytearray(70)
+probe[0] = 0xF2; probe[1] = 1; probe[69] = 0x13
+assert 'dsp_state=settling' in control.audio_diag(probe), control.audio_diag(probe)
+assert any('DSP' in line for line in control.why_silent(probe)), control.why_silent(probe)
 code, text = run(sim, '--json', 'audio-test')
 steps = [json.loads(line) for line in text.splitlines()]
 assert code == 0 and len(steps) == len(control.SELF_TEST), text
