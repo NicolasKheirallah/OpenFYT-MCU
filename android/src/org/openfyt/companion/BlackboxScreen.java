@@ -157,7 +157,7 @@ public final class BlackboxScreen {
         empty.addView(M3Components.text(ctx, "No black-box log loaded yet", M3Tokens.TYPE_TITLE_SM, M3Tokens.ON_SURFACE, true));
         M3Components.addGap(ctx, empty, 4);
         TextView sub = M3Components.text(ctx,
-                "Tap Refresh Log over the MCU link to fetch the 16-entry retained lifecycle log.",
+                "Tap Refresh Log over the MCU link to fetch the 24-entry retained lifecycle log.",
                 M3Tokens.TYPE_BODY_MD, M3Tokens.ON_SURFACE_VARIANT, false);
         sub.setGravity(Gravity.CENTER);
         empty.addView(sub);
@@ -170,13 +170,15 @@ public final class BlackboxScreen {
     public void updateFeatures(OpenFytProtocol.FeatureInfo fi) {
         lastFeatures = fi;
         featureVersionView.setText(fi.version.isEmpty() ? "No version string reported" : fi.version);
-        featureMaskSub.setText(String.format(Locale.US, "Capability mask: 0x%08X", fi.mask));
+        featureMaskSub.setText(String.format(Locale.US, "Capability mask: 0x%08X", fi.mask) + fi.optionSummary());
 
         capabilityChipsHost.removeAllViews();
         String[] caps = OpenFytProtocol.FEATURE_NAMES;
         LinearLayout row = null;
         for (int i = 0; i < caps.length; i++) {
             if ((fi.mask & (1L << i)) == 0) continue;
+            if (i == 21 && (!fi.supports(OpenFytProtocol.Option.CAN_RULES)
+                    || !fi.supports(OpenFytProtocol.Option.CAN_FILTERS))) continue;
             if (row == null || row.getChildCount() >= 2) {
                 if (row != null) M3Components.addGap(ctx, capabilityChipsHost, 6);
                 row = new LinearLayout(ctx);
@@ -232,7 +234,7 @@ public final class BlackboxScreen {
         StringBuilder sb = new StringBuilder();
         for (int i = 2; i < payload.length; i++) {
             if (i > 2) sb.append((i - 2) % 16 == 0 ? '\n' : ' ');
-            sb.append(String.format(Locale.US, "%02X", payload[i] & 0xFF));
+            Hex.appendUpper(sb, payload, i, i + 1);
         }
         String hex = sb.toString();
         new AlertDialog.Builder(ctx)

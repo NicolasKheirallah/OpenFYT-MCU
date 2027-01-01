@@ -123,7 +123,7 @@ def confirmed(app):
     """Flash contents in which trial mode has already accepted this image."""
     flash, ident = bytearray(standalone(app)), int.from_bytes(app[0x30C:0x310], 'little')
     words = (0x314C5254, ident, ident ^ 0xFFFFFFFF, 1, 0x434F4E46)
-    flash[0xE800:0xE800 + 4 * len(words)] = b''.join(w.to_bytes(4, 'little') for w in words)
+    flash[0xEC00:0xEC00 + 4 * len(words)] = b''.join(w.to_bytes(4, 'little') for w in words)
     return bytes(flash)
 
 
@@ -217,9 +217,9 @@ def test_early_tx_and_sleep_with_can_traffic(app):
     m.send(0xE9, *early)
     m.run(3000)
     assert m.regs.get(0x40010824, 0) == 0x10000440 and not m.sent2
-    m.run(2500)  # No second host request. The original must leave once SWD releases PA14.
+    m.run(2500)
     m.run(20)
-    assert m.regs.get(0x40010824, 0) == 0x11000440 and bytes(m.sent2) == early
+    assert m.regs.get(0x40010824, 0) == 0x11000440 and not m.sent2, 'early SWD-window TX was replayed'
     # A confirmed one switches PA14 at its first byte, so that nothing is lost.
     m = Machine(confirmed(app), uart2_rate=3.84)
     m.analog[1] = 110 << 4
@@ -227,6 +227,8 @@ def test_early_tx_and_sleep_with_can_traffic(app):
     m.set_input('B', 12, 0)
     m.run(2500)
     assert m.regs.get(0x40010824, 0) == 0x10000440
+    # The emulator enables its host-UART DMA input at the debug-window boundary.
+    m.run(4500)
     m.send(1, 0xAA, 0x60)
     m.run(200)
     m.log.clear()
@@ -337,12 +339,13 @@ def test_can_hardening_and_f5(app):
     m4.send(0xE9, 0x2E, 0x81, 0x01, 0x01, 0x7C)
     m4.run(80)
     assert b'\x2e\x81\x01\x01\x7c' in bytes(m4.sent2), bytes(m4.sent2)
-    # 9. Other frame formats (5A A5, AA 55, 55 AA, FD 8-bit & 16-bit) arrive intact in 1 block.
+    # 9. Other frame formats (5A A5, A5 5A, AA 55, 55 AA, FD 8-bit & 16-bit) arrive intact in 1 block.
     m5 = Machine(confirmed(app), uart2_rate=3.84)
     m5.analog[1] = 110 << 4
     ready(m5)
     for sample in (
         bytes([0x5A, 0xA5, 3, 0x12, 1, 2, 3, 0x1A]),
+        bytes([0xA5, 0x5A, 3, 0x12, 1, 2, 3, 0x1A]),
         bytes([0xAA, 0x55, 3, 0x12, 1, 2, 3, 0x1A]),
         bytes([0x55, 0xAA, 3, 0x12, 1, 2, 3, 0x1A]),
         bytes([0xFD, 5, 1, 0x31, 0, 0x37]),
@@ -394,7 +397,7 @@ def suspend(m, traffic=False):
 
 def halts(m, ms):
     """How often the core executes WFI in that time."""
-    code = bytes(m.uc.mem_read(0x08002000, 0xC000))
+    code = bytes(m.uc.mem_read(0x08002000, 0xC800))
     count = [0]
 
     def hit(uc, address, size, data):

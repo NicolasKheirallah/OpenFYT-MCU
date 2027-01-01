@@ -19,6 +19,7 @@ final class AmpTimingWizard {
 
     private final Context ctx;
     private final Actions actions;
+    private AlertDialog dialog;
 
     AmpTimingWizard(Context ctx, Actions actions) {
         this.ctx = ctx;
@@ -57,8 +58,9 @@ final class AmpTimingWizard {
             b.setNeutralButton("Back", (d, w) -> step(v, index - 1));
         }
         b.setPositiveButton(index + 1 == v.length ? "Review & apply" : "Next", null);
-        AlertDialog dialog = b.create();
-        dialog.setOnShowListener(d -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
+        AlertDialog nextDialog = b.create();
+        dialog = nextDialog;
+        nextDialog.setOnShowListener(d -> nextDialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
             int parsed;
             try {
                 parsed = Integer.parseInt(input.getText().toString().trim());
@@ -71,10 +73,18 @@ final class AmpTimingWizard {
                 return;
             }
             v[index] = parsed;
-            dialog.dismiss();
+            nextDialog.dismiss();
             step(v, index + 1);
         }));
-        dialog.show();
+        nextDialog.setOnDismissListener(d -> { if (dialog == nextDialog) dialog = null; });
+        nextDialog.show();
+    }
+
+    /** Dismisses an open wizard dialog on Activity stop/destroy. */
+    void cleanup() {
+        AlertDialog current = dialog;
+        dialog = null;
+        if (current != null) current.dismiss();
     }
 
     private static String hint(int index) {

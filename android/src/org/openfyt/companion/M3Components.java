@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -15,6 +16,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -147,7 +149,7 @@ public final class M3Components {
             btn.addView(iv);
         }
         TextView tv = text(ctx, label, M3Tokens.TYPE_LABEL_LG, fg, true);
-        tv.setSingleLine(true);
+        tv.setMaxLines(3);
         tv.setTag("btn_label");
         btn.addView(tv);
         btn.setContentDescription(label);
@@ -239,7 +241,7 @@ public final class M3Components {
             root.addView(icon);
 
             label = M3Components.tabularText(ctx, text, M3Tokens.TYPE_LABEL_MD, fg, true);
-            label.setSingleLine(true);
+            label.setMaxLines(2);
             root.addView(label);
         }
 
@@ -281,7 +283,7 @@ public final class M3Components {
             root.addView(checkIcon);
 
             label = M3Components.text(ctx, text, M3Tokens.TYPE_LABEL_LG, M3Tokens.ON_SURFACE_VARIANT, true);
-            label.setSingleLine(true);
+            label.setMaxLines(2);
             root.addView(label);
             setSelected(ctx, initialSelected);
 
@@ -370,7 +372,7 @@ public final class M3Components {
             b.addView(chk);
 
             TextView tv = M3Components.text(ctx, txt, M3Tokens.TYPE_LABEL_LG, M3Tokens.ON_SURFACE_VARIANT, true);
-            tv.setSingleLine(true);
+            tv.setMaxLines(2);
             tv.setTag("seg_lbl");
             b.addView(tv);
             return b;
@@ -449,7 +451,7 @@ public final class M3Components {
 
             label = M3Components.text(ctx, title, M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, true);
             label.setGravity(Gravity.CENTER);
-            label.setSingleLine(true);
+            label.setMaxLines(3);
             LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             llp.topMargin = M3Tokens.dp(ctx, 4);
@@ -497,7 +499,8 @@ public final class M3Components {
             root.setOrientation(LinearLayout.HORIZONTAL);
             root.setGravity(Gravity.CENTER_VERTICAL);
             root.setClickable(true);
-            root.setFocusable(true);
+            root.setFocusable(false);
+            root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             root.setMinimumHeight(M3Tokens.dp(ctx, 60));
             int px = M3Tokens.dp(ctx, 14);
             int py = M3Tokens.dp(ctx, 10);
@@ -506,6 +509,7 @@ public final class M3Components {
 
             LinearLayout texts = new LinearLayout(ctx);
             texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             tlp.rightMargin = M3Tokens.dp(ctx, 12);
             texts.setLayoutParams(tlp);
@@ -518,12 +522,16 @@ public final class M3Components {
             }
             root.addView(texts);
 
+            final String description = title
+                    + (subtitle != null && !subtitle.isEmpty() ? ". " + subtitle : "");
             toggle = new Switch(ctx);
-            toggle.setContentDescription(title);
+            toggle.setContentDescription(description);
             toggle.setChecked(initial);
             styleSwitch(toggle);
+            applyStateDescription(toggle);
             toggle.setOnCheckedChangeListener((btn, isChecked) -> {
                 if (suppress) return;
+                applyStateDescription(btn);
                 btn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 if (listener != null) listener.onCheckedChanged(isChecked);
             });
@@ -537,7 +545,12 @@ public final class M3Components {
             suppress = true;
             toggle.setChecked(checked);
             suppress = false;
+            applyStateDescription(toggle);
         }
+    }
+
+    private static void applyStateDescription(android.widget.CompoundButton sw) {
+        if (Build.VERSION.SDK_INT >= 30) sw.setStateDescription(sw.isChecked() ? "On" : "Off");
     }
 
     public static void styleSwitch(Switch sw) {
@@ -711,6 +724,7 @@ public final class M3Components {
             root.setVisibility(View.GONE);
 
             msgView = M3Components.text(ctx, "", M3Tokens.TYPE_BODY_MD, M3Tokens.INVERSE_ON_SURFACE, false);
+            msgView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             mlp.rightMargin = M3Tokens.dp(ctx, 12);
             msgView.setLayoutParams(mlp);
@@ -738,6 +752,7 @@ public final class M3Components {
                 actionView.setVisibility(View.GONE);
             }
             root.setVisibility(View.VISIBLE);
+            if (message != null && !message.isEmpty()) msgView.announceForAccessibility(message);
             if (M3Tokens.animationsEnabled(ctx)) {
                 root.setAlpha(0f);
                 root.setTranslationY(M3Tokens.dp(ctx, 16));
@@ -751,7 +766,10 @@ public final class M3Components {
                 root.setAlpha(1f);
                 root.setTranslationY(0f);
             }
-            handler.postDelayed(hideTask, 3800);
+            boolean a11y = false;
+            AccessibilityManager manager = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (manager != null) a11y = manager.isEnabled();
+            handler.postDelayed(hideTask, a11y ? 8000 : 3800);
         }
 
         public void hide() {

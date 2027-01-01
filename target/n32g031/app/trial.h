@@ -13,12 +13,12 @@
 #define TRIAL_MS 300000u              /* Counted time for a new image to be confirmed. */
 #endif
 enum {
-    TRIAL_PAGES=4, TRIAL_PAGE=512,
+    TRIAL_PAGES=2, TRIAL_PAGE=512,
     TRIAL_MARKS=20,                   /* Slices in the first trial. */
     TRIAL_RETRY_MARKS=8,              /* Slices after each later hand-over: 2 of 5 minutes. */
 };
 #define TRIAL_SLICE (TRIAL_MS/TRIAL_MARKS)
-#define TRIAL_BASE 0x0800E800u
+#define TRIAL_BASE 0x0800EC00u
 #define TRIAL_MAGIC 0x314C5254u
 #define TRIAL_TICK 0xFFFF0000u
 #define TRIAL_FELL 0xFFFF5AA5u
@@ -47,8 +47,10 @@ typedef struct {
     bool proven;
 } Trial;
 
-/* Reads only. */
+/* Also discards records left by the older 4-page layout. A save-driven retry may finish a
+ * failed first attempt; meanwhile the trial continues in RAM without repeated flash writes. */
 void trial_init(Trial *trial, uint32_t id);
+bool trial_old_layout(void);
 /* Once per millisecond. counting: ignition on and supply good. hosted: the host is powered
  * and running. drained: nothing waits to be transmitted. heard: HEARD_ bits of new frames.
  * Returns TRIAL_HANDOVER (go to the bootloader now) or TRIAL_PROMPT (call core_prompt). */

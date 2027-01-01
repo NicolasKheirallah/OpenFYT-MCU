@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "core.h"
 #include "power_mgr.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -56,7 +57,7 @@ static void boot_playing(uint8_t source_command) {
 
 static void gate_is_diagnosable(void) {
     boot_playing(0x12); /* reported source 1 */
-    assert(!c.dsp_run && !c.dsp_routed);
+    assert(!c.dsp_state);
     assert(c.out.amp != PIN_HIGH && c.out.unmute == PIN_LOW);
     assert(audio_amp_state(&c, &(uint32_t){0}) == AMP_INHIBITED);
     uint8_t dsp = audio_dsp_diag(&c);
@@ -71,7 +72,7 @@ static void gate_is_diagnosable(void) {
 static void release_orders_preamp_amp_and_unmute(void) {
     boot_playing(0x12);
     gate(1, 1); tick(1);
-    assert(c.dsp_run && c.dsp_routed && c.dsp_source == 1);
+    assert(c.dsp_state == 2 && c.dsp_source == 1);
     assert(c.out.amp != PIN_HIGH);
     assert(audio_amp_state(&c, &(uint32_t){0}) == AMP_INHIBITED);
     tick(50); assert(c.out.amp != PIN_HIGH);
@@ -84,7 +85,7 @@ static void status_is_read_only(void) {
     gate(1, 1); tick(450);
     assert(c.out.amp == PIN_HIGH && c.out.unmute == PIN_HIGH);
     for (unsigned i = 0; i < 8; ++i) { gate(2, 0xFF); tick(400); }
-    assert(!c.dsp_run && !c.dsp_routed);
+    assert(!c.dsp_state);
     assert(c.out.amp != PIN_HIGH && c.out.unmute == PIN_LOW);
 }
 
@@ -94,12 +95,12 @@ static void source_change_and_release_same_tick(void) {
     assert(c.out.amp == PIN_HIGH && c.out.unmute == PIN_HIGH);
     source(0x15);          /* reported source 5 */
     gate(1, 5);            /* no tick between source change and release */
-    assert(c.dsp_run && c.dsp_routed && c.dsp_source == 5);
+    assert(c.dsp_state == 2 && c.dsp_source == 5);
     drain();
     gate(2, 0xFF); drain();
     unsigned plen = 0; const uint8_t *f1 = reply(0xF1, 0x7D, &plen);
     assert(f1 && plen == 5 && (f1[4] & 4) != 0);
-    tick(1); assert(c.dsp_routed && c.dsp_source == 5);
+    tick(1); assert(c.dsp_state == 2 && c.dsp_source == 5);
     tick(120); assert(c.out.unmute == PIN_HIGH);
 }
 
@@ -108,11 +109,11 @@ static void missing_route_grace_turns_amp_off(void) {
     gate(1, 1); tick(450);
     assert(c.out.amp == PIN_HIGH);
     source(0x15); tick(1);
-    assert(c.dsp_run && !c.dsp_routed);
+    assert(c.dsp_state == 1);
     tick(OPENFYT_DSP_ROUTE_GRACE_MS - 100);
-    assert(c.dsp_run && c.out.amp == PIN_HIGH);
+    assert(c.dsp_state == 1 && c.out.amp == PIN_HIGH);
     tick(300);
-    assert(!c.dsp_run && !c.dsp_routed && c.out.amp != PIN_HIGH);
+    assert(!c.dsp_state && c.out.amp != PIN_HIGH);
 }
 
 static void hold_and_power_loss_clear_the_gate(void) {
@@ -120,16 +121,35 @@ static void hold_and_power_loss_clear_the_gate(void) {
     gate(1, 1); tick(450);
     assert(c.out.amp == PIN_HIGH);
     gate(0, 0xFF); tick(1);
-    assert(!c.dsp_run && !c.dsp_routed && c.out.unmute == PIN_LOW);
+    assert(!c.dsp_state && c.out.unmute == PIN_LOW);
     tick(200); assert(c.out.amp != PIN_HIGH);
     gate(1, 1); tick(450);
     assert(c.out.amp == PIN_HIGH && c.out.unmute == PIN_HIGH);
     in.acc = false; tick(1100);
-    assert(!c.dsp_run && !c.dsp_routed);
+    assert(!c.dsp_state);
     tick(100); assert(c.out.amp != PIN_HIGH);
 }
 
+#if OPENFYT_AMP_CYCLE_MAX == 3
+static void dsp_releases_respect_cycle_limit(void) {
+    boot_playing(0x12);
+    for (unsigned edge = 1; edge <= 3; ++edge) {
+        gate(1, 1); tick(450);
+        assert(c.out.amp == PIN_HIGH && c.audio.cycle_count == edge);
+        gate(0, 0xFF); tick(250);
+        assert(c.out.amp != PIN_HIGH);
+    }
+    gate(1, 1); tick(450);
+    assert(c.dsp_state == 2 && c.audio.cycle_hold && c.audio.amp_blocked);
+    assert(c.out.amp != PIN_HIGH && c.out.unmute == PIN_LOW);
+}
+#endif
+
 int main(void) {
+#if OPENFYT_AMP_CYCLE_MAX == 3
+    assert(FEATURE_BITS==0x01FFFFBFu);
+    dsp_releases_respect_cycle_limit();
+#endif
     assert(FEATURE_BITS & (1u << 24));
     gate_is_diagnosable();
     release_orders_preamp_amp_and_unmute();

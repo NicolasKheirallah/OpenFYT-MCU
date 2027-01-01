@@ -1,8 +1,9 @@
-/* Application region behind the resident bootloader. Settings pages start at 0x0800E000,
- * and the original firmware's own settings at 0x0800F000 are never touched. */
+/* Application region behind the resident bootloader. OpenFYT's two settings pages start at
+ * 0x0800E800, its two trial pages at 0x0800EC00, and the original firmware's own settings at
+ * 0x0800F000 are never touched. */
 ENTRY(reset_handler)
 MEMORY {
-    ROM (rx) : ORIGIN = 0x08002000, LENGTH = 48K
+    ROM (rx) : ORIGIN = 0x08002000, LENGTH = 50K
     RAM (rw) : ORIGIN = 0x20000000, LENGTH = 8K - 32
     KEEP (rw) : ORIGIN = 0x20001FE0, LENGTH = 32
 }
@@ -22,7 +23,7 @@ SECTIONS {
     ASSERT(. <= 0x08002200, "No room left before the image fields")
     .info 0x08002200 : {
         KEEP(*(.info))
-        . = ALIGN(64);
+        . = ALIGN(4);
     } > ROM
     /* What detects a damaged image and hands over goes first, so a lost tail cannot take it. */
     .text : {
@@ -31,7 +32,7 @@ SECTIONS {
         *board.o(.text* .rodata*)
         *(.text*) *(.rodata*) . = ALIGN(4);
     } > ROM
-    .ARM.exidx : { *(.ARM.exidx*) } > ROM
+    /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }
     .data : { _data = .; *(.data*) . = ALIGN(4); _edata = .; } > RAM AT> ROM
     _load = LOADADDR(.data);
     .bss (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(8); _ebss = .; } > RAM

@@ -12,7 +12,19 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify workflow action pinning
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          text = pathlib.Path(".github/workflows/test.yml").read_text()
+          uses = re.findall(r"^\s*-\s+uses:\s*([^\s#]+)", text, re.M)
+          bad = [u for u in uses if not re.search(r"@[0-9a-f]{40}$", u)]
+          if bad:
+              print("Unpinned workflow actions: " + ", ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {len(uses)} workflow actions pinned to commit SHAs")
+          PY
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j 4
@@ -25,7 +37,7 @@ jobs:
       CC: clang
       CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all -ftrivial-auto-var-init=pattern
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j 4
@@ -35,23 +47,49 @@ jobs:
     env:
       CC: clang
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - run: echo "OPENFYT_OBJECT_CACHE=$RUNNER_TEMP/openfyt-object-cache" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       # Ubuntu's own Clang is older and makes an image over the size limit.
       - name: Install Clang 23 and GCC for Arm
         run: |
-          sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          keyring="$RUNNER_TEMP/llvm-snapshot.gpg"
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$keyring"
+          fingerprints="$(gpg --show-keys --with-colons "$keyring" | awk -F: '$1 == "fpr" {print $10}')"
+          if ! printf '%s\n' "$fingerprints" | grep -Fxq '6084F3CF814B57C1CF12EFD515CF4D18AF4F7421'; then
+            echo "LLVM repository key fingerprint mismatch: $fingerprints" >&2
+            exit 1
+          fi
+          sudo install -m 0644 "$keyring" /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           echo 'deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+          # APT installs come from the rolling LLVM 23 snapshot and Ubuntu archives.
+          # The repository key is verified, but package versions are not pinned by hash.
           sudo apt-get update
           sudo apt-get install -y clang-23 lld-23 gcc-arm-none-eabi
           echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
       - run: python -m pip install -r prototype/virtual/requirements.txt
-      - run: clang --version && ld.lld --version && arm-none-eabi-gcc --version
+      - name: Record installed toolchain versions
+        run: |
+          {
+            echo '### Toolchain versions'
+            echo '```'
+            clang --version
+            ld.lld --version
+            arm-none-eabi-gcc --version
+            echo '```'
+          } | tee "$RUNNER_TEMP/toolchain.txt" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Package all MCU variants
-        run: bash .github/scripts/package-mcu.sh dist/mcu
-      - uses: actions/upload-artifact@v7
+        run: |
+          bash .github/scripts/package-mcu.sh dist/mcu
+          cp "$RUNNER_TEMP/toolchain.txt" dist/mcu/
+      - name: Rebuild the default update without cached objects
+        run: |
+          env -u OPENFYT_OBJECT_CACHE python target/n32g031/build.py "$RUNNER_TEMP/repeated"
+          cmp dist/mcu/Stm32ud.bin "$RUNNER_TEMP/repeated/Stm32ud.bin"
+          python .github/scripts/test-flash-budget.py "$RUNNER_TEMP/repeated/openfyt.elf"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: OpenFYT-MCU
           path: dist/mcu/
@@ -63,25 +101,66 @@ jobs:
           echo '### Firmware size' >> "$GITHUB_STEP_SUMMARY"
           for compiler in clang gcc; do
             for without in '' power can macros audio-log all; do
-              size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler" --compiler "$compiler" --without "$without")
-              echo "- $compiler ${without:+without $without: }$size" | tee -a "$GITHUB_STEP_SUMMARY"
+              variant="${without:-full}"
+              args=()
+              if [[ -n "$without" ]]; then
+                args=(--without "$without")
+              else
+                # Default L7870 must leave 1 KiB in the 50 KiB application slot.
+                args=(--max-size 50176)
+              fi
+              size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-$variant" \
+                --compiler "$compiler" "${args[@]}")
+              echo "- $compiler ${without:+without $without: }$(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
             done
-            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-settings" --compiler "$compiler" --settings target/n32g031/settings.example.json)
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-settings" --compiler "$compiler" --max-size 51200 --settings target/n32g031/settings.example.json)
             echo "- $compiler with example settings $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
-            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-dsp" --compiler "$compiler" --dsp-gate)
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-dsp" --compiler "$compiler" --max-size 51200 --dsp-gate)
             echo "- $compiler with DSP gate $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
-            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-cycle" --compiler "$compiler" --amp-cycle-max 3)
-            echo "- $compiler with amplifier cycling protection $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-cycle" --compiler "$compiler" --max-size 51200 --amp-cycle-max 0)
+            echo "- $compiler without amplifier cycling protection $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-tv-ir" --compiler "$compiler" --max-size 50176 --tv-ir)
+            echo "- $compiler with stock TV infrared encoder $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-l6315" --compiler "$compiler" --platform L6315)
+            echo "- $compiler for L6315 $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Exercise combined audio options on both platforms
+        run: |
+          for compiler in clang gcc; do
+            bash .github/scripts/package-l7870-audio.sh "$RUNNER_TEMP/l7870-audio" "$compiler"
+            out="$RUNNER_TEMP/combined-$compiler-L6315"
+            python target/n32g031/build.py "$out" --compiler "$compiler" --platform L6315 \
+              --max-size 51200 --dsp-gate --amp-cycle-max 3 --tv-ir
+            python .github/workflows/check_flash_budget.py "$out/openfyt.bin" "$out/openfyt.elf"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: L7870-NOR-standard-DSP-cycle3
+          path: ${{ runner.temp }}/l7870-audio/*.zip
+          compression-level: 0
+          if-no-files-found: error
+      - name: Measure L7870 profiles and individual exclusions
+        shell: bash
+        run: |
+          for compiler in clang gcc; do
+            out="$RUNNER_TEMP/profiles-$compiler"
+            echo "### $compiler profile sizes in bytes" >> "$GITHUB_STEP_SUMMARY"
+            echo '```csv' >> "$GITHUB_STEP_SUMMARY"
+            python -u target/n32g031/tests/profile_sizes.py "$out" "$compiler" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            for variant in full daily dsp diagnostics without-audio-trace without-power-history without-power-profiles; do
+              python target/n32g031/tests/commands_test.py "$out/$variant/openfyt.bin" --full-dsp
+            done
+            python target/n32g031/tests/commands_test.py "$out/minimal/openfyt.bin"
           done
       - name: Flash and RAM budget
         run: |
           for compiler in clang gcc; do
-            python .github/workflows/check_flash_budget.py \
-              "$RUNNER_TEMP/size-$compiler/openfyt.bin" "$RUNNER_TEMP/size-$compiler/openfyt.elf"
-            python .github/workflows/check_flash_budget.py \
-              "$RUNNER_TEMP/size-$compiler-dsp/openfyt.bin" "$RUNNER_TEMP/size-$compiler-dsp/openfyt.elf"
-            python .github/workflows/check_flash_budget.py \
-              "$RUNNER_TEMP/size-$compiler-cycle/openfyt.bin" "$RUNNER_TEMP/size-$compiler-cycle/openfyt.elf"
+            for variant in full power can macros audio-log all settings dsp cycle tv-ir l6315; do
+              python .github/workflows/check_flash_budget.py \
+                "$RUNNER_TEMP/size-$compiler-$variant/openfyt.bin" \
+                "$RUNNER_TEMP/size-$compiler-$variant/openfyt.elf"
+            done
           done
       - name: Stack usage report
         run: |
@@ -98,13 +177,22 @@ jobs:
       - run: cmake --build build/m0
       - run: ctest --test-dir build/m0 --output-on-failure -j 4
   companion:
+    needs: virtual
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: OpenFYT-MCU
+          path: dist/mcu
+      - name: Verify downloaded MCU test image
+        run: |
+          test -s dist/mcu/Stm32ud.bin
+          echo "OPENFYT_TEST_IMAGE=$GITHUB_WORKSPACE/dist/mcu/Stm32ud.bin" >> "$GITHUB_ENV"
       - run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
@@ -113,7 +201,9 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.1"
-      - if: "!startsWith(github.ref, 'refs/tags/companion-v')"
+      # Both build steps inherit OPENFYT_TEST_IMAGE from GITHUB_ENV.
+      - name: Plain developer build
+        if: "!startsWith(github.ref, 'refs/tags/companion-v')"
         run: bash android/build.sh
       - name: Sign Companion release
         if: startsWith(github.ref, 'refs/tags/companion-v')
@@ -123,6 +213,7 @@ jobs:
           OPENFYT_APK_KEY_ALIAS: ${{ secrets.OPENFYT_APK_KEY_ALIAS }}
           OPENFYT_APK_KEYSTORE_PASS: ${{ secrets.OPENFYT_APK_KEYSTORE_PASS }}
           OPENFYT_APK_KEY_PASS: ${{ secrets.OPENFYT_APK_KEY_PASS }}
+          EXPECTED_CERT_SHA256: ${{ secrets.OPENFYT_EXPECTED_APK_CERT_SHA256 }}
         run: |
           umask 077
           export OPENFYT_APK_KEYSTORE="$RUNNER_TEMP/companion.jks"
@@ -131,23 +222,45 @@ jobs:
           printf '%s' "${KEYSTORE:?Missing APK keystore}" | base64 -d > "$OPENFYT_APK_KEYSTORE"
           printf '%s\n' "${PUBLIC_KEY:?Missing MCU public key}" > "$OPENFYT_RELEASE_KEY"
           bash android/build.sh --release
-      - uses: actions/upload-artifact@v7
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK/build-tools/35.0.1/apksigner"
+          certs="$("$APKSIGNER" verify --print-certs android/OpenFYT-Companion.apk)"
+          printf '%s\n' "$certs"
+          expected="$(printf '%s' "${EXPECTED_CERT_SHA256:?Missing OPENFYT_EXPECTED_APK_CERT_SHA256 secret}" | tr -d ':' | tr 'A-F' 'a-f')"
+          actual="$(printf '%s\n' "$certs" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')"
+          test -n "$expected" && test "$actual" = "$expected"
+          pub="$(openssl rsa -pubin -in "$OPENFYT_RELEASE_KEY" -outform DER -pubout | openssl base64 -A)"
+          test -n "$pub"
+          unzip -p android/OpenFYT-Companion.apk classes.dex > "$RUNNER_TEMP/companion-classes.dex"
+          LC_ALL=C grep -aFq "$pub" "$RUNNER_TEMP/companion-classes.dex"
+      - name: Record Companion build tools
+        run: |
+          { java -version 2>&1; javac -version; echo "Android SDK 35, build tools 35.0.1"; } >android/toolchain.txt
+      - name: Release packaging rehearsal
+        run: bash android/test/release.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: OpenFYT-Companion
-          path: android/OpenFYT-Companion.apk
+          path: |
+            android/OpenFYT-Companion.apk
+            android/toolchain.txt
           if-no-files-found: error
 
+  # Publishing is tag-gated and scoped to contents: write. Restrict release tags to
+  # trusted maintainers; consider requiring a protected GitHub environment
+  # (with required reviewers) for this job before enabling release publication.
   release:
     needs: [test, sanitize, virtual, companion]
     if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/mcu-v') || startsWith(github.ref, 'refs/tags/companion-v'))
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ startsWith(github.ref, 'refs/tags/mcu-v') && 'OpenFYT-MCU' || 'OpenFYT-Companion' }}
           path: dist
@@ -156,7 +269,9 @@ jobs:
           if [[ $GITHUB_REF_NAME == mcu-v* ]]; then
             version=$(cd target/n32g031 && python3 -c 'import build; print(build.RELEASE)')
             expected="mcu-v$version"
+            mv dist/toolchain.txt "$RUNNER_TEMP/toolchain.txt"
             python3 .github/scripts/verify-mcu.py dist
+            mv "$RUNNER_TEMP/toolchain.txt" dist/
           else
             version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)
             expected="companion-v$version"
@@ -172,6 +287,11 @@ jobs:
             openssl dgst -sha256 -sign <(printf '%s\n' "${PRIVATE_KEY:?Missing MCU signing key}") -out "$file.sig" "$file"
             openssl dgst -sha256 -verify <(printf '%s\n' "${PUBLIC_KEY:?Missing MCU public key}") -signature "$file.sig" "$file"
           done
+      - name: Sign and verify all assets of this component
+        env:
+          PRIVATE_KEY: ${{ secrets.OPENFYT_RELEASE_PRIVATE_KEY }}
+          PUBLIC_KEY: ${{ secrets.OPENFYT_RELEASE_PUBLIC_KEY }}
+        run: bash .github/scripts/sign-manifest.sh dist
       - name: Publish tagged component
         env:
           GH_TOKEN: ${{ github.token }}

@@ -19,6 +19,7 @@ public final class OpenFytProtocol {
     public static final int POLICY_AMP_ALWAYS_ON = 16;
     public static final int POLICY_REV_MUTE = 32;
     public static final int POLICY_DBL_DELAY = 64;
+    public static final int POLICY_HOST_PROMPT = 128;
 
     public static final String[] STORAGE_NAMES = {
         "empty", "ok", "failed", "other version kept", "imported from stock", "set by the image"
@@ -61,12 +62,13 @@ public final class OpenFytProtocol {
         "Bus Checksum & Failsafe",
         "Extended Audio Diag",
         "PVD Gate & Wear Stats",
-        "CAN Status, Tap & Auto-Baud (F5)",
+        "CAN Status (F5)",
         "CAN Profiles & Auto-ACK",
         "Host Vehicle Bridge (F1 06)",
         "CAN Rules & Traffic Shaping",
-        "Audio Options & Trace",
-        "Intelligent Power Management (F6)"
+        "Audio Counters",
+        "Intelligent Power Management (F6)",
+        "DSP Readiness Gate (F1 7D)"
     };
     public static final String[] MUTE_REASON_NAMES = {
         "host-muted", "temp-mute", "crank-mute", "reverse-mute",
@@ -106,6 +108,15 @@ public final class OpenFytProtocol {
 
     /** Best-effort human-readable decode of a CAN-box payload (Raise 2E, Hiworld 5A A5, AA 55, 55 AA, ACKs). */
     public static String decodeCanFrame(byte[] d) {
+        return decodeCanFrame(d, 0);
+    }
+
+    /**
+     * Decodes a CAN-box payload using policy bus_sum mode 0..4:
+     * 0 sum-1 (or sum/~sum for AA55/55AA [type,len]), 1 unchecked,
+     * 2 sum, 3 XOR, 4 ~sum. 2E frames always use the fixed checksum.
+     */
+    public static String decodeCanFrame(byte[] d, int busSumMode) {
         if (d == null || d.length == 0) return "";
         int b0 = d[0] & 0xFF;
         if (d.length == 1) {
@@ -131,14 +142,16 @@ public final class OpenFytProtocol {
                     xr ^= v;
                 }
                 int chk = d[d.length - 1] & 0xFF;
-                boolean ok = chk == ((sum - 1) & 0xFF) || chk == sum || chk == xr || chk == ((~sum) & 0xFF);
                 if ((d[2] & 0xFF) + 5 == d.length) {
                     return String.format("%s type=0x%02X len=%d [%s] %s",
-                            hdr, d[3] & 0xFF, d[2] & 0xFF, hexRange(d, 4, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+                            hdr, d[3] & 0xFF, d[2] & 0xFF, hexRange(d, 4, d.length - 1),
+                            checksumLabel(sum, xr, chk, busSumMode, false));
                 }
                 if ((d[3] & 0xFF) + 5 == d.length) {
+                    boolean tlPair = (b0 == 0xAA && b1 == 0x55) || (b0 == 0x55 && b1 == 0xAA);
                     return String.format("%s[TL] type=0x%02X len=%d [%s] %s",
-                            hdr, d[2] & 0xFF, d[3] & 0xFF, hexRange(d, 4, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+                            hdr, d[2] & 0xFF, d[3] & 0xFF, hexRange(d, 4, d.length - 1),
+                            checksumLabel(sum, xr, chk, busSumMode, tlPair));
                 }
             }
         }
@@ -152,9 +165,9 @@ public final class OpenFytProtocol {
                     xr ^= v;
                 }
                 int chk = d[d.length - 1] & 0xFF;
-                boolean ok = chk == ((sum - 1) & 0xFF) || chk == sum || chk == xr || chk == ((~sum) & 0xFF);
                 return String.format("%02X type=0x%02X len=%d [%s] %s",
-                        b0, d[2] & 0xFF, d.length - 4, hexRange(d, 3, d.length - 1), ok ? "CRC OK" : "CRC BAD");
+                        b0, d[2] & 0xFF, d.length - 4, hexRange(d, 3, d.length - 1),
+                        checksumLabel(sum, xr, chk, busSumMode, false));
             }
             if (lenByte >= 3 && lenByte + 2 == d.length) {
                 int s1 = 0;
@@ -190,6 +203,22 @@ public final class OpenFytProtocol {
         return hexRange(d, 0, d.length);
     }
 
+    private static String checksumLabel(int sum, int xr, int chk, int mode, boolean tlDefault) {
+        if (mode == 1) return "CRC unchecked";
+        boolean ok;
+        switch (mode) {
+            case 2: ok = chk == sum; break;
+            case 3: ok = chk == xr; break;
+            case 4: ok = chk == ((~sum) & 0xFF); break;
+            case 0:
+                if (tlDefault) ok = chk == ((~sum) & 0xFF) || chk == sum;
+                else ok = chk == ((sum - 1) & 0xFF);
+                break;
+            default: return "CRC unchecked";
+        }
+        return ok ? "CRC OK" : "CRC BAD";
+    }
+
     public static int crc8Smbus(byte[] d, int off, int len) {
         int crc = 0;
         for (int i = 0; i < len; i++) {
@@ -202,12 +231,7 @@ public final class OpenFytProtocol {
     }
 
     static String hexRange(byte[] d, int from, int to) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = from; i < to; i++) {
-            if (i > from) sb.append(' ');
-            sb.append(String.format("%02X", d[i] & 0xFF));
-        }
-        return sb.toString();
+        return Hex.spacedUpper(d, from, to);
     }
 
     /**
@@ -226,7 +250,7 @@ public final class OpenFytProtocol {
         if (raw == null || raw.length < 21) return "Incomplete policy array";
         for (int v : raw) if (v < 0 || v > 255) return "Expected unsigned bytes";
         if (raw[0] > 105 || raw[1] > 115 || raw[2] > 100 || raw[3] > 120 || raw[4] > 120 || raw[5] > 120
-                || raw[9] > 50 || raw[10] > 100 || raw[11] > 50 || raw[16] > 127
+                || raw[9] > 50 || raw[10] > 100 || raw[11] > 50
                 || (raw.length >= 24 && (raw[21] > 4 || raw[23] > 150))) return "Value outside firmware limits";
         int lo = raw[0] != 0 ? raw[0] : 64;
         int hi = raw[1] != 0 ? raw[1] : 70;
@@ -421,8 +445,21 @@ public final class OpenFytProtocol {
         return frame(new byte[]{(byte) 0xF5, 6, (byte) slot, (byte) profile, (byte) type,
                 (byte) offset, (byte) mask, (byte) match, (byte) target, (byte) arg, (byte) flags});
     }
+    /**
+     * Raw stock 0x67 baud field. Stock accepts 0..0xFFFFFF, echoes it and keeps it in RAM.
+     * This is intentionally not a safe configuration helper: on OpenFYT zero programs the
+     * hardware at 38400 while echoing zero, and implausible values can break CAN-box UART until reset.
+     * Use {@link #cmdCanBaudSafe(int)} for ordinary UI/configuration actions.
+     */
     public static byte[] cmdCanBaud(int baud) {
+        if (baud < 0 || baud > 0xFFFFFF) throw new IllegalArgumentException("Baud out of 24-bit range: " + baud);
         return frame(new byte[]{0x67, (byte) ((baud >> 16) & 0xFF), (byte) ((baud >> 8) & 0xFF), (byte) (baud & 0xFF)});
+    }
+
+    /** Bounded 0x67 helper for the supported OpenFYT/F5 USART2 range. */
+    public static byte[] cmdCanBaudSafe(int baud) {
+        if (baud < 1200 || baud > 921600) throw new IllegalArgumentException("Safe baud out of range: " + baud);
+        return cmdCanBaud(baud);
     }
     public static byte[] cmdCanProtocol(int hi, int lo) { return frame(new byte[]{0x61, (byte) hi, (byte) lo}); }
     public static byte[] cmdVehicleState(int flags, int speedKmh, int illumPct) {
@@ -506,6 +543,7 @@ public final class OpenFytProtocol {
         public final int[] steering = new int[6];
         public final int digIn, digOut, panelVcom, socTemp, busErrors;
         public final boolean hasCanStats;
+        /** {@code baud} is the legacy F2 u16 * 100 value: it cannot represent >6,553,500 or non-multiples of 100. Prefer F5 00 hwBaud when available. */
         public final int busRxBytes, busTxBytes, busOre, busFe, busNe, busOvf, baud;
         public final boolean hasCanTotals, canTxPin, hasAudioDiag;
         public final long canRx, canQueued, canSent;
@@ -624,8 +662,6 @@ public final class OpenFytProtocol {
 
     public static DiagSnapshot decodeDiag(byte[] p) {
         if (p == null || p.length < 19 || (p[0] & 0xFF) != 0xF2 || (p[1] & 0xFF) != 1) return null;
-        // Reject partial extensions rather than accidentally offering the legacy toggle.
-        if (p.length != 19 && p.length != 29 && p.length != 56 && p.length != 58 && p.length != 68 && p.length < 70) return null;
         return new DiagSnapshot(p);
     }
 
@@ -670,12 +706,78 @@ public final class OpenFytProtocol {
         return new BlackboxLog(pc, lr, busErr, list);
     }
 
+    /** Bit positions in build.py OPTIONS, carried in the optional F4 02 version suffix. */
+    public enum Option {
+        TV_IR, CAN_AUTOBAUD, CAN_TAP, CAN_INJECT, CAN_LOOPBACK, CAN_RULES, CAN_FILTERS, CAN_PDC,
+        TOUCH_IR, FIXED_IR, DVD_KEYS, AUDIO_TRACE, POWER_HISTORY, POWER_PROFILES, RGB_EFFECTS,
+        GM_TELEMETRY, PANEL_LEARNING
+    }
+
     public static final class FeatureInfo {
         public final long mask;
         public final String version;
+        public final int cycleLimit; // -1 when old firmware has no extension
+        private final int excluded;
+
         FeatureInfo(long mask, String version) {
             this.mask = mask;
-            this.version = version;
+            int at = version.lastIndexOf("+F");
+            int bits = -1;
+            if (at >= 0 && at + 7 == version.length() && version.substring(at + 2).matches("[0-9A-F]{5}")) {
+                int value = Integer.parseInt(version.substring(at + 2), 16);
+                if ((value >>> 17) <= 4) bits = value;
+            }
+            this.version = bits < 0 ? version : version.substring(0, at);
+            cycleLimit = bits < 0 ? -1 : bits >>> 17;
+            excluded = bits < 0 ? 0 : bits & 0x1FFFF;
+        }
+
+        public boolean supports(Option option) {
+            if ((excluded & (1 << option.ordinal())) != 0) return false;
+            switch (option) {
+                case CAN_PDC: return supports(Option.CAN_RULES);
+                case CAN_AUTOBAUD: case CAN_TAP: case CAN_INJECT: case CAN_LOOPBACK:
+                case CAN_FILTERS: case CAN_RULES: case GM_TELEMETRY: return (mask & (1L << 18)) != 0;
+                case AUDIO_TRACE: return (mask & (1L << 22)) != 0;
+                case POWER_HISTORY: case POWER_PROFILES: return (mask & (1L << 23)) != 0;
+                default: return true;
+            }
+        }
+
+        public String optionSummary() {
+            if (cycleLimit < 0) return "";
+            StringBuilder result = new StringBuilder("\nAmplifier cycle limit: ").append(cycleLimit == 0 ? "off" : cycleLimit);
+            String separator = "\nExcluded: ";
+            for (Option option : Option.values()) if (!supports(option)) {
+                result.append(separator).append(option.name().toLowerCase(java.util.Locale.US).replace('_', '-'));
+                separator = ", ";
+            }
+            return result.toString();
+        }
+
+        /** Check framed requests before polling or dispatching a queued UI action. */
+        public boolean allows(byte[] frame) {
+            if (frame == null || frame.length < 6) return false;
+            int op = frame[4] & 255, sub = frame.length > 6 ? frame[5] & 255 : -1;
+            int arg = frame.length > 7 ? frame[6] & 255 : -1;
+            if (op == 0xF5) {
+                if ((mask & (1L << 18)) == 0) return false;
+                switch (sub) {
+                    case 1: return supports(Option.CAN_TAP);
+                    case 2: return supports(Option.CAN_INJECT);
+                    case 3: return arg == 1 ? supports(Option.CAN_RULES) : arg != 2 || supports(Option.CAN_FILTERS);
+                    case 5: return supports(Option.CAN_FILTERS);
+                    case 6: return supports(Option.CAN_RULES);
+                    case 8: return supports(Option.CAN_AUTOBAUD);
+                    case 9: return supports(Option.CAN_LOOPBACK);
+                }
+            }
+            if (op == 0xF4 && sub == 9) return supports(Option.AUDIO_TRACE);
+            if (op == 0xF4 && sub == 10) return (mask & (1L << 22)) != 0;
+            if (op == 0xC2 || (op == 0xC1 && sub != 4)) return supports(Option.PANEL_LEARNING);
+            if (op == 0xE6) return supports(Option.TOUCH_IR);
+            if (op == 1 && sub == 0 && (arg == 0x76 || arg == 0x77)) return supports(Option.FIXED_IR);
+            return true;
         }
     }
 

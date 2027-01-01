@@ -24,6 +24,7 @@ final class DashboardMotion {
                     !Integer.toString(Wk2Reports.WK2).equals(fields[1]) ||
                     !("1031".equals(fields[2]) || "1032".equals(fields[2])) ||
                     !("speed".equals(fields[3]) || "RPM".equals(fields[3]))) return null;
+            if ("1032".equals(fields[2]) && "speed".equals(fields[3])) return null;
             try {
                 double k = Double.parseDouble(fields[4]);
                 return Double.isFinite(k) && k > 0 ? new Mapping(Integer.parseInt(fields[2]), fields[3], k) : null;
@@ -54,15 +55,15 @@ final class DashboardMotion {
     void revalidate(GpsHistory history, int previousFlags) {
         frameCheck = history.checkFrame(kmh, kmh > 0 && (previousFlags & 1) != 0);
         Mapping m = mapping1031();
-        syuCheck = history.check1031(kmh, m, m != null && "speed".equals(m.signal)
-                && (previousFlags & 2) != 0);
+        boolean syuSpeed = m != null && m.code == 1031 && "speed".equals(m.signal);
+        syuCheck = history.check1031(kmh, m, syuSpeed && (previousFlags & 2) != 0);
         if (syuCheck.paused) times[0] = -1;
     }
 
     String validation() {
         StringBuilder text = new StringBuilder();
         if (kmh > 0) text.append(frameCheck.describe("2E 28")).append("\n");
-        if (saved[0] != null && "speed".equals(saved[0].signal))
+        if (saved[0] != null && saved[0].code == 1031 && "speed".equals(saved[0].signal))
             text.append(syuCheck.describe("SYU 1031")).append("\n");
         if (pauseFlags() != 0) text.append("Run GPS calibration until three qualifying checks agree.\n");
         return text.toString();
@@ -97,6 +98,7 @@ final class DashboardMotion {
 
     void install(Mapping m) {
         if (m == null) return;
+        if ((m.code != 1031 && m.code != 1032) || (m.code == 1032 && "speed".equals(m.signal))) return;
         int i = m.code - 1031;
         if (i == 0 && (saved[0] == null || !saved[0].encode().equals(m.encode())))
             syuCheck = new GpsHistory.Check(false);
@@ -131,7 +133,8 @@ final class DashboardMotion {
         if (!wk2 || (code != 1031 && code != 1032)) return;
         int i = code - 1031;
         Mapping m = saved[i];
-        if (m == null || (i == 0 && syuCheck.paused)) return;
+        if (m == null || m.code != code || (m.code == 1032 && "speed".equals(m.signal))
+                || (i == 0 && syuCheck.paused)) return;
         times[i] = -1;
         if (ints == null || ints.length == 0 || ints[0] < 0) return;
         double raw = ints[0] / m.factor;

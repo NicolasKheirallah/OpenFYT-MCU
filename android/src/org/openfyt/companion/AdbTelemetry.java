@@ -27,9 +27,11 @@ public final class AdbTelemetry {
     private static final class CacheEntry {
         final byte[] data;
         final String decoded;
-        CacheEntry(byte[] data, String decoded) {
+        final int mode;
+        CacheEntry(byte[] data, String decoded, int mode) {
             this.data = data;
             this.decoded = decoded;
+            this.mode = mode;
         }
     }
     private static final Map<Integer, CacheEntry> DECODE_CACHE = new LinkedHashMap<Integer, CacheEntry>(DECODE_CACHE_MAX, 0.75f, true) {
@@ -40,28 +42,37 @@ public final class AdbTelemetry {
 
     /** Caches best-effort CAN payload decoding for repeated frames and ACKs. */
     public static synchronized String decodeCanFrameCached(byte[] data) {
+        return decodeCanFrameCached(data, 0);
+    }
+
+    /** Cache includes the active policy bus_sum mode so labels cannot leak across configurations. */
+    public static synchronized String decodeCanFrameCached(byte[] data, int busSumMode) {
         if (data == null || data.length == 0) return "";
-        int key = Arrays.hashCode(data);
+        int mode = Math.max(0, Math.min(4, busSumMode));
+        int key = Arrays.hashCode(data) * 31 + mode;
         CacheEntry hit = DECODE_CACHE.get(key);
-        if (hit != null && Arrays.equals(hit.data, data)) return hit.decoded;
-        String decoded = OpenFytProtocol.decodeCanFrame(data);
-        DECODE_CACHE.put(key, new CacheEntry(Arrays.copyOf(data, data.length), decoded));
+        if (hit != null && hit.mode == mode && Arrays.equals(hit.data, data)) return hit.decoded;
+        String decoded = OpenFytProtocol.decodeCanFrame(data, mode);
+        DECODE_CACHE.put(key, new CacheEntry(Arrays.copyOf(data, data.length), decoded, mode));
         return decoded;
     }
 
     public static final class TapRecord {
         public final long wallMs;
-        public final int mcuTsMs, flags;
+        public final int mcuTsMs, flags, busSumMode;
         public final boolean tx;
         public final byte[] data;
         public String hex;
         public String decoded;
 
-        TapRecord(long wallMs, OpenFytProtocol.CanTapFrame tap) {
+        TapRecord(long wallMs, OpenFytProtocol.CanTapFrame tap) { this(wallMs, tap, 0); }
+
+        TapRecord(long wallMs, OpenFytProtocol.CanTapFrame tap, int busSumMode) {
             this.wallMs = wallMs;
             this.mcuTsMs = tap.tsMs;
             this.flags = tap.flags;
             this.tx = tap.tx;
+            this.busSumMode = Math.max(0, Math.min(4, busSumMode));
             this.data = Arrays.copyOf(tap.data, tap.data.length);
         }
 
@@ -73,7 +84,7 @@ public final class AdbTelemetry {
 
         /** Decodes on first use with a bounded cache for repeated frames. */
         public synchronized String decoded() {
-            if (decoded == null) decoded = decodeCanFrameCached(data);
+            if (decoded == null) decoded = decodeCanFrameCached(data, busSumMode);
             return decoded;
         }
     }
@@ -99,6 +110,7 @@ public final class AdbTelemetry {
     private String mcuVersion = "";
     private long featureMask = -1;
     private String featureVersion = "";
+    private long featureAtMs;
 
     private OpenFytProtocol.HealthReport health;
     private long healthAtMs;
@@ -111,13 +123,21 @@ public final class AdbTelemetry {
     private OpenFytProtocol.CanStatus canStatus;
     private long canStatusAtMs;
     private OpenFytProtocol.CanConfigHeader canConfig;
+    private long canConfigAtMs;
     private List<OpenFytProtocol.CanRuleEntry> canRules;
+    private long canRulesAtMs;
     private List<OpenFytProtocol.CanFilterEntry> canFilters;
+    private long canFiltersAtMs;
     private Power.Live powerLive;
     private long powerLiveAtMs;
 
+    private int canBusSumMode;
     private long tapTotal;
     private final Deque<TapRecord> tapRing = new ArrayDeque<>(MAX_TAP_FRAMES);
+
+    public synchronized void setCanBusSumMode(int mode) {
+        canBusSumMode = Math.max(0, Math.min(4, mode));
+    }
     private final Deque<FytRecord> fytRing = new ArrayDeque<>(MAX_FYT_SIGNALS);
 
     public synchronized void setFytStatus(String status, boolean connected) {
@@ -135,9 +155,14 @@ public final class AdbTelemetry {
     }
 
     public synchronized void recordFeatures(OpenFytProtocol.FeatureInfo fi) {
+        recordFeatures(fi, System.currentTimeMillis());
+    }
+
+    public synchronized void recordFeatures(OpenFytProtocol.FeatureInfo fi, long wallMs) {
         if (fi == null) return;
         this.featureMask = fi.mask;
         this.featureVersion = fi.version == null ? "" : fi.version;
+        this.featureAtMs = wallMs;
     }
 
     public synchronized void recordHealth(OpenFytProtocol.HealthReport h, long wallMs) {
@@ -176,15 +201,33 @@ public final class AdbTelemetry {
     }
 
     public synchronized void recordCanConfig(OpenFytProtocol.CanConfigHeader cfg) {
-        if (cfg != null) this.canConfig = cfg;
+        recordCanConfig(cfg, System.currentTimeMillis());
+    }
+
+    public synchronized void recordCanConfig(OpenFytProtocol.CanConfigHeader cfg, long wallMs) {
+        if (cfg == null) return;
+        this.canConfig = cfg;
+        this.canConfigAtMs = wallMs;
     }
 
     public synchronized void recordCanRules(List<OpenFytProtocol.CanRuleEntry> rules) {
-        if (rules != null) this.canRules = new ArrayList<>(rules);
+        recordCanRules(rules, System.currentTimeMillis());
+    }
+
+    public synchronized void recordCanRules(List<OpenFytProtocol.CanRuleEntry> rules, long wallMs) {
+        if (rules == null) return;
+        this.canRules = new ArrayList<>(rules);
+        this.canRulesAtMs = wallMs;
     }
 
     public synchronized void recordCanFilters(List<OpenFytProtocol.CanFilterEntry> filters) {
-        if (filters != null) this.canFilters = new ArrayList<>(filters);
+        recordCanFilters(filters, System.currentTimeMillis());
+    }
+
+    public synchronized void recordCanFilters(List<OpenFytProtocol.CanFilterEntry> filters, long wallMs) {
+        if (filters == null) return;
+        this.canFilters = new ArrayList<>(filters);
+        this.canFiltersAtMs = wallMs;
     }
 
     public synchronized void recordPowerLive(Power.Live live, long wallMs) {
@@ -193,13 +236,36 @@ public final class AdbTelemetry {
         this.powerLiveAtMs = wallMs;
     }
 
+    /** Clears live MCU/vehicle data when a link drops; connection identity and the tap ring stay. */
+    public synchronized void resetOnDisconnect() {
+        health = null;
+        healthAtMs = 0;
+        status = null;
+        statusAtMs = 0;
+        diag = null;
+        diagAtMs = 0;
+        blackbox = null;
+        blackboxAtMs = 0;
+        canStatus = null;
+        canStatusAtMs = 0;
+        canConfig = null;
+        canConfigAtMs = 0;
+        canRules = null;
+        canRulesAtMs = 0;
+        canFilters = null;
+        canFiltersAtMs = 0;
+        powerLive = null;
+        powerLiveAtMs = 0;
+        fytRing.clear();
+    }
+
     public synchronized String recordCanTap(OpenFytProtocol.CanTapFrame tap, long wallMs) {
         return recordCanTap(tap, wallMs, true);
     }
 
     synchronized String recordCanTap(OpenFytProtocol.CanTapFrame tap, long wallMs, boolean serialize) {
         if (tap == null) return null;
-        TapRecord rec = new TapRecord(wallMs, tap);
+        TapRecord rec = new TapRecord(wallMs, tap, canBusSumMode);
         if (tapRing.size() >= MAX_TAP_FRAMES) tapRing.removeFirst();
         tapRing.addLast(rec);
         tapTotal++;
@@ -351,6 +417,7 @@ public final class AdbTelemetry {
         sb.append(",\"featureMask\":").append(featureMask)
                 .append(",\"featureVersion\":");
         appendJsonString(sb, featureVersion);
+        sb.append(",\"featureWallMs\":").append(featureAtMs);
         sb.append('}');
 
         sb.append(",\"health\":");
@@ -433,7 +500,8 @@ public final class AdbTelemetry {
         if (canConfig == null) {
             sb.append("null");
         } else {
-            sb.append("{\"profile\":").append(canConfig.profile)
+            sb.append("{\"wallMs\":").append(canConfigAtMs)
+                    .append(",\"profile\":").append(canConfig.profile)
                     .append(",\"uartMode\":").append(canConfig.uartMode)
                     .append(",\"autoAckMs\":").append(canConfig.autoAckMs)
                     .append(",\"flags\":").append(canConfig.flags)
@@ -442,6 +510,7 @@ public final class AdbTelemetry {
                     .append('}');
         }
 
+        sb.append(",\"rulesWallMs\":").append(canRulesAtMs);
         sb.append(",\"rules\":");
         if (canRules == null) {
             sb.append("null");
@@ -464,6 +533,7 @@ public final class AdbTelemetry {
             sb.append(']');
         }
 
+        sb.append(",\"filtersWallMs\":").append(canFiltersAtMs);
         sb.append(",\"filters\":");
         if (canFilters == null) {
             sb.append("null");
@@ -545,13 +615,7 @@ public final class AdbTelemetry {
     }
 
     public static String toHex(byte[] data) {
-        if (data == null || data.length == 0) return "";
-        StringBuilder sb = new StringBuilder(data.length * 3 - 1);
-        for (int i = 0; i < data.length; i++) {
-            if (i > 0) sb.append(' ');
-            sb.append(String.format(Locale.US, "%02X", data[i] & 0xFF));
-        }
-        return sb.toString();
+        return Hex.spacedUpper(data);
     }
 
     public static void appendJsonString(StringBuilder sb, String s) {

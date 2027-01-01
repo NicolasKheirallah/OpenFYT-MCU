@@ -3,6 +3,7 @@ package org.openfyt.companion;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
+import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -10,6 +11,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -78,9 +80,11 @@ public final class PolicyScreen {
         dirtyChip = new M3Components.StatusChip(ctx, R.drawable.ic_check_circle, "Read MCU to sync",
                 M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
         LinearLayout chipWrap = new LinearLayout(ctx);
-        chipWrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        chipWrap.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         chipWrap.addView(dirtyChip.root);
         topBar.addView(chipWrap);
+        M3Components.addGap(ctx, topBar, 8);
 
         readRevertBtn = M3Components.outlinedButton(ctx, "Read", R.drawable.ic_refresh, v -> {
             // With unsent edits this undoes them, connected or not.
@@ -92,7 +96,10 @@ public final class PolicyScreen {
         applyBtn = M3Components.filledButton(ctx, "Apply Policy", R.drawable.ic_check_circle, v -> { if (synced != null) emitApply(); });
         M3Components.setPillButtonEnabled(applyBtn, false);
         topBar.addView(applyBtn);
-        root.addView(topBar);
+        HorizontalScrollView topScroll = new HorizontalScrollView(ctx);
+        topScroll.setHorizontalScrollBarEnabled(false);
+        topScroll.addView(topBar);
+        root.addView(topScroll);
 
         M3Components.addGap(ctx, root, 12);
 
@@ -282,7 +289,10 @@ public final class PolicyScreen {
         M3Components.addGap(ctx, macroBtns, 8);
         macroSaveBtn = M3Components.tonalButton(ctx, "Save Macro Slot", 0, v -> emitMacro());
         macroBtns.addView(macroSaveBtn);
-        macroCard.addView(macroBtns);
+        HorizontalScrollView macroScroll = new HorizontalScrollView(ctx);
+        macroScroll.setHorizontalScrollBarEnabled(false);
+        macroScroll.addView(macroBtns);
+        macroCard.addView(macroScroll);
         pBus.addView(macroCard);
         catPanels[4] = pBus;
 
@@ -403,6 +413,53 @@ public final class PolicyScreen {
     /** What the edits started from, or null before the first read. */
     public int[] baseline() { return synced == null ? null : synced.raw; }
 
+    /** True while the screen holds edits that have not been verified on the MCU. */
+    public boolean isDirty() { return dirty; }
+
+    /** Persists the synced baseline, dirty flag and every edited widget value across recreation. */
+    public void saveState(Bundle state) {
+        if (state == null) return;
+        state.putIntArray("policy.synced", synced == null ? null : synced.raw);
+        state.putIntArray("policy.edited", currentValues());
+        state.putBoolean("policy.dirty", dirty);
+        state.putInt("policy.category", activeCat);
+        state.putInt("policy.hyst", powerLowHystAdc);
+        state.putString("policy.macroText", macroInput.getText().toString());
+    }
+
+    /** Restores saved state without marking the restored edits as synced. */
+    public void restoreState(Bundle state) {
+        if (state == null) return;
+        int[] raw = state.getIntArray("policy.synced");
+        if (raw != null && raw.length == OpenFytProtocol.POLICY_SIZE) {
+            OpenFytProtocol.Policy p = new OpenFytProtocol.Policy();
+            System.arraycopy(raw, 0, p.raw, 0, raw.length);
+            synced = p;
+        } else {
+            synced = null;
+        }
+        int[] edited = state.getIntArray("policy.edited");
+        if (edited != null && edited.length == OpenFytProtocol.POLICY_SIZE) applyWidgets(edited);
+        else if (synced != null) applyWidgets(synced.raw);
+        powerLowHystAdc = Math.max(0, state.getInt("policy.hyst", powerLowHystAdc));
+        String macro = state.getString("policy.macroText");
+        if (macro != null) macroInput.setText(macro);
+        activeCat = Math.max(0, Math.min(catChips.length - 1, state.getInt("policy.category", activeCat)));
+        for (int i = 0; i < catChips.length; i++) {
+            catChips[i].setSelected(ctx, i == activeCat);
+            catPanels[i].setVisibility(i == activeCat ? View.VISIBLE : View.GONE);
+        }
+        updateDerivedVisuals();
+        if (state.getBoolean("policy.dirty", false)) {
+            dirty = false;
+            markDirty();
+        } else if (synced != null) {
+            markSynced("Read from MCU");
+        } else {
+            markSynced("Read MCU to sync");
+        }
+    }
+
     /** Another controller may answer next, so nothing read before counts any more. */
     public void disconnected() {
         synced = null;
@@ -411,36 +468,39 @@ public final class PolicyScreen {
 
     public void loadPolicy(OpenFytProtocol.Policy pol) {
         synced = pol;
-
-        sLowOff.setValue(pol.raw[0], false);
-        sLowOn.setValue(pol.raw[1], false);
-        sCrankDs.setValue(pol.raw[2], false);
-        sAccGrace.setValue(pol.raw[3], false);
-        sFanOn.setValue(pol.raw[4], false);
-        sFanOff.setValue(pol.raw[5], false);
-        sMuteLead.setValue(pol.raw[6], false);
-        sUnmuteLag.setValue(pol.raw[7], false);
-        sKeyTol.setValue(pol.raw[10], false);
-        sDblClick.setValue(pol.raw[11], false);
-        sRgbR.setValue(pol.raw[12], false);
-        sRgbG.setValue(pol.raw[13], false);
-        sRgbB.setValue(pol.raw[14], false);
-        sRgbNight.setValue(pol.raw[15], false);
-        swCrankMute.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_CRANK_MUTE) != 0);
-        swHwRecovery.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_HW_RECOVERY) != 0);
-        swBusCheck.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_BUS_CHECK) != 0);
-        swAmpAlwaysOn.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_AMP_ALWAYS_ON) != 0);
-        swRevMute.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0);
-        sAmpOnDs.setValue(pol.raw[17], false);
-        sAmpOffDs.setValue(pol.raw[18], false);
-        sTempMuteDs.setValue(pol.raw[19], false);
-        sBeepMs.setValue(pol.raw[20], false);
+        applyWidgets(pol.raw);
         updateDerivedVisuals();
-        delaySingle.setCheckedQuiet((pol.raw[16] & OpenFytProtocol.POLICY_DBL_DELAY) != 0);
-        busSum.setValue(pol.raw[21], false);
-        failSafe.setValue(pol.raw[22], false);
-        overtemp.setValue(pol.raw[23], false);
         markSynced("Read from MCU");
+    }
+
+    private void applyWidgets(int[] raw) {
+        sLowOff.setValue(raw[0], false);
+        sLowOn.setValue(raw[1], false);
+        sCrankDs.setValue(raw[2], false);
+        sAccGrace.setValue(raw[3], false);
+        sFanOn.setValue(raw[4], false);
+        sFanOff.setValue(raw[5], false);
+        sMuteLead.setValue(raw[6], false);
+        sUnmuteLag.setValue(raw[7], false);
+        sKeyTol.setValue(raw[10], false);
+        sDblClick.setValue(raw[11], false);
+        sRgbR.setValue(raw[12], false);
+        sRgbG.setValue(raw[13], false);
+        sRgbB.setValue(raw[14], false);
+        sRgbNight.setValue(raw[15], false);
+        swCrankMute.setCheckedQuiet((raw[16] & OpenFytProtocol.POLICY_CRANK_MUTE) != 0);
+        swHwRecovery.setCheckedQuiet((raw[16] & OpenFytProtocol.POLICY_HW_RECOVERY) != 0);
+        swBusCheck.setCheckedQuiet((raw[16] & OpenFytProtocol.POLICY_BUS_CHECK) != 0);
+        swAmpAlwaysOn.setCheckedQuiet((raw[16] & OpenFytProtocol.POLICY_AMP_ALWAYS_ON) != 0);
+        swRevMute.setCheckedQuiet((raw[16] & OpenFytProtocol.POLICY_REV_MUTE) != 0);
+        delaySingle.setCheckedQuiet((raw[16] & OpenFytProtocol.POLICY_DBL_DELAY) != 0);
+        sAmpOnDs.setValue(raw[17], false);
+        sAmpOffDs.setValue(raw[18], false);
+        sTempMuteDs.setValue(raw[19], false);
+        sBeepMs.setValue(raw[20], false);
+        busSum.setValue(raw[21], false);
+        failSafe.setValue(raw[22], false);
+        overtemp.setValue(raw[23], false);
     }
 
     public void setPowerLowHystAdc(int hyst) {
@@ -490,16 +550,17 @@ public final class PolicyScreen {
         }
     }
 
-    private void emitApply() {
-        // Gamma, night floor and fade moved the panel's VCOM voltage, not its brightness. Kept as they are.
-        int flags = (synced.raw[16] & OpenFytProtocol.POLICY_GAMMA)
+    /** Current widget values over the synced baseline; unedited bytes come from the baseline. */
+    private int[] currentValues() {
+        int[] base = synced != null ? synced.raw : new int[OpenFytProtocol.POLICY_SIZE];
+        int[] candidate = Arrays.copyOf(base, OpenFytProtocol.POLICY_SIZE);
+        // Preserve bits without a dedicated control: gamma and POLICY_HOST_PROMPT.
+        int flags = (base[16] & (OpenFytProtocol.POLICY_GAMMA | OpenFytProtocol.POLICY_HOST_PROMPT))
                 | (swCrankMute.isChecked() ? OpenFytProtocol.POLICY_CRANK_MUTE : 0)
                 | (swHwRecovery.isChecked() ? OpenFytProtocol.POLICY_HW_RECOVERY : 0)
                 | (swBusCheck.isChecked() ? OpenFytProtocol.POLICY_BUS_CHECK : 0)
                 | (swAmpAlwaysOn.isChecked() ? OpenFytProtocol.POLICY_AMP_ALWAYS_ON : 0)
                 | (swRevMute.isChecked() ? OpenFytProtocol.POLICY_REV_MUTE : 0);
-
-        int[] candidate = new int[OpenFytProtocol.POLICY_SIZE];
         candidate[0] = sLowOff.getValue();
         candidate[1] = sLowOn.getValue();
         candidate[2] = sCrankDs.getValue();
@@ -508,8 +569,8 @@ public final class PolicyScreen {
         candidate[5] = sFanOff.getValue();
         candidate[6] = sMuteLead.getValue();
         candidate[7] = sUnmuteLag.getValue();
-        candidate[8] = synced.raw[8];
-        candidate[9] = synced.raw[9];
+        candidate[8] = base[8];
+        candidate[9] = base[9];
         candidate[10] = sKeyTol.getValue();
         candidate[11] = sDblClick.getValue();
         candidate[12] = sRgbR.getValue();
@@ -524,6 +585,12 @@ public final class PolicyScreen {
         candidate[18] = sAmpOffDs.getValue();
         candidate[19] = sTempMuteDs.getValue();
         candidate[20] = sBeepMs.getValue();
+        return candidate;
+    }
+
+    private void emitApply() {
+        // Gamma, night floor and fade moved the panel's VCOM voltage, not its brightness. Kept as they are.
+        int[] candidate = currentValues();
 
         String err = OpenFytProtocol.validatePolicyValues(candidate, powerLowHystAdc);
         if (err != null) {

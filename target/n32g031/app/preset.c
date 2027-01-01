@@ -14,8 +14,10 @@ PresetResult preset_apply(Settings *s) {
     if(same) return PRESET_NONE;
     for(unsigned at=0;at<sizeof runs;) {
         uint8_t *to=(uint8_t *)s+(runs[at]|(unsigned)runs[at+1]<<8);
-        unsigned count=runs[at+2];
-        for(at+=3;count;--count) *to++=runs[at++];
+        uint8_t encoded=runs[at+2];
+        unsigned count=encoded&0x7F;
+        at+=3;
+        for(;count;--count) *to++=encoded&0x80 ? 0 : runs[at++];
     }
     /* A new policy can clash with power limits that were set on the unit. The chosen settings win. */
     if(!settings_valid(s)) power_limits_default(&s->power_cfg);

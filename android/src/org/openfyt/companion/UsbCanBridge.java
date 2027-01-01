@@ -65,7 +65,7 @@ public final class UsbCanBridge {
         sb.append(String.format(Locale.US, f.extended ? "%08X" : "%03X", f.id & (f.extended ? 0x1FFFFFFF : 0x7FF)));
         sb.append(Integer.toHexString(f.data.length & 0xF).toUpperCase(Locale.US));
         if (!f.rtr) {
-            for (byte b : f.data) sb.append(String.format(Locale.US, "%02X", b & 0xFF));
+            Hex.appendUpper(sb, f.data);
         }
         sb.append('\r');
         return sb.toString();
@@ -146,6 +146,10 @@ public final class UsbCanBridge {
 
     /** Export captured tap frames as CSV. */
     public static String exportCsv(List<OpenFytProtocol.CanTapFrame> frames) {
+        return exportCsv(frames, 0);
+    }
+
+    public static String exportCsv(List<OpenFytProtocol.CanTapFrame> frames, int busSumMode) {
         long[] ts = unwrapTimestamps(frames);
         StringBuilder sb = new StringBuilder("ts_ms,dir,crc_ok,len,hex,decoded\n");
         for (int i = 0; i < frames.size(); i++) {
@@ -155,7 +159,7 @@ public final class UsbCanBridge {
               .append((f.flags & 1) != 0 ? 1 : 0).append(',')
               .append(f.data.length).append(',')
               .append(toHex(f.data)).append(",\"")
-              .append(OpenFytProtocol.decodeCanFrame(f.data).replace("\"", "'")).append("\"\n");
+              .append(OpenFytProtocol.decodeCanFrame(f.data, busSumMode).replace("\"", "'")).append("\"\n");
         }
         return sb.toString();
     }
@@ -185,8 +189,6 @@ public final class UsbCanBridge {
     }
 
     private static String toHex(byte[] b) {
-        StringBuilder sb = new StringBuilder(b.length * 2);
-        for (byte v : b) sb.append(String.format(Locale.US, "%02x", v & 0xFF));
-        return sb.toString();
+        return Hex.lower(b);
     }
 }

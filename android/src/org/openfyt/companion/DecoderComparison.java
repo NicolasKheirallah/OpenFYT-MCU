@@ -11,7 +11,9 @@ final class DecoderComparison {
     private final MotionConfidence motion1031 = new MotionConfidence(1031);
     private final MotionConfidence motion1032 = new MotionConfidence(1032);
     DashboardMotion.Mapping[] verifiedMotion() {
-        return new DashboardMotion.Mapping[]{motion1031.verified(), motion1032.verified()};
+        DashboardMotion.Mapping second = motion1032.verified();
+        if (second != null && (second.code != 1032 || !"RPM".equals(second.signal))) second = null;
+        return new DashboardMotion.Mapping[]{motion1031.verified(), second};
     }
 
     private final Set<String> recordings = new HashSet<>();

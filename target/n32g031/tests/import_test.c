@@ -62,7 +62,7 @@ static void sample_table(uint8_t *t) {
 }
 static void sample_settings(Settings *s) {
     settings_default(s);
-    s->lines=LINE_AMP|LINE_HANDBRAKE;            /* Bits without a known line stay behind. */
+    s->lines=LINE_AMP|LINE_TOGGLE|LINE_HANDBRAKE|LINE_PANEL;   /* Stock bit 2 is inverted: beep enabled. */
     s->mask=0x55; s->bits[0]=0x08; s->bits[1]=0x01;
     for(unsigned ch=0;ch<6;++ch) s->steering[4][ch]=(uint8_t)(0x40+ch);
     s->steering[0][2]=0x80; s->steering[17][5]=0x20;
@@ -87,8 +87,15 @@ static void conversion(void) {
     /* The last record of a key counts. */
     with(t); word(2,2+KEYS_STORED,(uint32_t)79<<16|10<<8|3); CHECK(imports() && got.vcom==10 && got.avdd==3);
     with(t); word(2,127,(uint32_t)79<<16|10<<8|3); CHECK(!imports());          /* After a gap: damage. */
-    /* The original flags a requested update in the marker before it hands over. */
-    t[244]=0xA9; with(t); CHECK(imports() && same(&expect)); t[244]=0x56;
+    /* The original resets chunk A when an update marker is pending before importing. */
+    Settings updated=expect;
+    updated.bits[1]=0x20; updated.tuple[0]=2; updated.tuple[1]=updated.tuple[2]=0; updated.tuple[3]=0xFF;
+    updated.threshold[0]=updated.threshold[1]=0;
+    t[244]=0xA9; with(t); CHECK(imports() && !memcmp(&got,&updated,sizeof got));
+    t[244]=0x56;
+    t[0]&=~0x04; with(t); CHECK(imports() && (got.lines&LINE_BEEP_OFF));   /* Stock bit 2 clear: beep off. */
+    t[0]|=0x04; t[244]=0xA9; with(t); CHECK(imports() && !memcmp(&got,&updated,sizeof got));
+    t[244]=0x56; with(t); CHECK(imports() && same(&expect));
     /* A page whose first word was never written is in force too. */
     with(t); header(2,UINT32_MAX,0); CHECK(imports() && same(&expect));
 }
@@ -110,12 +117,12 @@ static void rejected(void) {
 }
 static void partial(void) {
     uint8_t t[TABLE]; sample_table(t);
-    t[0]=0xFF; with(t); CHECK(imports()); CHECK(!got.lines); sample_table(t);
+    t[0]=0xFF; with(t); CHECK(imports()); CHECK(got.lines==(LINE_AMP|LINE_ANTENNA|LINE_TOGGLE|LINE_HANDBRAKE|LINE_PANEL)); sample_table(t);
     /* Values out of range fall back one field or one group at a time. */
-    t[158]=101; t[159]=4; t[221]=60; t[224+3]=7;
+    t[158]=101; t[159]=4; t[220]=30; t[221]=60; t[222]=40; t[224+3]=7;
     with(t); CHECK(imports()); CHECK(settings_valid(&got));
-    CHECK(got.vcom==50 && got.avdd==0 && got.window[0]==19 && got.window[1]==0 && got.window[2]==7);
-    CHECK(got.mode[3]==0 && got.mode[17]==6 && got.mask==0x55);
+    CHECK(got.vcom==50 && got.avdd==0 && got.window[0]==23 && got.window[1]==59 && got.window[2]==23 && got.window[3]==30);
+    CHECK(got.mode[3]==7 && got.mode[17]==6 && got.mask==0x55);
     /* Only the records that exist count, and a steering key needs all six. */
     sample_table(t); blank(); header(2,0xEEEE,0);
     unsigned at=2;

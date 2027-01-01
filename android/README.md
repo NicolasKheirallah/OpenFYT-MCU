@@ -10,7 +10,7 @@
 
 ## Screenshots
 
-These images predate the Power destination and the removal of the estimated voltage.
+These images predate the Power, Audio and Stock MCU screens and the removal of the estimated voltage.
 
 | MCU Dashboard | Policy Tuning (Power & Sleep) |
 |---|---|
@@ -28,11 +28,11 @@ These images predate the Power destination and the removal of the estimated volt
 
 - **MCU Dashboard:** Glanceable 2×2 telemetry grid (Power & Uptime with reset cause and stack headroom, Thermal & Fan, Supply & Inputs with raw ADC counts and a separate calibrated F6 reading when available, and CAN/UART2 bus stats), stateful Material 3 controls for Speaker Output (with decoded `mute_reason`), External Amplifier, Antenna Power (`ANT`), Manual Fan (`0x7C`), and Key-Beep buzzer, a 2-second live auto-poll toggle, a bench keep-alive (`01 AA 60`) toggle, a background foreground-service SoC thermal feeder (`0xF1 02`), and a collapsible raw ADC/GPIO/Health/FYT diagnostics drawer with one-tap report copy.
 - **Policy Tuning (`0xF1`):** Reads, edits, validates, reverts, applies (with safe coupled-threshold write ordering), and resets (`0xF4 01`) all 24 OpenFYT policy fields (including `mute_lead_ds` at offset `6`) organized into 5 Material 3 FilterChip categories (`Power & Sleep`, `Thermal & Fan`, `Audio & Amp`, `Display & RGB`, `Steering & Bus`) with 52dp automotive sliders/steppers, live labeled Day/Night button RGB preview swatches, OEM presets, dirty-state tracking, and a confirmed reset to defaults.
-- **CAN Bus (`0xF5`):** Automated CAN-box root-cause diagnosis banner, `F5 00` live counters and DMA/ring high-water marks, `F5 04` protocol profile (13 profiles incl. `A5 5A`, `STX..ETX`, `SLCAN`, `BinCAN-FD`) / UART mode / auto-ACK / flags editor, `F5 05`/`F5 06` traffic filter & MCU signal rule editors, `F5 08` passive auto-baud probe & `F5 09` loopback self-test, `F5 01` live decoded RX/TX frame sniffer with `0xFF` ACK latency badges and one-tap JSONL/CSV/candump export, `F5 02` bench frame injector, optional `com.syu.ms` CAN module binding, and `UsbCanBridge` SLCAN/ELM327 codec.
-- **Stock MCU:** Needs the USB-UART link. Steering-wheel key learning and modes (`01 10 00`–`02`, `50`/`51`, `35`, `32`), panel key learning and table read (`C1`–`C5`), infrared (`01 09`, `76`/`77`, `E6`), clock sync (`0D`), the PC13 schedule (`96`/`97`, `06 23`–`26`), camera and PC13 on request (`C4`–`C7`), and the options in `0A`, `0C`, `42`/`43`, `7E` and `7F`. The saved options stay locked until **Read Full State** has loaded them, and again after the link or the MCU restarts.
-- **Audio & Amplifier (`0xF4 09`–`0C`):** Says in words what keeps the sound off, edits the audio options (short mute on a source change, amplifier delays, mute after reverse, beeps), offers three starting points for common installations, tests each line in turn, shows the last 40 changes by the millisecond with counters, and copies or restores a backup. Only edited values are written, and each write is read back.
-- **Crash Black-Box (`0xF3` / `0xF4`):** Displays retained Cortex-M0 fault `PC` and `LR`, `USART2` bus error count (`ORE`/`FE`/`NE`), host `USART1` error/reset/save-failure status, all 24 decoded firmware capability chips (`0xF4 02`), two-step bench trial confirmation (`0xF4 04`), raw settings hex dump (`0xF4 08`), a hairline-divided 16-entry lifecycle event timeline (including `AMP`, `MUTE`, decoded `BUS_ERR` classes, `BUS_LOST`, `BUS_BAUD`, `BUS_DROP`, and `BUS_BAD` events) with humanized units, and one-tap log copy.
-- **Route B Updater:** Stepped two-column safety workflow with live vehicle/service readiness checks (`com.syu.ms`, ACC, and supply voltage gating), 5-point `Stm32ud.bin` pre-flight verification, `SHA-256` fingerprint, mandatory variant-warning acknowledgment, and a locked `FLASH MCU` confirmation dialog.
+- **CAN Bus (`0xF5`):** Automated CAN-box root-cause diagnosis banner, `F5 00` live counters and DMA/ring high-water marks, `F5 04` protocol profile (13 profiles incl. `A5 5A`, `STX..ETX`, `SLCAN`, `BinCAN-FD`) / UART mode / auto-ACK / flags editor, `F5 05`/`F5 06` traffic filter & MCU signal rule editors, `F5 08` passive auto-baud probe & `F5 09` loopback self-test, `F5 01` live decoded RX/TX frame sniffer with `0xFF` ACK latency badges and one-tap JSONL/CSV/candump export, `F5 02` bench frame injector, optional `com.syu.ms` CAN module binding, and `UsbCanBridge` SLCAN/ELM327 codec. Safe 0x67 configuration is 1200–921600. The raw stock 0x67 helper deliberately accepts 0–0xFFFFFF for bench work: on OpenFYT zero is echoed but programs 38400, while implausible values can break CAN-box RX until reset.
+- **Stock MCU:** Needs the USB-UART link. Steering-wheel key learning and modes (`01 10 00`–`02`, `50`/`51`, `35`, `32`), panel key learning and table read (`C1`–`C5`), infrared (`01 09`, `76`/`77`, `E6`), clock sync (`0D`), the PC13 schedule (`96`/`97`, `06 23`–`26`), camera and PC13 on request (`C4`–`C7`), and the options in `0A`, `0C`, `42`/`43`, `7E` and `7F`. Key modes accept raw bytes 0–255 for keys 1–17; key 0 is always forced to mode 2. A real full-state `0x33` announce treats omitted modes ≥ 7 as known-high, while self-generated `0x32` echoes and timed-out reads cannot mark the other 17 keys known. Repeated **Read Full State** requests retain the last snapshot, follow stock's about-10-second `b91` cooldown and report queue admission only as queued. `0D` validates fields client-side only. The status banner shows PF6/PF7 reports and the last C7/C6 panel-light state without duplicating indicator text. AA63/AA90 first queue their bench opcode, then perform bounded, paced `01 00 00` retries only in PWR_RUN and keep every gated `01 00`/`01 10`/`01 09` control guarded until a complete state is verified. `0x32`, `0x35`, C1/C2/C5 and E6 are labeled as ungated. AA90 resets working RAM settings to defaults and schedules a save; it does not reload flash or EEPROM. `7F 0` means the active profile's RAP limit while ACC is on, or about 1.5 seconds if ACC is already off.
+- **Audio & Amplifier (`0xF4 09`–`0C`):** Says in words what keeps the sound off (including host silence `audio_flags` bit 3 and the source-change PA13 timer), edits the audio options (short mute on a source change, amplifier delays, mute after reverse, beeps), offers three starting points for common installations, tests each line in turn, shows the last 40 changes by the millisecond with counters, and copies or restores a backup. Only edited values are written, and each write is read back. Line-test restore derives host silence from the pre-test snapshot, restores user mute first and amplifier last, omits PA13 writes after a source change or while a non-host timer must finish, and verifies the result with fresh F2. Queue admission alone is reported as unverified.
+- **Crash Black-Box (`0xF3` / `0xF4`):** Displays retained Cortex-M0 fault `PC` and `LR`, `USART2` bus error count (`ORE`/`FE`/`NE`), host `USART1` error/reset/save-failure status, all 25 decoded firmware capability chips (`0xF4 02`), including the DSP readiness gate bit 24, two-step bench trial confirmation (`0xF4 04`), raw settings hex dump (`0xF4 08`), a hairline-divided 24-entry lifecycle event timeline (including `AMP`, `MUTE`, decoded `BUS_ERR` classes, `BUS_LOST`, `BUS_BAUD`, `BUS_DROP`, and `BUS_BAD` events) with humanized units, and one-tap log copy.
+- **Route B Updater:** Stepped two-column safety workflow with live vehicle/service readiness checks (`com.syu.ms`, ACC, and supply voltage gating, with stale telemetry locking the flash button), 5-point `Stm32ud.bin` pre-flight verification, publisher signature verification when a release key is embedded, `SHA-256` fingerprint, mandatory variant-warning acknowledgment, and a locked `FLASH MCU` confirmation dialog. Structural validity is separate from the platform policy: a valid L6315 image is shown as unsupported and cannot enter Route B, which remains L7870-only.
 - **Optional USB-UART bench mode:** Android USB permission prompt, hot-plug attach/detach handling, and `115200 8N1` initialization for CP210x, CH340/CH341, FTDI, and CDC-ACM adapters.
 
 ## Intelligent Power Management
@@ -47,7 +47,7 @@ Select **Power** on the rail or tap the power reading on Dashboard. Black-Box li
 
 ### Editing and calibration
 
-Use a parked vehicle with a verified stationary bridge signal. A fresh F5 status reporting motion blocks changes. When F5 is present but no valid speed feed exists, confirmation is restricted to an isolated bench by operator declaration. The app cannot detect physical isolation. With no fresh F5 response, F6 changes are disabled. The app never generates a vehicle state to unlock controls.
+Use a parked vehicle with a verified stationary bridge signal. A fresh F5 00 status reporting motion blocks changes. On CAN-less builds, a stationary F1 06 host bridge plus fresh F6 04 (ACC on, door closed) and F6 0C also proves the vehicle stationary. When a fresh F5 status exists without a valid speed feed, confirmation is restricted to an isolated bench by operator declaration; the app cannot detect physical isolation. With no fresh F5 or F1 06 proof, or after the proof expires or reports motion, F6 changes are disabled; proof loss clears the stationary timestamp. The app never generates a vehicle state to unlock controls.
 
 Edits stay in a separate draft. Review the changes, then Apply or Discard. If another writer changes the policy, discard to load the latest version. Before a change, the app rereads the policy and compares the baseline. After acknowledgement, it compares all 36 returned bytes. Verification confirms MCU memory. Confirm persistence separately after a normal restart. F6 has no request ID or compare-and-swap operation. Avoid concurrent configuration tools. If a change is unverified, refresh before deciding whether to repeat it.
 
@@ -59,7 +59,7 @@ The shared SerialLink accepts payloads up to 300 bytes. F6 statistics use 69 byt
 
 The Activity schedules reads on the existing polling callback. Live status and relevant timers target one second on Power. Dashboard auto-poll uses two seconds. Live readings expire after 3.5 seconds. Three failed reads suspend a command until rediscovery. No background collection or wake lock is added.
 
-Run `bash android/build.sh` from the repository root. PowerTests exercises the codec and session. With a host C compiler it also passes Android frames through the N32 core and parses the real replies. No test code enters the APK.
+Run `bash android/build.sh` from the repository root. PowerTests exercises the codec, session and stationary proof. With a host C compiler it also passes Android frames through the N32 core and parses the real replies. No test code enters the APK.
 
 Before deployment, follow [the bench checklist](../docs/power-bench-validation.md). Verify both target layouts and font scaling, legacy firmware fallback, interrupted writes, ACC and door behaviour, meter agreement, crank and suspend timing, wake history, cold restart persistence and measured standby current. Confirm that actual Raise behaviour matches the configured ACC source before enabling retention.
 
@@ -67,14 +67,14 @@ Before deployment, follow [the bench checklist](../docs/power-bench-validation.m
 
 Before `FytServiceClient.flashMcuRouteB()` sends anything over Binder:
 
-1. `UpdateValidator` verifies the file's `0xFF` additive checksum, 56 KiB bootloader size limit, `N32G031.Page0_5K.Flash64K.FYT.` family header, Cortex-M0 stack pointer and Thumb reset vector, `_L7870_` platform tag, and embedded `OFCK` CRC-32 (for OpenFYT builds).
+1. `UpdateValidator` verifies the file's `0xFF` additive checksum, 50 KiB application-region/update limit (`0xC800`; 51,200 application bytes plus the trailing checksum byte), `N32G031.Page0_5K.Flash64K.FYT.` family header, Cortex-M0 stack pointer and Thumb reset vector, parsed `_53_L…_` platform, and embedded `OFCK` CRC-32 (for OpenFYT builds, identified by `OFCK` or the bounded `OpenFYT` version marker). A valid L6315 image passes structural checks but fails the separate L7870 Route B policy.
 2. The UI keeps the flash button disabled until validation passes, then requires typing `FLASH MCU` in a confirmation dialog.
 3. The Binder call locks main-module command `27` to fixed arguments `{3, 0, 0}` and the validated file path. Unsafe sub-commands (`0`, `1`, `2`, `4`, `5`) are never exposed or sent.
 4. Keep stable power and ACC on during a write. If an attempt fails, reboot Android before retrying so the factory service clears its update state.
 
 ## ADB Telemetry & LLM Inspection
 
-OpenFYT Companion exposes a read-only, JSON/JSONL ADB interface (over USB ADB or Wi-Fi ADB `adb connect <ip>:5555`) so scripts or LLMs can inspect live MCU telemetry, analog panel/steering ADC readings, `com.syu.ms` signals, and `0xF5 01` CAN-box frames:
+OpenFYT Companion exposes a read-only JSON/JSONL ADB interface (over USB ADB or Wi-Fi ADB `adb connect <ip>:5555`) so scripts or LLMs can inspect live MCU telemetry, analog panel/steering ADC readings, `com.syu.ms` signals, and `0xF5 01` CAN-box frames:
 
 ```sh
 # 1. One-shot full JSON snapshot (links, F0 health, F2 ADC/GPIO, F3 blackbox, F5 CAN + 256 tap frames, F6 power, FYT signals)
@@ -89,15 +89,21 @@ adb logcat -s OpenFYT.DIAG:I -v raw         # 0xF2 ADC/GPIO/panel/steering snaps
 adb logcat -s OpenFYT.FYT:I -v raw          # com.syu.ms main & CAN module signals
 adb logcat -s OpenFYT.CAN:I OpenFYT.FYT:I -v raw
 
-# 4. Read-only ADB control (guarded by android.permission.DUMP; never exposes flashing or injection)
+# 4. ADB control (guarded by android.permission.DUMP; never exposes flashing, injection, or MCU configuration writes)
 adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd tap --ei mask 3
+adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd tap_result
 adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd refresh
 adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd clear_tap
 adb shell am broadcast -n org.openfyt.companion/.AdbBridgeReceiver -a org.openfyt.companion.ADB_CMD --es cmd export
+```
 
-# Pull exported snapshot.json and can_tap.jsonl
-adb exec-out cat /sdcard/Android/data/org.openfyt.companion/files/can_tap.jsonl
-adb exec-out cat /sdcard/Android/data/org.openfyt.companion/files/snapshot.json
+The immediate `tap` and `refresh` responses describe queue admission. Refresh reports the number of admitted requests. `tap_result` returns the latest tap request on this activity, including its mask and state. USB transfer and Binder submission are intermediate states. Only a matching `F5 01` reply on the same connection confirms the mask. A missing reply times out after five seconds. The protocol has no per-request ID, so a delayed identical reply cannot be distinguished from a new reply.
+
+`cmd export` writes `snapshot.json` and `can_tap.jsonl` into the app's private no-backup directory (`getNoBackupFilesDir()`, normally `/data/user/0/org.openfyt.companion/no_backup/`), not shared storage, and logs the absolute output paths on `OpenFYT.ADB` (`adb logcat -s OpenFYT.ADB:I`). On a non-debuggable build `adb shell` cannot read that directory directly; use the `dumpsys` snapshot/CAN modes or the `logcat` streams above for shell access. On a debuggable test build the copies can be read with:
+
+```sh
+adb shell run-as org.openfyt.companion cat no_backup/can_tap.jsonl
+adb shell run-as org.openfyt.companion cat no_backup/snapshot.json
 ```
 
 ## Build and test
@@ -105,10 +111,17 @@ adb exec-out cat /sdcard/Android/data/org.openfyt.companion/files/snapshot.json
 Requires JDK 21 (`JAVA_HOME`) and Android SDK platform 35 (`ANDROID_HOME`, `build-tools/35.0.1`).
 
 ```sh
-./android/build.sh
+./android/build.sh                              # plain developer build: refuses unsigned flashing at flash time
+./android/build.sh --allow-unsigned-flash       # explicit dev flag allowing unsigned flashing
+./android/build.sh --test-only                  # pure-JVM tests, no Android SDK or APK output
+./android/build.sh --compile-only               # JVM tests plus Android javac, no APK output
+OPENFYT_APK_OUTPUT=/tmp/OpenFYT-Companion.apk ./android/build.sh  # write the APK outside the source tree
+OPENFYT_RELEASE_KEY=/path/to/public.pem bash android/build.sh --release   # signed flashing build
 ```
 
-`build.sh` runs `CompanionTests` (`java -ea`, validating `UpdateValidator`, `OpenFytProtocol`, and `build/m0/n32g031/Stm32ud.bin` if present), compiles and dexes the Android sources, signs `android/OpenFYT-Companion.apk`, and verifies it with `apksigner`.
+Plain builds embed no update public key: the app checks an update image for damage but does not verify its publisher signature, and it fails closed at flash time unless built with the explicit `--allow-unsigned-flash` developer flag. `--release` requires `OPENFYT_RELEASE_KEY` plus `OPENFYT_APK_KEYSTORE`, `OPENFYT_APK_KEY_ALIAS` and `OPENFYT_APK_KEYSTORE_PASS` (optionally `OPENFYT_APK_KEY_PASS`), embeds the RSA public key, verifies signatures at flash time, and rejects Android debug signing certificates; it cannot be combined with `--allow-unsigned-flash`.
+
+`build.sh` compiles Android-independent production sources once, runs pure-JVM `PowerTests` (with the host N32 core on packaging builds when a C compiler and target sources are present) and `CompanionTests` (`java -ea`), then reuses those classes for APK packaging. The tests cover `UpdateValidator`, `OpenFytProtocol`, `UpdaterRules`, `MiniJson`, `DecoderJsonl`, `DecoderAnalysis`, `DecoderComparison`, `AdbTelemetry`, `PowerSession`, motion/GPS rules, StockMcu gate/read state, release selection and the other model helpers. `--test-only` skips the host C fixture and never writes an APK; `--compile-only` additionally compiles only the Android-dependent Java but stops before DEX packaging. When `OPENFYT_TEST_IMAGE` is set, that file must exist or the build fails; otherwise the script explicitly skips the real-image check to avoid testing a stale local build. Temporary classes stay under `android/.build` and are removed on exit. A normal script run then dexes the Android sources, signs `android/OpenFYT-Companion.apk` (or `OPENFYT_APK_OUTPUT` when set), and verifies it with `apksigner`. CI runs the plain or release signing build with the packaged `dist/mcu/Stm32ud.bin` passed through `OPENFYT_TEST_IMAGE`, and runs `android/test/release.sh` as a packaging rehearsal.
 
 Install over ADB:
 
@@ -118,35 +131,30 @@ adb install -r android/OpenFYT-Companion.apk
 
 ## Source layout
 
-| File | Role |
+| Files | Role |
 |---|---|
-| `src/org/openfyt/companion/UpdateValidator.java` | Pre-flight `Stm32ud.bin` checksum, header, vector, tag, and CRC-32 validator |
-| `src/org/openfyt/companion/OpenFytProtocol.java` | `88 55` framing and `0xF0`–`0xF5` encoder/decoder |
-| `src/org/openfyt/companion/UsbCanBridge.java` | Direct SLCAN/ELM327 CAN frame parser/encoder and JSONL/CSV/candump tap exporter |
-| `src/org/openfyt/companion/FytServiceClient.java` | `com.syu.ms` Binder client and locked Route B `cmd(27, {3, 0, 0}, path)` trigger |
-| `src/org/openfyt/companion/Power.java`, `PowerSession.java` | F6 codec, policy validation and transactions |
-| `src/org/openfyt/companion/PowerScreen.java`, `PowerChart.java` | Power settings, diagnostics, exports and calibrated session chart |
-| `src/org/openfyt/companion/SerialLink.java` | Shared FYT internal UART or USB-UART `115200 8N1` link (CP210x/CH340/FTDI/CDC-ACM) with permission prompt and hot-plug |
-| `src/org/openfyt/companion/ThermalFeedService.java` | Foreground service feeding SoC temperature (`0xF1 02`) every 5s while running in the background |
-| `src/org/openfyt/companion/ThermalReader.java` | Reads `/sys/class/thermal/thermal_zone*/temp` in degrees Celsius |
-| `src/org/openfyt/companion/M3Tokens.java` | Material 3 automotive dark color roles, type scale, spacing, shape, and motion tokens |
-| `src/org/openfyt/companion/M3Components.java` | Reusable M3 views: Navigation Rail items, segmented toggles, filter chips, 52dp steppers, switches, and Snackbar |
-| `src/org/openfyt/companion/DashboardScreen.java` | 2×2 telemetry cluster, stateful audio/AMP controls, thermal feeder, and collapsible raw diagnostics |
-| `src/org/openfyt/companion/PolicyScreen.java` | 5-category tactile policy editor with live Day/Night RGB preview, presets, and dirty-state tracking |
-| `src/org/openfyt/companion/CanBusScreen.java` | CAN-bus root-cause diagnostics, `0xF5` config/profile/auto-ACK editor, auto-baud, live tap sniffer, and bench injector |
-| `src/org/openfyt/companion/AudioScreen.java` | Sound explanations, options, profiles, line test, timeline and backup |
-| `src/org/openfyt/companion/AudioData.java` | Audio options, timeline and counters without Android classes |
-| `src/org/openfyt/companion/BlackboxScreen.java` | Retained Cortex-M0 fault registers, decoded capability chips, and lifecycle event timeline |
-| `src/org/openfyt/companion/UpdaterScreen.java` | Stepped Route B updater with live vehicle/service preconditions, variant acknowledgment, and confirmation gate |
-| `src/org/openfyt/companion/MainActivity.java` | Material 3 Navigation Rail shell, edge-to-edge WindowInsets, fade-through transitions, and Snackbar host |
-| `src/org/openfyt/companion/PollLoop.java` | The read-and-send loop of the thermal feed, without Android classes |
-| `src/org/openfyt/companion/AdbTelemetry.java` | Pure-JVM telemetry store, JSON/JSONL serializer, and file exporter for ADB inspection |
-| `src/org/openfyt/companion/AdbBridgeReceiver.java` | `DUMP`-permissioned ADB broadcast bridge (`status`, `refresh`, `tap`, `clear_tap`, `export`) |
-| `test/CompanionTests.java` | Pure-JVM unit tests for validation and protocol codecs |
+| `UpdateValidator.java`, `UpdaterRules.java`, `GitHubReleaseChecker.java` | Pre-flight `Stm32ud.bin` checksum/header/vector/tag/CRC-32 validation; pure-JVM flash verification, readiness, version-warning and post-flash outcome rules; stable GitHub release checker and downloader |
+| `OpenFytProtocol.java` | `88 55` framing and `0xF0`–`0xF6` command builders, decoders and policy validation |
+| `MiniJson.java`, `DecoderJsonl.java` | Shared bounded pure-JVM JSON parser for OpenFYT-2E-v1 JSONL and GitHub Releases metadata (4 MiB UTF-8/30,000-line decoder bound; max nesting depth 2 for rows and 64 for the 512 KiB Releases response) |
+| `DecoderStream.java`, `Decoder33.java`, `DecoderCapture.java`, `DecoderAnalysis.java`, `DecoderComparison.java` | 2E frame reassembly/validation, frame 33 decoding, recording buffer, nearest-unused pairing analysis and multi-recording confidence reports |
+| `Wk2Telemetry.java`, `Wk2Vehicle.java`, `Wk2Climate.java`, `Wk2Motion.java`, `Wk2Layouts.java`, `Wk2Media.java`, `Wk2Observations.java`, `Wk2Reports.java`, `Wk2Settings.java`, `VendorFields.java` | WK2 profile 374/41 decoders, field extraction and vendor callback labels |
+| `SyuDiscovery.java`, `MotionCorrelation.java`, `MotionConfidence.java`, `DashboardMotion.java`, `GpsCalibration.java`, `GpsHistory.java`, `GpsSession.java` | SYU discovery, speed/RPM correlation and confidence, saved dashboard mappings, GPS calibration/history/revalidation |
+| `GuidedEvidence.java`, `TrialPlan.java`, `TrialQueue.java`, `TrialArchive.java`, `TrialSequence.java`, `TrialSummary.java`, `SessionHistory.java`, `ConfidenceTrends.java` | Guided trials, follow-up planner, persistent queue, saved-trials archive, session summaries/history and confidence trends |
+| `UsbCanBridge.java` | Direct SLCAN/ELM327 CAN frame parser/encoder and JSONL/CSV/candump tap exporter |
+| `FytServiceClient.java`, `SerialLink.java`, `NativeUart.java`, `PollLoop.java`, `CompanionHelpers.java` | `com.syu.ms` Binder client and signature/hash-gated Route B `cmd(27, {3, 0, 0}, path)` dispatch, shared UART/USB link, native FYT UART bridge, thermal feed loop and small shared helpers |
+| `Power.java`, `PowerSession.java`, `PowerScreen.java`, `PowerChart.java` | F6 codec, policy validation and transactions, stationary-proof state machine, power settings/diagnostics/exports and accessible calibrated session chart |
+| `StockMcu.java`, `StockMcuScreen.java` | Stock MCU command codec/state (raw 0–255 key modes with key 0 forced 2 and omitted-mode full-list handling, PF6/PF7 indicator decode, `0D`/`67` raw helpers, `96`/`97` persistence, AA63/AA90 bench helpers) and USB-UART steering/panel learning, IR, clock, schedule and indicator screen |
+| `AudioData.java`, `AudioControl.java`, `AudioScreen.java`, `AmpTimingWizard.java`, `BuzzerPatternScheduler.java`, `ReverseDucking.java` | Audio options, timeline and counters without Android classes; audio diagnostics/options/presets/backup, line-test control, buzzer patterns and reverse focus ducking |
+| `M3Tokens.java`, `M3Components.java`, `MainActivity.java` | Material 3 automotive tokens/components, navigation rail shell, lifecycle/state restoration, permission/inset handling and Snackbar host |
+| `DashboardScreen.java`, `PolicyScreen.java`, `CanBusScreen.java`, `BlackboxScreen.java`, `UpdaterScreen.java`, `ThermalFeedService.java`, `ThermalReader.java`, `BootReceiver.java`, `Staging.java` | Dashboard, policy, CAN, black-box and updater screens; foreground thermal feed/reader; boot receiver; update-file staging |
+| `AdbTelemetry.java`, `AdbBridgeReceiver.java` | Pure-JVM telemetry store, JSON/JSONL serializer and file exporter; `DUMP`-permissioned ADB broadcast bridge (`status`, `refresh`, `tap`, `clear_tap`, `export`) |
+| `test/CompanionTests.java`, `test/PowerTests.java`, `test/power_host.c`, `test/release.sh`, `build.sh` | Pure-JVM unit/regression tests, host C cross-check fixture, packaging rehearsal script and no-Gradle build/test script |
 
-## Signed updates
+All module files live under `src/org/openfyt/companion/`.
 
-Without a key the app checks an update for damage, not for its origin, and says `Publisher unverified`. A release build has the public key and refuses every file without a valid signature. That includes stock images: restore those with a USB stick.
+## Signed updates and release rehearsal
+
+Plain developer builds without a release key skip publisher signature verification and fail closed at flash time: they refuse unsigned flashing unless built with `--allow-unsigned-flash` (explicit development flag; do not flash untrusted firmware). A `--release` build embeds the public key and refuses every unsigned or mismatched file, including stock images: restore those with a USB stick.
 
 ```sh
 # Supply OPENFYT_APK_KEYSTORE_PASS through your secret manager.
@@ -157,13 +165,9 @@ OPENFYT_RELEASE_KEY=/path/to/public.pem bash android/build.sh --release
 openssl dgst -sha256 -sign /path/to/private.pem -out Stm32ud.bin.sig Stm32ud.bin
 ```
 
-Publish the `.sig` file beside its update file, with the same name plus `.sig`. The key must be RSA. Keep the private key out of the repository. `--release` fails without a public key; plain `build.sh` makes a developer build that accepts unsigned files.
+Publish the `.sig` file beside its update file, with the same name plus `.sig`. The key must be RSA. Keep the private key out of the repository. `--release` fails without a public key and APK signing credentials, rejects the Android debug signing certificate, and refuses `--allow-unsigned-flash`. Immediately before the Binder transaction, `FytServiceClient.flashMcuRouteB()` re-validates the image and checks its SHA-256 and RSA signature against the embedded release key via `UpdaterRules.verifyForFlash()`.
 
-Run `bash android/test/release.sh` from the repository root to test packaging
-with temporary keys. The test checks debug certificate rejection, the APK
-signer and the embedded update key, then removes the temporary build.
-The release guard recognizes the standard debug alias and certificate name.
-Verify the production signer fingerprint against the installed release separately.
+Run `bash android/test/release.sh` from the repository root (also run in the CI companion job) to test packaging with temporary keys. The test checks debug certificate rejection, the APK signer certificate DN and the embedded update key, then removes the temporary build. The release guard recognizes the standard debug alias and certificate name. On a `companion-v*` tag the CI signing step additionally requires the `OPENFYT_EXPECTED_APK_CERT_SHA256` secret, compares the production APK certificate SHA-256 to it, and verifies the embedded release key against `OPENFYT_RELEASE_PUBLIC_KEY` before upload.
 
 ## Behavior worth knowing
 
@@ -171,12 +175,12 @@ Verify the production signer fingerprint against the installed release separatel
 
 - **FYT Ready** means the Android service is available for Main callbacks and Route B. Code 34 may be empty. The app can also read a version from OpenFYT feature discovery.
 - **FYT UART** appears after a verified F2 response through the internal UART. This requires OpenFYT firmware implementing the [native bridge](../docs/protocol.md#native-fyt-uart). Installing the APK alone cannot add this capability to older firmware. The updater polls F2 even when dashboard auto-poll is off.
-- **UART options** lets you retry Internal FYT UART or choose USB bench adapter. USB permission prompts start only in USB mode. Use USB for the Stock MCU screen, bench heartbeat and bench confirmation. Disconnect the SoC transmitter before driving the same UART on the bench.
-- A picked update file is copied to the shared Download folder (Android 10 and later), because `com.syu.ms` cannot read this app's private files. To check a signature, select the update file and its `.sig` file together. For a file you give by path, the `.sig` must be beside it.
-- A flash needs ACC on and a supply reading of at least 125 (about 11 V) no older than 5 s. After one is sent the button stays locked until the app restarts, and polling and the thermal feed stop.
-- `com.syu.ms` reports no result. After an OpenFYT update the app compares the image ID that the MCU reports (`F4 05`) with the ID in the file, also after a restart. This needs a verified native or USB link. Without one, read the version after the unit restarts.
-- GitHub updates are only offered if the release has a file for the installed branch and camera tag: `Stm32ud.bin` (NOR), `Stm32ud_E60.bin`, `Stm32ud_SHTU.bin`, `Stm32ud_SHTU_E60.bin` and so on. If the installed version is unknown, nothing is offered.
-- The app does not detect whether the car is moving; it is not an Android Automotive app and has no driving state to ask.
+- **UART options** lets you retry Internal FYT UART or choose USB bench adapter. USB permission prompts start only in USB mode. Use USB for the Stock MCU screen, bench heartbeat and bench confirmation. `NativeUart` rejects every `01 AA` frame (the system service owns AA56/AA60/AA55), so the Stock MCU screen's AA63/AA90 bench buttons need the USB bench adapter; the firmware implements the AA5A/5B/5C state handlers, but their host-visible effects remain unverified and they are not exposed as working Companion controls. Disconnect the SoC transmitter before driving the same UART on the bench.
+- A picked file is first copied to shared storage because `com.syu.ms` cannot read Companion private files. At dispatch, `UpdaterRules.prepareForFlash()` reads that source image once, validates it and its signature, and retains the exact bytes. `Staging.stageDispatch()` writes those bytes to a fresh read-only `OpenFYT-route-b-<uuid>.bin`, syncs it to storage, re-reads/re-validates/re-hashes it, and binds that path to the retained signature/hash result. Companion never overwrites that dispatch file in place. The signature remains private (`update.sig`) for the original selected/staged image. A failed source read, stage, seal or re-validation refuses dispatch with an explicit error.
+- A flash needs fresh telemetry no older than 5 s, ACC on and a supply reading of at least 125 (about 11 V). Stale telemetry, ACC off, low supply or a missing FYT service lock the flash button. Images larger than `0xC600` overwrite the one legacy settings page that survives the 4+4-to-2+2 migration; Companion blocks that file when the installed OpenFYT version is mcu-v0.6.0/0.6.1 and requires an acknowledgement for other versions. After one is sent the button stays locked until the app restarts (the dispatched lock also survives configuration changes), and polling and the thermal feed stop.
+- `com.syu.ms` exposes one-way `cmd(27, {3, 0, 0})` by path and reports no completion result. The UI therefore says **queued; completion unverified**. The unique read-only path removes Companion-controlled in-place replacement between preflight and Binder admission, but a path-only consumer still opens it later. A hostile peer or storage provider that can replace shared Download contents could still create a TOCTOU race; eliminating that would require FYT IPC that accepts an FD/content handle. After an OpenFYT update the app compares the image ID and version when verified UART telemetry returns.
+- GitHub updates are only offered if the release has a file for the installed branch and camera tag: `Stm32ud.bin` (NOR), `Stm32ud_E60.bin`, `Stm32ud_SHTU.bin`, `Stm32ud_SHTU_E60.bin` and so on. If the installed version is unknown, nothing is offered. Releases marked prerelease are skipped when selecting firmware and APK releases.
+- The app does not detect vehicle motion on its own. F6 changes require fresh stationary proof: a fresh F5 00 status with a valid speed feed, or a stationary F1 06 host bridge report with fresh F6 04 (ACC on, door closed) and F6 0C; a fresh non-moving F5 status without a valid speed feed enables only the operator-declared isolated-bench path. Proof loss or expiry clears the stationary timestamp and disables changes. It is not an Android Automotive app and has no driving state of its own to ask.
 
 ### FYT decoder stream
 
@@ -526,8 +530,9 @@ within five seconds of the change. The summary highlights codes with two
 or more changes between matching pairs and no mismatched pairs. These are
 analysis heuristics. Neither agreement nor a silent callback proves what
 equipment is installed. The marker timeline is capped at roughly 16,000
-characters. Import limits are 4 MiB of ASCII JSONL, 30,000 lines and 64 KiB
-per line.
+characters. Import limits are 4 MiB of UTF-8 JSONL, 30,000 non-empty lines
+(including the header and an unterminated final line), 64 KiB of UTF-8 per line
+and maximum nesting depth 2.
 
 #### Compare labeled recordings
 
@@ -867,3 +872,7 @@ For 370, 522 and 523, compare saved action and idle runs to isolate a
 candidate function. For 416 and 514–521, check the timing and agreement of
 frame changes and callbacks. Queue completion alone establishes neither the
 meaning of a code nor support for the corresponding vehicle feature.
+
+## Firmware options
+
+Companion reads F4 02 on connection, reports omitted options and the amp start limit, and suppresses unavailable commands and controls. Power history and presets use F6 00. Older images retain the original feature-mask behavior. See [firmware profiles](../docs/firmware-profiles.md).

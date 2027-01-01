@@ -47,7 +47,7 @@ def handovers():
         if trial:
             # One remaining 15 s slice. No further handshake to prove the link.
             image_id, = struct.unpack_from('<I', APP, 0x30C)
-            struct.pack_into('<23I', flash, 0xE800, 0x314C5254, image_id, image_id ^ 0xFFFFFFFF,
+            struct.pack_into('<23I', flash, 0xEC00, 0x314C5254, image_id, image_id ^ 0xFFFFFFFF,
                              1, *([0xFFFF0000] * 19))
         m = ready(AudioBoard(flash))
         m.send(1, 0, 0x57)
@@ -104,7 +104,7 @@ def gains():
 
 def buzzer():
     m = ready(AudioBoard())
-    if any(b != 0xFF for b in m.flash[0xE000:0xE800]):
+    if any(b != 0xFF for b in m.flash[0xE800:0xEC00]):
         m.run(10000)
         m.log.clear()
 
@@ -134,6 +134,9 @@ def buzzer():
     m.send(1, 0, 0x53)
     m.run(20)
     assert edges('A12') and not m.pin('A', 12) and not m.regs[TIM6] & 1
+    # Edit just before a second boundary so the fifth boundary is 4 s away.
+    # Keep the beep train and the save deadline in the same relative phase.
+    m.run((995 - int(m.now)) % 1000)
     m.send(1, 0, 0x54)
     m.send(0x0B, 5, 1)
     m.run(1950)
@@ -141,8 +144,9 @@ def buzzer():
     for _ in range(6):
         m.send(1, 0, 0x52)
         m.run(100)
-    saves = [t for t, kind, *args in m.log if kind == 'program' and 0xE000 <= args[0] < 0xE800]
-    assert saves and 540 <= saves[0] - edges('A12')[0] <= 560, saves
+    m.run(2000)
+    saves = [t for t, kind, *args in m.log if kind == 'program' and 0xE800 <= args[0] < 0xEC00]
+    assert saves and 2040 <= saves[0] - edges('A12')[0] <= 2060, saves
     assert not m.pin('A', 12) and not m.regs[TIM6] & 1
 
 

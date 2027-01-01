@@ -8,6 +8,7 @@ bootloader and back to the original application. Both files are supplied by the 
 running this and are never stored here.
 """
 import random
+import struct
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ BRIEF = build(OUT / 'trial-brief', define=('TRIAL_MS=12000u',))
 STOCK = read_hex(sys.argv[2]) if len(sys.argv) > 3 else None
 RESTORE = Path(sys.argv[3]).read_bytes() if len(sys.argv) > 3 else None
 
-SETTINGS, PAGES, THEIRS = slice(0xE000, 0xE800), slice(0xE800, 0xF000), slice(0xF000, 0x10000)
+SETTINGS, PAGES, THEIRS = slice(0xE800, 0xEC00), slice(0xEC00, 0xF000), slice(0xF000, 0x10000)
 NEW, PASSED, RETRY, UNSTORED = 0, 1, 2, 0x80
 RETRIED = TRIAL * 8 // 20            # Time allowed after each later hand-over.
 
@@ -94,7 +95,7 @@ def image_id(image):
 def untouched(m, before):
     assert bytes(m.flash)[SETTINGS] == before[SETTINGS], 'settings written'
     assert bytes(m.flash)[THEIRS] == before[THEIRS], "the original's data written"
-    assert not any(m.erases[0xE000 // 512:0xE800 // 512]) and not any(m.erases[0xF000 // 512:])
+    assert not any(m.erases[0xE800 // 512:0xEC00 // 512]) and not any(m.erases[0xF000 // 512:])
 
 
 class Android:
@@ -123,14 +124,14 @@ def serve(m, ms, host):
 
 
 def confirm(m, host=None):
-    serve(m, 14000, host or Android())
+    serve(m, 18000, host or Android())
     assert trial_bytes(m)[0] & 3 == PASSED, trial_bytes(m)
 
 
 def marked(flash=None):
     """Both areas that must never be written hold recognisable data."""
     flash = bytearray(flash or standalone(FIRST))
-    flash[SETTINGS] = bytes([0x5A]) * 0x800
+    flash[SETTINGS] = bytes([0x5A]) * (SETTINGS.stop - SETTINGS.start)
     flash[THEIRS] = bytes([0xA5]) * 0x1000
     return bytes(flash)
 
@@ -143,8 +144,8 @@ def host_silent():
     host_powered_at_handover(m)
     untouched(m, before)
     end = next(i for i, x in enumerate(m.log) if x[1:] == ('program', 0x1E00))   # The stand-in restarts.
-    writes = sum(1 for _, k, *r in m.log[:end] if k == 'program' and 0xE800 <= r[0] < 0xF000)
-    assert writes == 4 + 20 + 1 and not any(m.erases[0xE800 // 512:0xF000 // 512]), writes
+    writes = sum(1 for _, k, *r in m.log[:end] if k == 'program' and 0xEC00 <= r[0] < 0xF000)
+    assert writes == 4 + 20 + 1 and not any(m.erases[0xEC00 // 512:0xF000 // 512]), writes
     return '%d words written' % writes
 
 
@@ -248,6 +249,7 @@ def resume():
     """Sleep in the middle of a trial: that time does not count, and the trial goes on."""
     m = powered(machine())
     assert until_handover(m, TRIAL // 2) is None
+    m.analog[3] = 100 << 4  # Isolate ignition resume from the 25 s PA3 wake.
     fall_asleep(m)
     assert until_handover(m, 2 * TRIAL, every=500) is None and slow(m)
     ignition(m, True)
@@ -258,6 +260,7 @@ def confirmed_after_sleep():
     m = powered(machine())
     serve(m, 4000, Android(answers=0))
     fall_asleep(m)
+    m.take()  # A sleeping host cannot answer a pre-suspend prompt on wake.
     ignition(m, True)
     confirm(m)
 
@@ -267,7 +270,7 @@ def due_on_waking():
     must still find the full clock and the serial port back."""
     words = [0x314C5254, image_id(FIRST), ~image_id(FIRST) & 0xFFFFFFFF, 1] + [0xFFFF0000] * 20
     flash = bytearray(standalone(FIRST))
-    flash[0xE800:0xE800 + 4 * len(words)] = b''.join(w.to_bytes(4, 'little') for w in words)
+    flash[0xEC00:0xEC00 + 4 * len(words)] = b''.join(w.to_bytes(4, 'little') for w in words)
     m = machine(bytes(flash))
     at_handover, real = [], m._flash_write
 
@@ -295,8 +298,14 @@ def split_by_power_cycle():
     serve(m, 8000, once)
     assert once.answers == 0
     m.send(1, 0xAA, 0x70)                        # The host asks to be power-cycled.
-    m.run(12000)
-    serve(m, 8000, Android(answers=1))
+    m.run(2500)
+    assert not m.pin('B', 3), 'restart ignored'
+    m.run(9500)
+    assert m.pin('B', 3), 'host power did not return'
+    m.take()  # The restarted service only sees prompts received after it starts.
+    second = Android(answers=1)
+    serve(m, 8000, second)
+    assert second.answers == 0
     assert trial_bytes(m)[0] == NEW
     confirm(m)
 
@@ -365,8 +374,8 @@ def short_cycles(length):
 
 
 def cut_every_write():
-    """Power lost at each flash write of a trial that is then confirmed. The model finishes
-    the write it interrupts; partly programmed words are covered by trial_test.c."""
+    """Cut before every trial write, then verify the completed confirmation separately."""
+    marker = struct.pack("<I", 0x434F4E46)
     cut = 0
     while True:
         m, host = machine(), Android()
@@ -374,16 +383,24 @@ def cut_every_write():
         try:
             powered(m)
             confirm(m, host)
-            raise AssertionError('no cut left to make before the confirmation')
         except PowerCut:
+            assert m.flash_ops == cut + 1
+            last = next(r[0] for _, k, *r in reversed(m.log) if k == 'program')
+            assert last in range(PAGES.start, PAGES.stop)
+            assert m.flash[last:last + 4] == b'\xff' * 4
+            assert marker not in bytes(m.flash)[PAGES], 'interrupted confirmation persisted'
+        else:
+            assert m.flash_ops == cut and cut >= 9, (m.flash_ops, cut)
+            assert marker in bytes(m.flash)[PAGES], 'missing confirmation'
+            assert host.answers <= 998, 'confirmed without proof'
             m.cut_after = None
-        written = (0x434F4E46).to_bytes(4, 'little') in bytes(m.flash)[PAGES]
+            m.power_on()
+            powered(m)
+            assert until_handover(m, 2 * TRIAL, every=1000) is None
+            return '%d interrupted writes plus committed confirmation' % cut
+        m.cut_after = None
         m.power_on()
         powered(m)
-        if written:                                   # Only after the host answered twice.
-            assert host.answers <= 998, 'confirmed without proof'
-            assert until_handover(m, 2 * TRIAL, every=1000) is None
-            return '%d cuts, the last on the confirming word' % (cut + 1)
         got = until_handover(m, 2 * TRIAL)
         assert got is not None and got <= TRIAL + 500, (cut, got)
         cut += 1
@@ -411,7 +428,7 @@ def new_image():
     m = ready(machine(marked()))
     confirm(m)
     flash = bytearray(m.flash)
-    flash[APP:0xE000] = SECOND.ljust(0xE000 - APP, b'\xff')
+    flash[APP:0xE800] = SECOND.ljust(0xE800 - APP, b'\xff')
     flash[:8] = SECOND[:8]
     before = bytes(flash)
     m = powered(machine(before))
@@ -421,10 +438,95 @@ def new_image():
     untouched(m, before)
 
 
+def legacy_same_image_records():
+    """Old trial pages 2/3 at EC00/EE00 are not adopted for the same CRC."""
+    flash = bytearray(standalone(FIRST))
+    ident = image_id(FIRST)
+    old = [0x314C5254, ident + 1, ~(ident + 1) & 0xFFFFFFFF, 1]
+    flash[0xE800:0xE810] = struct.pack('<4I', *old)
+    for page, sequence in ((0xEC00, 4), (0xEE00, 5)):
+        words = [0x314C5254, ident, ~ident & 0xFFFFFFFF, sequence] + [0xFFFF0000] * 124
+        words[4] = 0xFFFF5AA5
+        if page == 0xEC00:
+            words[-1] = 0x434F4E46
+        flash[page:page + 0x200] = struct.pack('<128I', *words)
+    before_legacy = bytes(flash[0xE800:0xEA00])
+    m = powered(machine(bytes(flash)))
+    assert bytes(m.flash[0xE800:0xEA00]) != before_legacy
+    assert bytes(m.flash[0xE800:0xEA00]) == b'\xff' * 0x200
+    assert not any(v == 0x434F4E46 for v in struct.unpack_from('<256I', m.flash, 0xEC00))
+    assert m.erases[0xEC00 // 512:0xF000 // 512] == [1, 1]
+    assert trial_bytes(m)[0] == NEW
+    assert until_handover(m, 1000, every=10) is None
+
+
+def migration_retry_precedes_settings_save():
+    """A lone old marker must survive a failed migration and never become a settings page first."""
+    class MarkerFailure(Machine):
+        def __init__(self, *args, **kwargs):
+            self.fail_marker = False
+            self.fail_trial = False
+            super().__init__(*args, **kwargs)
+
+        def _erase(self, address):
+            previous = self.flash_fail
+            page = address % 0x10000
+            if (self.fail_marker and page == 0xE800) or (self.fail_trial and page == 0xEC00):
+                self.flash_fail = True
+            try:
+                return super()._erase(address)
+            finally:
+                self.flash_fail = previous
+
+    flash = bytearray(standalone(FIRST))
+    ident = image_id(FIRST)
+    legacy = [0x314C5254, ident, ~ident & 0xFFFFFFFF, 1]
+    marker = struct.pack('<4I', *legacy)
+    flash[0xE800:0xE810] = marker
+    words = [legacy[0], ident, ~ident & 0xFFFFFFFF, 1] + [0xFFFFFFFF] * 124
+    words[4] = 0xFFFF5AA5
+    words[-1] = 0x434F4E46
+    flash[0xEC00:0xEE00] = struct.pack('<128I', *words)
+
+    m = MarkerFailure(bytes(flash), uart_rate=11.5, tim6_per_slice=8)
+    m.pvd_low = True
+    powered(m)
+    m.send(0x0B, 3, 77)
+    m.run(4500)
+    assert bytes(m.flash[0xE800:0xE810]) == marker and 0x434F4E46 in struct.unpack_from(
+        '<128I', m.flash, 0xEC00), 'PVD allowed a migration write'
+
+    m.fail_marker = True
+    m.pvd_low = False
+    m.log.clear()
+    m.run(4500)
+    assert bytes(m.flash[0xE800:0xE810]) == marker, 'settings save replaced the sole old marker'
+    assert not any(kind == 'program' and 0xE800 <= rest[0] < 0xEC00
+                   for _, kind, *rest in m.log), 'settings programmed before migration'
+    assert all(byte == 0xFF for byte in m.flash[0xEC00:0xEC04]), \
+        'failed marker erase should happen after stale trial pages are cleared'
+
+    m.fail_marker = False
+    m.run(12000)
+    assert bytes(m.flash[0xE800:0xE810]) != marker, 'migration retry did not retire the old marker'
+    assert not any(value == 0x434F4E46 for value in struct.unpack_from(
+        '<256I', m.flash, 0xEC00)), 'same-image confirmation survived migration'
+
+    m = MarkerFailure(bytes(flash), uart_rate=11.5, tim6_per_slice=8)
+    m.fail_trial = True
+    powered(m)
+    m.send(0x0B, 3, 88)
+    near(until_handover(m, 2 * TRIAL, every=10), TRIAL)
+    assert bytes(m.flash[0xE800:0xE810]) == marker, \
+        'handover settings save replaced the sole old marker'
+    assert 0x434F4E46 in struct.unpack_from('<128I', m.flash, 0xEC00), \
+        'stale confirmation unexpectedly survived the failed erase'
+
+
 def unrecognised_pages():
     """Data that is not a trial record stays. The trial then runs from RAM only."""
     flash = bytearray(marked())
-    flash[PAGES] = bytes(range(256)) * 8
+    flash[PAGES] = bytes(range(256)) * 4
     before = bytes(flash)
     m = powered(machine(before))
     near(until_handover(m, 2 * TRIAL), TRIAL)
@@ -469,7 +571,7 @@ def original_keeps_off_our_pages():
                     (0x7E, 2, 1, 64), (0xB6, 0, 1, 2, 3), (6, 0x23, 7), (0xC1, 1), (1, 0x10, 1), (1, 0x10, 0)):
         m.send(*payload)
         m.run(1500)
-    assert bytes(m.flash)[PAGES] == b'\xff' * 0x800 and not any(m.erases[0xE800 // 512:0xF000 // 512])
+    assert bytes(m.flash)[PAGES] == b'\xff' * 0x400 and not any(m.erases[0xEC00 // 512:0xF000 // 512])
 
 
 def restore_after_fallback(cycle):
@@ -534,6 +636,7 @@ jobs = [(f.__name__.replace('_', ' '), f) for f in (
     due_on_waking, split_by_power_cycle,
     expiry_during_host_power_cycle,
     confirmed_then_silent, ignition_off, low_supply, cut_every_write, after_fallback, new_image,
+    legacy_same_image_records, migration_retry_precedes_settings_save,
     unrecognised_pages, real_default)]
 jobs += [('power cycled every %d ms' % n, short_cycles(n)) for n in (300, 1900, 2100, 9000)]
 if STOCK:
@@ -543,7 +646,7 @@ if STOCK:
              ('in place update', in_place_update),
              ('reinstall', reinstall)]
 failures = 0
-for name, text in forked(jobs):
+for name, text in forked(jobs, limit=2):
     failures += not text.startswith('ok')
     print(name + ': ' + text)
 raise SystemExit(bool(failures))

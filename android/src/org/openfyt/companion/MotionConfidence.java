@@ -19,6 +19,7 @@ final class MotionConfidence {
     void include(String id, boolean eligible, MotionCorrelation motion) {
         MotionCorrelation.Result r = motion.result(code);
         if (!eligible) { excluded++; return; }
+        if (code == 1032 && "speed".equals(r.signal)) { inconclusive++; return; }
         if (r.rejected && r.pairs * 5 >= r.callbacks * 4) rejected = true;
         if (r.signal.isEmpty() || r.pairs * 5 < r.callbacks * 4) {
             inconclusive++;
@@ -63,6 +64,8 @@ final class MotionConfidence {
         if (rejected) return new Verdict(header + "0/3 · varied capture failed both fits");
         if (n == 0) return new Verdict(header + "0/3 · need clean, varied captures with ≥80% paired");
         String signal = fits.values().iterator().next().signal;
+        if (code == 1032 && !"RPM".equals(signal))
+            return new Verdict(header + "0/3 · 1032 accepts RPM mappings only");
         ArrayList<Double> factors = new ArrayList<>();
         for (MotionCorrelation.Result fit : fits.values()) {
             if (!signal.equals(fit.signal)) return new Verdict(header + "0/3 · conflicting speed and RPM mappings");

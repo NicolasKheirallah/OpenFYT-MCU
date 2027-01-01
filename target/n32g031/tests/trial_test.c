@@ -1,4 +1,4 @@
-/* Trial mode on a model of its four flash pages, including a power cut inside every
+/* Trial mode on a model of its flash pages, including a power cut inside every
  * flash operation. Run with sanitizers. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +11,7 @@ static int failures;
 
 enum { WORDS=TRIAL_PAGES*TRIAL_PAGE/4, PAGE_WORDS=TRIAL_PAGE/4 };
 static uint32_t flash[WORDS];
+static uint32_t legacy[2*PAGE_WORDS];
 static int operations, cut_at=-1, torn, programs, erases, failing;
 static jmp_buf power;
 
@@ -19,7 +20,11 @@ static unsigned word_of(uint32_t address) {
     if(address<TRIAL_BASE || address>=TRIAL_BASE+sizeof flash || address&3) { printf("outside: %#x\n",(unsigned)address); exit(1); }
     return (address-TRIAL_BASE)/4;
 }
-uint32_t flash_read(uint32_t address) { return flash[word_of(address)]; }
+uint32_t flash_read(uint32_t address) {
+    if(address>=STORE_BASE && address<TRIAL_BASE && !(address&3))
+        return legacy[(address-STORE_BASE)/4];
+    return flash[word_of(address)];
+}
 bool flash_program(uint32_t address, uint32_t value) {
     unsigned at=word_of(address);
     CHECK(flash[at]==0xFFFFFFFFu);
@@ -34,6 +39,18 @@ bool flash_program(uint32_t address, uint32_t value) {
     return true;
 }
 bool flash_erase(uint32_t address) {
+    if(address>=STORE_BASE && address<TRIAL_BASE) {
+        unsigned at=(address-STORE_BASE)/4;
+        CHECK(!(at%PAGE_WORDS));
+        if(failing) return false;
+        if(operations++==cut_at) {
+            for(unsigned i=0;i<PAGE_WORDS;++i)
+                if(torn==4 || (torn && i%(unsigned)(torn+1)==0)) legacy[at+i]=0xFFFFFFFFu;
+            longjmp(power,1);
+        }
+        ++erases; memset(legacy+at,0xFF,TRIAL_PAGE);
+        return true;
+    }
     unsigned at=word_of(address);
     CHECK(!(at%PAGE_WORDS));
     if(failing) return false;
@@ -45,8 +62,13 @@ bool flash_erase(uint32_t address) {
     return true;
 }
 
-static void blank(void) { memset(flash,0xFF,sizeof flash); operations=programs=erases=failing=0; cut_at=-1; }
 static Trial t;
+static void blank(void) {
+    memset(flash,0xFF,sizeof flash);
+    memset(legacy,0xFF,sizeof legacy);
+    t=(Trial){0};
+    operations=programs=erases=failing=0; cut_at=-1;
+}
 /* A host that answers each prompt. Counted milliseconds until hand-over, or -1. */
 static long run(unsigned long ms, bool answers) {
     uint8_t heard=0;
@@ -144,7 +166,44 @@ static void rotation(void) {
     blank();
     for(uint32_t id=1;id<=20;++id) { trial_init(&t,id); CHECK(run(PROOF,true)==-1); trial_init(&t,id); CHECK(state()==TRIAL_PASSED); }
     CHECK(erases==20-TRIAL_PAGES);
-    for(uint32_t id=17;id<=20;++id) { trial_init(&t,id); CHECK(state()==TRIAL_PASSED); }
+    for(uint32_t id=20-TRIAL_PAGES+1;id<=20;++id) { trial_init(&t,id); CHECK(state()==TRIAL_PASSED); }
+}
+static void old_layout(void) {
+    const uint32_t id=0x12345678u;
+    blank();
+    legacy[0]=TRIAL_MAGIC; legacy[1]=id+1; legacy[2]=~(id+1); legacy[3]=1;
+    for(unsigned page=0;page<TRIAL_PAGES;++page) {
+        unsigned at=page*PAGE_WORDS;
+        flash[at]=TRIAL_MAGIC; flash[at+1]=id; flash[at+2]=~id; flash[at+3]=page+1;
+        for(unsigned i=4;i<PAGE_WORDS;++i) flash[at+i]=TRIAL_TICK;
+        flash[at+4]=TRIAL_FELL;
+        if(!page) flash[at+PAGE_WORDS-1]=TRIAL_CONFIRMED;
+    }
+    trial_init(&t,id);
+    CHECK(state()==TRIAL_NEW && !t.page && erases==TRIAL_PAGES+1);
+    for(unsigned i=0;i<WORDS;++i) CHECK(flash[i]==0xFFFFFFFFu);
+    CHECK(run(1,false)==-1 && state()==TRIAL_NEW && t.spent==1);
+    trial_init(&t,id);
+    CHECK(erases==TRIAL_PAGES+1);                /* Cleared markers make migration one-shot. */
+
+    blank();
+    legacy[0]=TRIAL_MAGIC; legacy[1]=id+1; legacy[2]=~(id+1); legacy[3]=1;
+    flash[0]=TRIAL_MAGIC; flash[1]=id; flash[2]=~id; flash[3]=1;
+    flash[4]=TRIAL_CONFIRMED;
+    failing=1;
+    trial_init(&t,id);
+    CHECK(state()==(uint8_t)(0x80|TRIAL_NEW) && !t.page);
+    CHECK(trial_tick(&t,true,true,true,0)!=TRIAL_HANDOVER);
+    failing=0; trial_init(&t,id);
+    CHECK(!trial_old_layout() && state()==TRIAL_NEW && !t.page);
+
+    blank();
+    legacy[PAGE_WORDS]=TRIAL_MAGIC;
+    legacy[PAGE_WORDS+1]=id+1; legacy[PAGE_WORDS+2]=~(id+1);
+    flash[0]=TRIAL_MAGIC; flash[1]=id; flash[2]=~id; flash[3]=1;
+    trial_init(&t,id);
+    CHECK(state()==TRIAL_NEW && !t.page && erases==2);
+    CHECK(!trial_old_layout());
 }
 static void foreign_data(void) {
     blank();
@@ -156,13 +215,13 @@ static void foreign_data(void) {
     trial_init(&t,1); CHECK(run(PROOF,true)==-1 && state()==(0x80|TRIAL_PASSED));
     CHECK(!memcmp(kept,flash,sizeof flash) && !operations);
     /* One free page among foreign ones is used, the others stay. */
-    memset(flash+2*PAGE_WORDS,0xFF,TRIAL_PAGE);
+    memset(flash+PAGE_WORDS,0xFF,TRIAL_PAGE);
     trial_init(&t,1); CHECK(run(PROOF,true)==-1);
     trial_init(&t,1); CHECK(state()==TRIAL_PASSED);
-    for(unsigned i=0;i<WORDS;++i) if(i/PAGE_WORDS!=2) CHECK(flash[i]==kept[i]);
+    for(unsigned i=0;i<WORDS;++i) if(i/PAGE_WORDS!=1) CHECK(flash[i]==kept[i]);
     /* A second image replaces only our own record. */
     trial_init(&t,2); CHECK(run(PROOF,true)==-1);
-    for(unsigned i=0;i<WORDS;++i) if(i/PAGE_WORDS!=2) CHECK(flash[i]==kept[i]);
+    for(unsigned i=0;i<WORDS;++i) if(i/PAGE_WORDS!=1) CHECK(flash[i]==kept[i]);
 }
 static void write_failure(void) {
     blank(); failing=1; trial_init(&t,1);
@@ -215,7 +274,7 @@ static void power_cuts(void) {
 int main(void) {
     expiry(); after_fallback(); confirmation(); evidence();
     short_cycles(1); short_cycles(TRIAL_SLICE-1); short_cycles(TRIAL_SLICE+1); short_cycles(3*TRIAL_SLICE);
-    full_page(); rotation(); foreign_data(); write_failure(); power_cuts();
+    full_page(); rotation(); old_layout(); foreign_data(); write_failure(); power_cuts();
     if(failures) printf("%d failed\n",failures); else puts("trial: ok");
     return failures!=0;
 }

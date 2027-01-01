@@ -2,7 +2,9 @@
  * and from watching the original firmware's pins in the machine model. Nothing here
  * has been checked on a physical board. */
 #include "board_l7870.h"
+#include "call_policy.h"
 #include "core.h"
+#include "audio.h"
 #include "power_mgr.h"
 #include "image.h"
 #include "import.h"
@@ -36,7 +38,7 @@ enum { IMPORT_SAVE_MS=1000, MAX_BEEP_WAIT_MS=500 };
 #define OPENFYT_ADC_FRESH_MS 0
 #endif
 enum { RX_DRAIN_LIMIT=128, HOST_ARM_FAIL_MAX=3, HOST_ARM_RETRY_MS=1000 };
-enum { SAVE_COOLDOWN_MS=20, MAX_SAVE_DEFER_MS=500 };
+enum { SAVE_COOLDOWN_MS=250, MAX_SAVE_DEFER_MS=500 };
 static const uint32_t boot_flag=0x08001E00u, bootloader=0x08000000u, application=0x08002000u;
 
 /* Kept in RAM across resets, above the stack and outside the bootloader's use of RAM. */
@@ -55,10 +57,11 @@ static struct {
     volatile bool bus_idle, host_idle, bus_err_rearm;
     volatile uint8_t bus_wake_edges, host_edges, wave_step;
     volatile bool wave_active, wave_beep;
+    bool wave_ack, bus_erase_gap;
     bool slow, pa14_tx, save_pending;
     uint8_t reset_flags, bus_uart_mode, scan_time, scan_phase, storage;
     volatile uint16_t bus_errors, bus_ore, bus_fe, bus_ne;
-    uint16_t bus_out, bus_ovf, bus_dma_hwm, rx_at, adc_scans;
+    uint16_t bus_out, bus_ovf, bus_dma_hwm, rx_at, adc_scans, bus_cap;
     volatile uint32_t ticks, bus_dma_wraps, bus_wake_first, wave_word;
     uint32_t bus_consumed, flash_writes, baud, done, save_since, adc_scan_at, saved_at;
     int host;
@@ -179,12 +182,12 @@ void wave_handler(void) {
 
 __attribute__((noinline)) static void stop_wave(void) {
     volatile uint32_t *t=mmio(0x40001000u);
-    brd.wave_beep=false; brd.wave_active=false;
+    brd.wave_beep=false; brd.wave_active=false; brd.wave_ack=false;
     t[0]=0; t[3]=0; t[4]=0; GPIO(A,0x18)=1u<<28;
 }
 
 /* A page erase would stretch a high half-cycle of the buzzer. */
-static void cut_beep(void) { if(brd.wave_beep) { core.out.beep=false; stop_wave(); } }
+STOCK_CLANG_INLINE(static) void cut_beep(void) { if(brd.wave_beep) { core.out.beep=false; stop_wave(); } }
 
 /* -- Reset evidence --------------------------------------------------- */
 static uint16_t retained_check(void) {
@@ -194,9 +197,9 @@ static uint16_t retained_check(void) {
     return (uint16_t)~mix;
 }
 static void retained_seal(void) { retained.magic=0x4F465954u; retained.check=retained_check(); }
-static _Noreturn void reboot(void) { SCB_AIRCR=0x05FA0004u; for(;;) {} }
-static bool retained_valid(void) { return retained.magic==0x4F465954u && retained.check==retained_check(); }
-static void retained_clear(void) {
+STOCK_GCC_APART(static) _Noreturn void reboot(void) { SCB_AIRCR=0x05FA0004u; for(;;) {} }
+__attribute__((always_inline)) static inline bool retained_valid(void) { return retained.magic==0x4F465954u && retained.check==retained_check(); }
+CLANG_INLINE static void retained_clear(void) {
     retained.boots=0; retained.faults=0; retained.streak=0; retained.running=0; retained.fault_ipsr=0;
     retained.fault_pc=0; retained.fault_lr=0; retained.fault_sp=0;
 }
@@ -206,12 +209,15 @@ static void count_fault(void) {
     retained.faults=(uint16_t)(retained.faults+1); retained.streak=(uint16_t)(retained.streak+1); retained.running=0; retained_seal();
 }
 static void set_boot_flag(void) {
-    if(REG(boot_flag)==1) return;
-    /* A blank page needs no erase before writing the one-word flag. */
-    bool blank=true;
-    for(uint32_t addr=boot_flag&~511u; addr<(boot_flag&~511u)+512u; addr+=4u)
-        if(REG(addr)!=0xFFFFFFFFu) { blank=false; break; }
-    if(blank || flash_erase(boot_flag)) (void)flash_program(boot_flag,1);
+    /* Retry one transient controller fault. Recheck the page before
+     * programming again, and never spin on a brownout or worn flash. */
+    for(unsigned attempt=0;attempt<2 && REG(boot_flag)!=1;++attempt) {
+        uint32_t addr=boot_flag;
+        while(addr<boot_flag+512u && REG(addr)==0xFFFFFFFFu) addr+=4;
+        if(addr==boot_flag+512u || flash_erase(boot_flag)) {
+            if(flash_program(boot_flag,1)) return;
+        }
+    }
 }
 void fault_capture(uint32_t lr, uint32_t pc, uint32_t ipsr, uint32_t sp) {
     count_fault();
@@ -237,7 +243,7 @@ static bool flash_idle(void) {
     }
     return false;
 }
-static bool flash_wait(void) {
+STOCK_CLANG_INLINE(static) bool flash_wait(void) {
     volatile uint32_t *sts=&FLASHC(0xC);
     bool ok=flash_idle();
     bool clean=!(*sts&0x14);                   /* PGERR | WRPRTERR. */
@@ -261,6 +267,9 @@ bool flash_erase(uint32_t address) {
     if(pvd_low()) return false;
     flash_unlock();
     volatile uint32_t *fc=mmio(0x40022000u);
+    /* TCIF is sticky. Across a page erase even several wraps can look like
+     * one. Discard the uncertain interval at the next atomic DMA snapshot. */
+    if(brd.baud>115200u) brd.bus_erase_gap=true;
     fc[4]=2; fc[5]=address; fc[4]=0x42;
     bool ok=flash_wait();
     fc[4]=0;
@@ -278,7 +287,6 @@ bool flash_program(uint32_t address, uint32_t value) {
     return ok && REG(address)==value;
 }
 
-uint32_t flash_read(uint32_t address) { return REG(address); }
 
 /* Allow a bounded amount of progress even when SysTick itself is unavailable.
  * Budget is in polls, not wall-clock milliseconds. A normal ready bit exits immediately. */
@@ -338,7 +346,13 @@ static _Noreturn void handover(bool save_pending, bool restore_host) {
     stop_wave();
     pin(P(B,13),PIN_LOW);
     if(restore_host) { pin(P(B,14),PIN_HIGH); pin(P(B,3),PIN_HIGH); }
-    if(!brd.slow && (core.dirty || save_pending) && core_can_save(&core)) (void)store_save(&core.set);
+    if(!trial_old_layout() && !brd.slow && (core.dirty || save_pending) &&
+       core_can_save(&core)) {
+        /* No scheduler retry remains after handoff. Retry a transient failure
+         * once, preserving foreign pages and the last committed record. */
+        if(store_save(&core.set)==STORE_FAILED && core_can_save(&core) && !pvd_low())
+            (void)store_save(&core.set);
+    }
     enter_bootloader();
 }
 
@@ -360,18 +374,18 @@ __attribute__((noinline)) static void tick_setup(uint32_t cycles) {
     volatile uint32_t *st=mmio(0xE000E010u);
     st[0]=0; st[1]=cycles-1; st[2]=0; st[0]=7;
 }
-__attribute__((noinline)) static void pins_setup(void) {
-    static const struct { uint32_t pupd, mode; uint16_t ds; uint8_t port, odr15; } init[4]={
-        {0x64140000u, 0xA969FFFFu, 0x9FFFu, A, 0},
-        {0x01550510u, 0x540A5A4Fu, 0xFFFFu, B, 0},
-        {0u,          0x57FFFFFFu, 0xE000u, C, 0},
-        {0x00005000u, 0xFFFF0FF5u, 0x00C3u, F, 0},
+__attribute__((always_inline)) static inline void pins_setup(void) {
+    static const struct { uint32_t pupd, mode; uint16_t ds; uint8_t port; } init[4]={
+        {0x64140000u, 0xA969FFFFu, 0x9FFFu, A},
+        {0x01550510u, 0x540A5A4Fu, 0xFFFFu, B},
+        {0u,          0x57FFFFFFu, 0xE000u, C},
+        {0x00005000u, 0xFFFF0FF5u, 0x00C3u, F},
     };
     /* PA13 stays on the debug port for the first 10 s, so a bad image can be replaced. */
     GPIO(A,0x24)=0x10000440u; GPIO(B,0x20)=0x00220000u; GPIO(B,0x24)=0x55u;
     for(unsigned i=0;i<4;++i) {
         volatile uint32_t *g=mmio(0x40010800u+0x400u*init[i].port);
-        g[5]=init[i].odr15 ? (1u<<15) : 0u;
+        g[5]=init[i].port==A ? 1u<<11 : 0u;
         g[1]=0; g[11]=0;
         g[2]=init[i].ds;
         g[3]=init[i].pupd;
@@ -388,7 +402,7 @@ static void pwm_setup(uint32_t base, bool advanced) {
     t[5]=1; t[0]=0x81;
 }
 /* meta = (ch_offset << 16) | (chsel << 12) | count. */
-__attribute__((noinline)) static void dma_start(uint32_t meta, uint32_t cfg, uint32_t paddr, uint32_t maddr) {
+STOCK_CLANG_INLINE(__attribute__((noinline)) static) void dma_start(uint32_t meta, uint32_t cfg, uint32_t paddr, uint32_t maddr) {
     volatile uint32_t *ch=(volatile uint32_t *)(0x40020000u+(meta>>16));
     __asm__("" : "+l"(ch));
     ch[0]=0; ch[1]=0; ch[2]=0; ch[3]=0;
@@ -436,6 +450,8 @@ static void uart2_configure(uint32_t target_baud, uint8_t mode) {
     u[2]=(48000000u+b/2)/b;
     u[3]=ctrl1[mode&3u];                         /* UEN | IDLEIEN | TXEN | RXEN (+ parity). */
     brd.baud=b; brd.bus_uart_mode=mode;
+    uint32_t cap=b/800u;
+    brd.bus_cap=(uint16_t)(cap<8u ? 8u : cap>256u ? 256u : cap);
 }
 static void uart_setup(uint32_t target_baud) {
     volatile uint32_t *u=mmio(0x40013800u);
@@ -471,14 +487,14 @@ static uint8_t take_edges(volatile uint8_t *p, uint8_t need) {
 
 /* Asleep: internal 8 MHz clock, converter and serial ports off.
  * The tick keeps running, and the core halts between ticks. */
-__attribute__((noinline)) static void slow_down(void) {
+STOCK_INLINE(__attribute__((noinline)) static) void slow_down(void) {
     apply_valid=false;
     stop_wave();
     analog(P(A,6)); analog(P(B,1)); analog(P(A,7)); analog(P(B,0));
     brd.scan_time=0; brd.scan_phase=0;
     brd.bus_out=0; brd.bus_dma_wraps=0; brd.bus_consumed=0; brd.bus_idle=false; brd.host_idle=false;
     IRQ_DISABLE(); brd.bus_wake_edges=0; brd.host_edges=0; IRQ_ENABLE();
-    sleep_adc_at=host_sample_at=core.now;
+    sleep_adc_at=core.now; host_sample_at=core.now+100;
     core.supply_at=0;
     host_low_samples=host_arm_fail_streak=0;
     core_bus_reset(&core);
@@ -544,18 +560,19 @@ static bool sleep_adc_sample(unsigned channel, uint8_t *out) {
 }
 /* Stock waits for about 4.8 s below 114 on PA3 before listening on PA10.
  * Once armed, edges accumulate until a wake or the loss of host supply. */
-static bool host_activity(void) {
-    if(core.power!=PWR_SLEEP || !(core.set.mask&0x40)) {
-        if(host_low_samples==HOST_ARM_SAMPLES) EXTI(0)&=~(1u<<10);
+STOCK_INLINE(__attribute__((noinline)) static) bool host_activity(uint8_t *light) {
+    if(core.power!=PWR_SLEEP || core.out.supply!=PIN_HIGH || !(core.set.mask&0x40)) {
+        EXTI(0)&=~(1u<<10);
         host_low_samples=host_arm_fail_streak=0;
         return false;
     }
-    if(core.now-host_sample_at>=100) {
+    if((int32_t)(core.now-host_sample_at)>=0) {
         uint8_t level;
-        host_sample_at=core.now;
+        host_sample_at=core.now+100;
         /* Cap consecutive arming faults and retry at a bounded cadence. */
         if(!sleep_adc_sample(3,&level)) {
-            host_low_samples=0;
+            if(host_low_samples<HOST_ARM_SAMPLES) host_low_samples=0;
+            else *light=0; /* A failed conversion cannot qualify a high-level wake. */
             core_sat_inc16(&core.pm.host_arm_faults);
             if(++host_arm_fail_streak>=HOST_ARM_FAIL_MAX) {
                 host_arm_fail_streak=0;
@@ -565,10 +582,14 @@ static bool host_activity(void) {
         }
         else {
             host_arm_fail_streak=0;
-            if(level>=114) host_low_samples=0;
-            else if(++host_low_samples==HOST_ARM_SAMPLES) {
-                pin(P(A,10),PIN_RELEASED);
-                exti_fall(10);
+            *light=level;
+            /* Keep sampling after arming for the sleep counter. */
+            if(host_low_samples<HOST_ARM_SAMPLES) {
+                if(level>=114) host_low_samples=0;
+                else if(++host_low_samples==HOST_ARM_SAMPLES) {
+                    pin(P(A,10),PIN_RELEASED);
+                    exti_fall(10);
+                }
             }
         }
     }
@@ -584,7 +605,8 @@ __attribute__((noinline)) static void sample(Inputs *in) {
     in->acc=nb>>12&1; in->reverse=nb>>2&1; in->handbrake=b>>10&1;
     /* A burst asks once. If the core refuses it, only new traffic may ask again. */
     uint8_t wake_edges=brd.slow ? take_edges(&brd.bus_wake_edges,3) : 0;
-    in->host_wake=brd.slow && host_activity();
+    in->host_wake=brd.slow && host_activity(&in->light);
+    in->host_armed=brd.slow && host_low_samples==HOST_ARM_SAMPLES;
     in->bus_wake=wake_edges>=3;
     in->supply_sampled=in->supply_failed=false;
     if(brd.slow) {
@@ -607,7 +629,7 @@ __attribute__((noinline)) static void sample(Inputs *in) {
     steering_scan(in);
 }
 /* Compare value for a level out of 256. The original never goes below 2 of 320 counts. */
-__attribute__((noinline)) static uint32_t duty_of(uint32_t level) {
+__attribute__((always_inline)) static inline uint32_t duty_of(uint32_t level) {
     uint32_t duty=(level*5u)>>2;
     return duty<2 ? 2 : duty;
 }
@@ -624,32 +646,36 @@ static void bus_tx_pin_enable(void) {
     brd.pa14_tx=true;
 }
 __attribute__((noinline)) static void apply(Outputs *out) {
+    /* Mutes occur twice in the order table. Only the matching edge runs:
+     * assert before switching PB13, release afterwards. PA13 stays on SWD
+     * while released, and PA14 follows the first PA13 takeover. */
     static const struct { uint8_t pin, off; } map[]={
+        {P(A,13),offsetof(Outputs,mute)}, {P(B,6),offsetof(Outputs,unmute)},
         {P(B,14),offsetof(Outputs,supply)}, {P(B,3),offsetof(Outputs,host_power)}, {P(B,15),offsetof(Outputs,power_key)},
         {P(A,8),offsetof(Outputs,camera)}, {P(C,13),offsetof(Outputs,panel)}, {P(C,14),offsetof(Outputs,acc_out)},
-        {P(C,15),offsetof(Outputs,fan)}, {P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)}
+        {P(C,15),offsetof(Outputs,fan)}, {P(B,13),offsetof(Outputs,amp)}, {P(B,7),offsetof(Outputs,antenna)},
+        {P(B,6),offsetof(Outputs,unmute)}, {P(A,13),offsetof(Outputs,mute)}
     };
     static bool asleep, quiet;
-    bool full=!apply_valid;                    /* speed_up()/slow_down() invalidate the shadow. */
-    bool unmute_change=full || out->unmute!=apply_shadow.unmute;
-    bool mute_change=out->mute!=PIN_RELEASED && (full || out->mute!=apply_shadow.mute);
-    /* Assert mutes (PB6 low, PA13 high) before the amplifier pin changes, and release
-     * them only after it. A fixed pin order cannot do both for opposite edge directions. */
-    if(unmute_change && out->unmute==PIN_LOW) pin(P(B,6),PIN_LOW);
-    if(mute_change && out->mute==PIN_HIGH) { pin(P(A,13),PIN_HIGH); bus_tx_pin_enable(); }
+    bool full=!apply_valid;
     for(unsigned i=0;i<sizeof map/sizeof *map;++i) {
-        unsigned off=map[i].off;
-        if(full || *(const Pin *)((const uint8_t *)out+off)!=*(const Pin *)((const uint8_t *)&apply_shadow+off))
-            pin(map[i].pin,*(const Pin *)((const uint8_t *)out+off));
+        /* At debug handoff PA13 rises first. Once it is GPIO, AA71
+         * drives PB6 low first. Both writes still precede PB13. */
+        unsigned index=i<2 && apply_shadow.mute!=PIN_RELEASED ? 1u-i : i;
+        unsigned off=map[index].off;
+        Pin level=*(const Pin *)((const uint8_t *)out+off);
+        if(!full && level==*(const Pin *)((const uint8_t *)&apply_shadow+off)) continue;
+        if(off==offsetof(Outputs,unmute) && (level==PIN_LOW)!=(i<2)) continue;
+        if(off==offsetof(Outputs,mute) && (level==PIN_RELEASED || (level==PIN_HIGH)!=(i<2))) continue;
+        pin(map[index].pin,level);
+        if(off==offsetof(Outputs,mute)) bus_tx_pin_enable();
     }
-    if(unmute_change && out->unmute!=PIN_LOW) pin(P(B,6),out->unmute);
-    if(mute_change && out->mute!=PIN_HIGH) { pin(P(A,13),out->mute); bus_tx_pin_enable(); }
     if(full || out->avdd0!=apply_shadow.avdd0 || out->avdd1!=apply_shadow.avdd1)
         avdd_pins(out->avdd0,out->avdd1);
     if(asleep!=out->sleep) {
         asleep=out->sleep;
         Pin spare=asleep ? PIN_RELEASED : PIN_LOW;
-        pin(P(A,11),spare); pin(P(A,12),spare);
+        pin(P(A,11),asleep ? PIN_RELEASED : PIN_HIGH); pin(P(A,12),spare);
     }
     /* With the host unpowered, PA9 rests low so it cannot back-power the SoC. For the CAN-box,
      * float PA14/PA15 (Hi-Z, no pull) by default so B+-powered boxes are not held in UART BREAK
@@ -672,18 +698,16 @@ __attribute__((noinline)) static void apply(Outputs *out) {
         }
     }
     if(brd.slow) { apply_shadow=*out; apply_valid=true; return; }
-    volatile uint32_t *t3=mmio(0x40000434u), *t8=mmio(0x40013434u);
-    if(out->sleep) {
-        if(full || !apply_shadow.sleep) {      /* No light or driver leakage while everything is off. */
-            t3[0]=0; t3[1]=0; t8[0]=0; t8[1]=0;
-        }
-    } else {
-        /* Each time: speed_up() resets the timers. */
-        /* Same 0..100 scaling as the stock image; 100 % maps to 316 of 320 timer counts. */
-        if(full || apply_shadow.sleep || out->vcom!=apply_shadow.vcom) t3[0]=duty_of(((uint32_t)out->vcom*166112u)>>16);
-        if(full || apply_shadow.sleep || out->color[0]!=apply_shadow.color[0]) t3[1]=duty_of(out->color[0]);
-        if(full || apply_shadow.sleep || out->color[1]!=apply_shadow.color[1]) t8[0]=duty_of(out->color[1]);
-        if(full || apply_shadow.sleep || out->color[2]!=apply_shadow.color[2]) t8[1]=duty_of(out->color[2]);
+    /* Preserve timer order: VCOM, red, green, blue. Wake reprograms both timers. */
+    _Static_assert(offsetof(Outputs,color)==offsetof(Outputs,vcom)+1,"PWM byte order");
+    for(unsigned i=0;i<4;++i) {
+        unsigned off=offsetof(Outputs,vcom)+i;
+        uint32_t level=((const uint8_t *)out)[off];
+        if(!full && out->sleep==apply_shadow.sleep &&
+           (out->sleep || level==((const uint8_t *)&apply_shadow)[off])) continue;
+        if(!i) level=(level*166112u)>>16;
+        volatile uint32_t *timer=mmio(i<2 ? 0x40000434u : 0x40013434u);
+        timer[i&1]=out->sleep ? 0 : duty_of(level);
     }
     if(core_baud_due(&core) && !(UART2(0xC)&0x80u) && (UART2(0)&0x40u)) {
         if(brd.baud!=out->baud || brd.bus_uart_mode!=out->bus_uart_mode) {
@@ -702,12 +726,19 @@ __attribute__((noinline)) static void apply(Outputs *out) {
         core_baud_applied(&core);
     }
     if(!out->sleep) {
-        /* The line rests low until its first use, so raise it to give the first mark an edge. */
-        if(out->infrared && !brd.wave_active) {
+        /* Only the main loop writes the reply queue. Complete the old
+         * request before starting another, even for consecutive 76/77. */
+        if(!brd.wave_active && brd.wave_ack) {
+            brd.wave_ack=false;
+            core_ir_complete(&core,brd.wave_word);
+        }
+        if(out->infrared && !brd.wave_active && !brd.wave_ack) {
             /* IR owns TIM6. Silence the buzzer even if preempted in its high half-cycle.
              * A beep resumes only for time left on the core's original deadline. */
             brd.wave_beep=false;
-            GPIO(A,0x18)=(1u<<11)|(1u<<28);
+            GPIO(A,0x18)=1u<<28;
+            brd.wave_ack=(uint8_t)out->infrared==4;
+            if(brd.wave_ack) out->infrared-=4;
             brd.wave_word=out->infrared; brd.wave_step=0; brd.wave_active=true; out->infrared=0;
         }
         bool beep=out->beep;
@@ -727,7 +758,7 @@ static uint16_t stack_free(void) {
     while(_ebss+words<_stack && _ebss[words]==0x5AFE5AFEu) ++words;
     return (uint16_t)(words*4);
 }
-__attribute__((noinline)) static uint8_t reset_evidence(void) {
+__attribute__((always_inline)) static inline uint8_t reset_evidence(void) {
     volatile uint32_t *csr=&RCC(0x24);
     uint32_t flags=*csr;
     brd.reset_flags=(uint8_t)flags;
@@ -747,6 +778,16 @@ __attribute__((noinline)) static uint8_t reset_evidence(void) {
 /* Loaded in place: the import needs most of the stack for itself. */
 static uint8_t load_settings(void) {
     uint8_t storage=(uint8_t)store_load(&core.set);
+    if(storage==STORE_EMPTY || storage==STORE_FAILED) {
+        StoreStatus foreign=store_load_foreign(&core.set);
+        if(foreign!=STORE_EMPTY) storage=(uint8_t)foreign;
+    }
+    /* Upgrading from mcu-v0.6.x: old page 3 at STORE_LEGACY_LAST survives the larger app. */
+    if(storage==STORE_EMPTY && store_blank()) {
+        StoreStatus legacy=store_load_legacy(&core.set);
+        if(legacy==STORE_OK) return STORE_IMPORTED;
+        if(legacy==STORE_FAILED) storage=(uint8_t)legacy;
+    }
     /* Once, while there is no record of its own: take over the original's settings. */
     if(storage==STORE_EMPTY && store_blank() && import_stock(&core.set)) storage=STORE_IMPORTED;
     if(storage!=STORE_OK && storage!=STORE_IMPORTED) settings_default(&core.set);
@@ -758,7 +799,7 @@ static uint8_t init_core_settings(void) {
     if(preset==PRESET_REFUSED) storage=load_settings();
     /* After FAILED they are in force but are not saved over records that might still be of use. */
     if(preset==PRESET_APPLIED && storage!=STORE_FAILED) storage=STORE_PRESET;
-    core_init(&core,&core.set,image_version);
+    core_init_loaded(&core,image_version);
     return storage;
 }
 /* LSI or IWDG never confirmed ready. Record the fault, retry a bounded number of boots,
@@ -801,13 +842,15 @@ __attribute__((noinline)) static void board_boot(void) {
         for(volatile uint32_t spin=0;spin<CHECK_PAUSE;++spin) {}
     }
     pins_setup();
+    /* PC15 is already an output here. Start cooling after image verification,
+     * before settings import and trial-log initialization. */
+    if(!PLATFORM_L6315) GPIO(C,0x18)=1u<<15;
     rcc[4]=0x12u; rcc[4]=0;                      /* Reset TIM3 and TIM6. */
     rcc[3]=0x2000u; rcc[3]=0;                    /* Reset TIM8. */
     pwm_setup(0x40000400u,false); pwm_setup(0x40013400u,true);
     adc_setup();
     uint8_t storage=init_core_settings();
-    uint32_t init_baud=(uint32_t)core.set.baud[0]<<16|(uint32_t)core.set.baud[1]<<8|core.set.baud[2];
-    uart_setup(init_baud);
+    uart_setup(core.bus_baud);
     uint32_t id=image_id();
     Health *h=&core.health;
     h->reset_cause=cause; h->storage=storage; h->boots=retained.boots; h->faults=retained.faults;
@@ -877,7 +920,8 @@ __attribute__((noinline)) static void poll_rx(void) {
     IRQ_ENABLE();
     uint32_t produced=wraps*(uint32_t)BUS_RING+(uint32_t)bus_end;
     uint32_t unread=produced-brd.bus_consumed;
-    if(unread>BUS_RING) {
+    if(brd.bus_erase_gap || unread>BUS_RING) {
+        brd.bus_erase_gap=false;
         brd.bus_dma_hwm=BUS_RING;
         core_sat_inc16(&brd.bus_ovf);
         brd.bus_consumed=produced;
@@ -887,9 +931,7 @@ __attribute__((noinline)) static void poll_rx(void) {
         if(unread>brd.bus_dma_hwm) brd.bus_dma_hwm=(uint16_t)unread;
         if(!core.out.sleep && core.power>=PWR_RUN && core.power<=PWR_SUSPEND) {
             /* At 921600 baud 92 kB/s arrives: 64 B/tick capped it below the wire rate. */
-            unsigned cap=brd.baud/800u;
-            if(cap<8u) cap=8u;
-            if(cap>256u) cap=256u;
+            unsigned cap=brd.bus_cap;
             for(unsigned n=0;n<cap && brd.bus_consumed!=produced;++n) {
                 core_bus(&core,bus[brd.bus_out]);
                 brd.bus_out=(uint16_t)((brd.bus_out+1)&(BUS_RING-1));
@@ -903,25 +945,47 @@ __attribute__((noinline)) static void poll_rx(void) {
     }
 }
 /* Flash only while the fast clock, converter and supply reading are live: never in slow sleep. */
+
+static uint32_t save_backoff(void) {
+    unsigned failures=core.save_failures;
+    if(!failures) return SAVE_COOLDOWN_MS;
+    if(failures>6) failures=6;
+    return 1000u<<(failures-1);
+}
 static void flush_settings(uint32_t done, uint32_t writes) {
-    if(brd.slow || !brd.save_pending || brd.wave_active || writes!=brd.flash_writes || !core_can_save(&core)) return;
-    /* Repeated beeps cannot hold a save indefinitely. At the limit or on shutdown cut the tone. */
-    if(brd.wave_beep && done-brd.save_since<MAX_BEEP_WAIT_MS && core.power==PWR_RUN) return;
-    /* A page erase stalls the 1 kHz loop: wait out an active mute/amp edge and consecutive saves,
-     * but never defer past the bounded deadline or while the power state is going down. */
-    bool audio_edge=core.amp_off_until || core.sound_due || core.lagging || core.amp_due;
-    if(core.power==PWR_RUN && done-brd.save_since<MAX_SAVE_DEFER_MS && audio_edge) return;
-    if(core.power==PWR_RUN && done-brd.saved_at<SAVE_COOLDOWN_MS) return;
+    if(brd.slow || !brd.save_pending || brd.wave_active || writes!=brd.flash_writes ||
+       pvd_low() || !core_can_save(&core)) return;
+    /* The erase stalls the fast loop. Defer near audio transitions, but
+     * only while running and only until each bounded deadline. */
+    if(core.power==PWR_RUN) {
+        uint32_t waited=done-brd.save_since;
+        if(waited<MAX_BEEP_WAIT_MS && brd.wave_beep && core.gate) return;
+        if(waited<MAX_SAVE_DEFER_MS) {
+            if(core.amp_off_until || core.lagging || (core.sound_due && core.gate)) return;
+            if(core.amp_due && core.now-core.amp_at+MAX_SAVE_DEFER_MS>=audio_amp_delay(&core)) return;
+        }
+    }
+    if(done-brd.saved_at<save_backoff()) return;       /* Also rate-limit failures before the gate opens. */
+    brd.saved_at=done;                                /* Rate-limit the attempt before any flash stall. */
     cut_beep();
+    if(trial_old_layout()) {
+        trial_init(&trial,trial.id);
+        if(trial.claimed) {
+            core.save_failures=4;
+            return;
+        }
+    }
     brd.save_pending=false;
-    brd.saved_at=done;
     StoreStatus saved=store_save(&core.set);
     core_saved(&core,saved==STORE_OK);
+    if(saved==STORE_FOREIGN) core.dirty=false;         /* Permanent for this log; a later edit may try again. */
     /* The report keeps saying where this start's settings came from. */
     if(saved!=STORE_OK || core.health.storage<STORE_IMPORTED) core.health.storage=(uint8_t)saved;
 }
 __attribute__((noinline)) static void service_tick(Inputs *in) {
     uint32_t done=++brd.done;
+    /* A first-boot trial migration may have met PVD or a flash fault. Retry it before the
+     * imported settings can replace its old marker at STORE_BASE. */
     /* Not yet in the log. A low supply or a power cut only postpones it. */
     if(done==IMPORT_SAVE_MS && brd.storage>=STORE_IMPORTED) core.dirty=true;
     sample(in); core_tick(&core,in);
@@ -939,7 +1003,11 @@ __attribute__((noinline)) static void service_tick(Inputs *in) {
         unsigned verdict=trial_tick(&trial,counting,core.power==PWR_RUN,
                                     core.tx_head==core.tx_tail && brd.host<0,core.heard);
         core.heard=0;
-        if(verdict&TRIAL_PROMPT) core_prompt(&core);
+        /* The panel already prompts on startup and once per report while
+         * waiting for the host. A stalled session still needs trial prompts.
+         * Never pause proof collection or the handover deadline. */
+        if((verdict&TRIAL_PROMPT) && (core.gate ? core.now-core.rx_at>=2u*TRIAL_PROMPT_MS :
+            !core.panel_on && core.now-core.alive_since>=TRIAL_ANSWER_MS)) core_prompt(&core);
         /* Android may need much longer than T_ALIVE to answer. Keep prompting on
          * uninterrupted power until proven or handed over. Explicit reboot still works. */
         core.steady=trial.state!=TRIAL_PASSED;
@@ -994,7 +1062,7 @@ _Noreturn void board_main(void) {
         /* Keep one-shot host setup in the bounded TX ring until PA14 is available.
          * Never replay a previous host session's backlog after a cut or ACC loss. */
         if(!brd.pa14_tx && core.bus_head!=core.bus_tail) {
-            if(!core.acc || core.power!=PWR_RUN || core.reboot || core.low) {
+            if(!core.acc || (!core.ready && trial.state!=TRIAL_PASSED) || core.power!=PWR_RUN || core.reboot || core.low) {
                 while(core_bus_tx(&core)>=0) core_bus_swd_dropped(&core);
             } else if(!brd.slow && (trial.state==TRIAL_PASSED || core.now>=PROBE_MS)) {
                 bus_tx_pin_enable();
@@ -1002,14 +1070,15 @@ _Noreturn void board_main(void) {
         }
         if(brd.pa14_tx && !brd.slow && bus_tx_ready()) {
             IRQ_DISABLE();
-            if(u2[0]&0x80u) {
+            for(unsigned sent=0; sent<100 && (u2[0]&0x80u) && bus_tx_ready(); ++sent) {
                 int b=core_bus_tx(&core);
-                if(b>=0) u2[1]=(uint32_t)b;
+                if(b<0) break;
+                u2[1]=(uint32_t)b;
             }
             if(bus_tx_ready()) u2[3]|=0x80u;
             IRQ_ENABLE();
         }
-        bool bus_idle_tx=brd.slow || (!(u2[3]&0x80u) && !bus_tx_ready());
+        bool bus_idle_tx=brd.slow || !brd.pa14_tx || (!(u2[3]&0x80u) && !bus_tx_ready());
         bool can_sleep=brd.host<0 && bus_idle_tx && brd.done==brd.ticks && core.tx_head==core.tx_tail &&
             (brd.slow || (brd.rx_at==((RX_SIZE-dma[23])&(RX_SIZE-1)) && brd.bus_out==((BUS_RING-dma[18])&(BUS_RING-1)) && !brd.bus_idle && !brd.host_idle));
         if(can_sleep) {

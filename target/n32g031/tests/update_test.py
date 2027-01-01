@@ -6,19 +6,20 @@ in the machine model.
 Both original files are supplied by the person running this and are never stored here.
 """
 import sys
+import struct
 from pathlib import Path
 
-from elftools.elf.elffile import ELFFile
+TARGET = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TARGET))
 
-from rig import APP, Machine, PowerCut, forked, heard, read_hex, ready
-from build import seal, wrap
-from update import Updater
+from build import APP_LIMIT, seal, wrap
+from update import UpdateError, Updater, frame, blocks_of
 
-ours, original, restore = (Path(sys.argv[1]).read_bytes(), read_hex(sys.argv[2]), Path(sys.argv[3]).read_bytes())
 SETTINGS = 0xF000
 
 
 def symbol(name):
+    from elftools.elf.elffile import ELFFile
     with open(Path(sys.argv[1]).with_name('openfyt.elf'), 'rb') as stream:
         return ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name(name)[0]['st_value']
 
@@ -35,11 +36,11 @@ def drive(m, updater, limit=60000):
         data, m.sent = bytes(m.sent), bytearray()
         reply = updater.feed(data)
         if tail is None and updater.state != 'waiting':
-            tail = bytes(m.flash)[0xE000:]
+            tail = bytes(m.flash)[0xE800:]
         if reply:
             m.host(reply)
     assert updater.state == 'done', (updater.state, updater.error, updater.sent)
-    assert bytes(m.flash)[0xE000:] == tail, 'settings area changed by the update'
+    assert bytes(m.flash)[0xE800:] == tail, 'settings area changed by the update'
 
 
 def update(m, file, ask=True):
@@ -104,7 +105,7 @@ def interrupted(fraction, target, source):
             update(m, ours)
         file = {'ours': ours, 'original': restore}[target]
         words = (len(file) - 1) // 4
-        before = bytes(m.flash)[APP:0xE000]
+        before = bytes(m.flash)[APP:0xE800]
         m.cut_after = m.flash_ops + int(fraction * words * 1.01) + 1
         updater = Updater(file)
         m.sent.clear()
@@ -118,7 +119,7 @@ def interrupted(fraction, target, source):
         m.cut_after = None
         m.power_on()
         m.run(4000)
-        if bytes(m.flash)[APP:0xE000] == before:     # Cut before the first erase.
+        if bytes(m.flash)[APP:0xE800] == before:     # Cut before the first erase.
             if m.pc >= 0x08002000:
                 m.set_input('B', 12, 0)
                 works(m)
@@ -155,14 +156,74 @@ def crash_loop(hang):
     return 'report ' + report.hex()
 
 
-jobs = [('install, use, restore', install_and_restore), ('reinstall keeps settings', reinstall_keeps_settings),
-        ('faulting image recovers', lambda: crash_loop(False)), ('hanging image recovers', lambda: crash_loop(True))]
-for part in (0.0, 0.01, 0.3, 0.7, 0.99):
-    jobs.append(('cut at %d%% of install' % (part * 100), interrupted(part, 'ours', 'original')))
-for part in (0.0, 0.5, 0.99):
-    jobs.append(('cut at %d%% of restore' % (part * 100), interrupted(part, 'original', 'ours')))
-failures = 0
-for name, text in forked(jobs):
-    failures += not text.startswith('ok')
-    print(name + ': ' + text)
-raise SystemExit(bool(failures))
+def synthetic():
+    import bench
+
+    def image(size, version=b'2026.01.01 NOR_53_L7870_N32P48F64_3G_V:stock'):
+        out = bytearray(b'\xff' * size)
+        struct.pack_into('<II', out, 0, 0x20002000, 0x08002101)
+        out[0x200:0x220] = b'N32G031.Page0_5K.Flash64K.FYT.*'.ljust(0x20, b'\0')
+        out[0x280:0x280 + len(version)] = version
+        return bytes(out)
+
+    exact = wrap(image(APP_LIMIT))
+    assert len(blocks_of(exact)) == APP_LIMIT // 256
+    assert bench.validate_update_bytes(exact) == APP_LIMIT // 256
+    for size in (APP_LIMIT + 1, 0xD000):
+        for name, refused in (('update', blocks_of), ('bench', bench.validate_update_bytes)):
+            try:
+                refused(wrap(image(size)))
+            except (UpdateError, bench.BenchError):
+                pass
+            else:
+                raise AssertionError('%s accepted non-OpenFYT image of %#x bytes' % (name, size))
+
+    suffix = wrap(image(0x1000, b'2026.01.01 TEST_NOR_53_L7870_N32P48F64_V:1_OpenFYT'))
+    for refused, error in ((blocks_of, UpdateError), (bench.validate_update_bytes, bench.BenchError)):
+        try:
+            refused(suffix)
+        except error as caught:
+            assert 'damaged' in str(caught), caught
+        else:
+            raise AssertionError('OpenFYT suffix did not require its integrity fields')
+    marked = wrap(seal(image(0x1000, b'2026.01.01 TEST_NOR_53_L7870_N32P48F64_V:1_OpenFYT')))
+    assert len(blocks_of(marked)) == 16 and bench.validate_update_bytes(marked) == 16
+
+    updater = Updater(exact)
+    out = updater.feed(frame(b'\xea\xf0\x06'))
+    assert updater.state == 'writing' and out[:2] == b'\x88\x55' and out[4:5] == b'\xec'
+    before = (updater.state, updater.sent)
+    assert updater.feed(frame(b'\xea\xf0\x07')) == b'' and (updater.state, updater.sent) == before
+    assert updater.feed(frame(b'\xea\xf0\x05')) == frame(b'\xeb\x00\x00')
+    assert updater.state == 'done'
+    for status, message in ((0xF001, 'family'), (0xF002, 'large'), (0xF004, 'write')):
+        updater = Updater(exact)
+        assert updater._status(status) == b'' and updater.state == 'failed' and message in updater.error
+    return 'C800 accepted; C801 and D000 rejected; F007 waits for F005'
+
+
+def emulated():
+    global APP, Machine, PowerCut, forked, heard, read_hex, ready
+    global ours, original, restore
+    from rig import APP, Machine, PowerCut, forked, heard, read_hex, ready
+    ours = Path(sys.argv[1]).read_bytes()
+    original, restore = read_hex(sys.argv[2]), Path(sys.argv[3]).read_bytes()
+    jobs = [('install, use, restore', install_and_restore), ('reinstall keeps settings', reinstall_keeps_settings),
+            ('faulting image recovers', lambda: crash_loop(False)), ('hanging image recovers', lambda: crash_loop(True))]
+    for part in (0.0, 0.01, 0.3, 0.7, 0.99):
+        jobs.append(('cut at %d%% of install' % (part * 100), interrupted(part, 'ours', 'original')))
+    for part in (0.0, 0.5, 0.99):
+        jobs.append(('cut at %d%% of restore' % (part * 100), interrupted(part, 'original', 'ours')))
+    failures = 0
+    for name, text in forked(jobs):
+        failures += not text.startswith('ok')
+        print(name + ': ' + text)
+    return failures
+
+
+if len(sys.argv) == 1:
+    print('synthetic update: ok ' + synthetic())
+elif len(sys.argv) == 4:
+    raise SystemExit(emulated())
+else:
+    raise SystemExit('usage: update_test.py [Stm32ud.bin ORIGINAL.hex ORIGINAL_Stm32ud.bin]')

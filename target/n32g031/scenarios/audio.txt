@@ -8,8 +8,10 @@
 4200 send f1 01 11 04
 4300 send f1 01 12 03
 4400 send f1 01 10 20
-10000 expect mute released
+9999 expect mute released
+10000 expect mute on
 10200 expect mute on
+10299 expect mute on
 10300 send 01 00 a0
 10301 expect mute off
 10599 expect amp off

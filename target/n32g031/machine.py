@@ -81,8 +81,8 @@ class Machine:
         self.now = 0.0
         self.log, self.sent, self.sent2 = [], bytearray(), bytearray()
         self.flash_ops, self.cut_after = 0, None
-        self.store_reads = 0             # Data reads from the four settings pages (0x0800E000..E7FF).
-        self.pvd_low, self.erase_ms = False, 0.0
+        self.store_reads = 0             # Data reads from the two settings pages (0x0800E800..EBFF).
+        self.pvd_low, self.flash_fail, self.erase_ms = False, False, 0.0
         self.erases = [0] * (FLASH_SIZE // PAGE)
         self.resets, self.reset_cause = [], 'power'
         self.interrupts = {}
@@ -111,6 +111,7 @@ class Machine:
         self.tx_credit, self.tx2_credit = 0.0, 2.0
         self.unlocked, self.key = False, 0
         self.flash_status = 0
+        self.failed_program = None
         self.tick_due = self.tim1_ref = self.now
         self.tim6_due = self.now
         self.sleeping = False
@@ -128,7 +129,7 @@ class Machine:
         uc.mmio_map(0xE000E000, 0x1000, self._read, 0xE000E000, self._write, 0xE000E000)
         uc.hook_add(UC_HOOK_MEM_WRITE, self._flash_write, begin=FLASH, end=FLASH + FLASH_SIZE - 1)
         uc.hook_add(UC_HOOK_MEM_WRITE, self._flash_write, begin=0, end=FLASH_SIZE - 1)
-        uc.hook_add(UC_HOOK_MEM_READ, self._store_read, begin=FLASH + 0xE000, end=FLASH + 0xE7FF)
+        uc.hook_add(UC_HOOK_MEM_READ, self._store_read, begin=FLASH + 0xE800, end=FLASH + 0xEBFF)
         uc.hook_add(UC_HOOK_MEM_INVALID, self._invalid)
         sp, pc = struct.unpack('<II', self.flash[:8])
         uc.reg_write(UC_ARM_REG_MSP, sp)
@@ -169,17 +170,31 @@ class Machine:
             self._fail('programmed word written twice at %#x' % address)
         else:
             self.log.append((self.now, 'program', offset))
-            self._operation()
-            self.flash_status |= 0x20
+            if not self._operation() or self.flash_fail:
+                # Unicorn commits a mapped store even after emu_stop in its
+                # pre-write hook. Undo it before polling FMC or leaving the slice.
+                self.failed_program = offset
+                self.flash_status |= 0x10
+            else:
+                self.flash_status |= 0x20
+
+    def _undo_failed_program(self):
+        if self.failed_program is not None:
+            offset = self.failed_program
+            self.flash[offset:offset + 4] = b'\xff' * 4
+            self.failed_program = None
 
     def _erase(self, address):
         offset = (address % FLASH_SIZE) & ~(PAGE - 1)
         if not self._operation():
             return
-        self.flash[offset:offset + PAGE] = b'\xff' * PAGE
-        self.erases[offset // PAGE] += 1
         self.log.append((self.now, 'erase', offset))
-        self.flash_status |= 0x20
+        if self.flash_fail:
+            self.flash_status |= 0x10
+        else:
+            self.flash[offset:offset + PAGE] = b'\xff' * PAGE
+            self.erases[offset // PAGE] += 1
+            self.flash_status |= 0x20
         if self.erase_ms > 0:
             self.now += self.erase_ms
             if self.watchdog is not None:
@@ -230,6 +245,7 @@ class Machine:
         elif word == RCC + 0x20:
             value |= (value & 5) << 1
         elif word == FMC + 0xC:
+            self._undo_failed_program()
             value = self.flash_status
         elif word == FMC + 0x10:
             value = value & ~0x80 | (0 if self.unlocked else 0x80)
@@ -495,6 +511,8 @@ class Machine:
         except UcError as error:
             if self.failure is None:
                 self._fail(str(error))
+        if self.failed_program is not None:
+            self._undo_failed_program()
         self.stack_low = min(self.stack_low, self.uc.reg_read(UC_ARM_REG_SP))
         if self.failure == 'power cut':
             raise PowerCut

@@ -9,6 +9,7 @@ Each line is `TIME COMMAND`, with time in milliseconds since the start. `#` star
 | Command | Meaning |
 |---|---|
 | `acc on\|off`, `reverse on\|off` | Input lines |
+| `host_armed on\|off` | PA3 qualification from the board. The parked wake counter advances only while armed. |
 | `supply N`, `steering CHANNEL LEVEL` | Analog levels, 0 to 255 |
 | `host on\|off` | A host that reports every 2 s and agrees to suspend |
 | `send HEX...` | One payload from the host |

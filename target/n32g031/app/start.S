@@ -80,3 +80,91 @@ fault_handler:
     mov sp, r2
     mrs r2, ipsr
     bl fault_capture
+
+/* EABI unsigned division. Both entries return the quotient in r0. The
+ * divmod entry also returns the remainder in r1. No stack or saved registers. */
+.section .text.uidiv,"ax",%progbits
+.p2align 1
+.global __aeabi_uidivmod, __aeabi_uidiv
+.type __aeabi_uidivmod, %function
+.type __aeabi_uidiv, %function
+.thumb_func
+__aeabi_uidivmod:
+    cmp r0, r1
+    blo 3f
+    cmp r1, #0
+    beq 4f
+    movs r2, #0
+    movs r3, #32
+    cmp r0, #255
+    bhi 1f
+    lsls r0, r0, #24           /* The tick phase needs just eight steps. */
+    movs r3, #8
+1:  lsls r0, r0, #1            /* Unread dividend above the quotient bits. */
+    adcs r2, r2                 /* Double remainder and append dividend bit. */
+    cmp r2, r1
+    blo 2f
+    subs r2, r2, r1
+    adds r0, #1
+2:  subs r3, #1
+    bne 1b
+    mov r1, r2
+    bx lr
+3:  mov r1, r0
+4:  movs r0, #0                 /* Preserve the zero-divisor result (0, 0). */
+    bx lr
+.size __aeabi_uidivmod, .-__aeabi_uidivmod
+.thumb_set __aeabi_uidiv, __aeabi_uidivmod
+
+/* SUBS sets carry for a nonzero count. Stop on borrow before accessing
+ * either buffer. Keep r0 intact for C callers and the original byte order. */
+.section .text.memcpy,"ax",%progbits
+.p2align 1
+.global memcpy, __aeabi_memcpy
+.type memcpy, %function
+.thumb_func
+memcpy:
+#ifdef OPENFYT_STOCK_SIZE
+    b 2f
+1:  ldrb r3, [r1, r2]
+    strb r3, [r0, r2]
+2:  subs r2, #1
+    bcs 1b
+    bx lr
+#else
+1:  subs r2, #1
+    bcc 2f
+    ldrb r3, [r1, r2]
+    strb r3, [r0, r2]
+    b 1b
+2:  bx lr
+#endif
+.size memcpy, .-memcpy
+.thumb_set __aeabi_memcpy, memcpy
+
+.section .text.memset,"ax",%progbits
+.p2align 1
+.global memset
+.type memset, %function
+.thumb_func
+memset:
+    mov r3, r0
+1:  subs r2, #1
+    bcc 2f
+    strb r1, [r3]
+    adds r3, #1
+    b 1b
+2:  bx lr
+.size memset, .-memset
+
+.section .text.memclr,"ax",%progbits
+.p2align 1
+.global __aeabi_memclr, __aeabi_memclr4
+.type __aeabi_memclr, %function
+.thumb_func
+__aeabi_memclr:
+    mov r2, r1
+    movs r1, #0
+    b memset
+.size __aeabi_memclr, .-__aeabi_memclr
+.thumb_set __aeabi_memclr4, __aeabi_memclr

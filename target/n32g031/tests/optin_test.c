@@ -127,6 +127,7 @@ static void test_adc_freshness_inhibit(void) {
     in.supply_failed = false;
     tick(&c, in, 50);
     assert(c.out.amp == PIN_LOW && c.out.unmute == PIN_LOW && c.amp_fault);
+    tick(&c, in, 10000);                 /* Stock ignores a repeated 01 00 00 for 10 s. */
     send_frame(&c, 0x01, ready_cmd, sizeof ready_cmd);
     tick(&c, in, 1);
     assert(!c.amp_fault);

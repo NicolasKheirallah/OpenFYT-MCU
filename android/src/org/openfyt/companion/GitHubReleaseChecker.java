@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -153,6 +152,7 @@ public final class GitHubReleaseChecker {
         Asset firmwareAsset = null;
 
         for (Release r : releases) {
+            if (r == null || r.prerelease) continue;
             if (latestAny == null) latestAny = r;
             if (latestFirmware == null && r.hasFirmware()) {
                 latestFirmware = r;
@@ -275,7 +275,15 @@ public final class GitHubReleaseChecker {
 
     @SuppressWarnings("unchecked")
     public static List<Release> parseReleasesJson(String json) throws IOException {
-        Object parsed = new JsonParser(json).parse();
+        if (json == null || json.length() > MAX_JSON_BYTES) {
+            throw new IOException("Release JSON exceeds size limit (" + MAX_JSON_BYTES + " characters)");
+        }
+        Object parsed;
+        try {
+            parsed = MiniJson.parse(json, 64);
+        } catch (MiniJson.ParseException e) {
+            throw new IOException("Invalid release JSON: " + e.getMessage(), e);
+        }
         if (!(parsed instanceof List<?>)) {
             throw new IOException("Expected JSON array from GitHub releases API");
         }
@@ -318,145 +326,4 @@ public final class GitHubReleaseChecker {
         return o instanceof Number ? ((Number) o).longValue() : 0L;
     }
 
-    /** Minimal RFC 8259 JSON parser for pure-JVM + Android compatibility without external deps. */
-    private static final class JsonParser {
-        private static final int MAX_DEPTH = 64;
-        private final String s;
-        private int pos;
-        private int depth;
-
-        JsonParser(String s) { this.s = s == null ? "" : s; }
-
-        Object parse() throws IOException {
-            skipWs();
-            Object v = parseValue();
-            skipWs();
-            return v;
-        }
-
-        private Object parseValue() throws IOException {
-            skipWs();
-            if (pos >= s.length()) throw new IOException("Unexpected end of JSON");
-            char c = s.charAt(pos);
-            if (c == '{') return parseObject();
-            if (c == '[') return parseArray();
-            if (c == '"') return parseString();
-            if (c == 't') return parseLiteral("true", Boolean.TRUE);
-            if (c == 'f') return parseLiteral("false", Boolean.FALSE);
-            if (c == 'n') return parseLiteral("null", null);
-            if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
-            throw new IOException("Unexpected JSON char '" + c + "' at " + pos);
-        }
-
-        private Map<String, Object> parseObject() throws IOException {
-            if (++depth > MAX_DEPTH) throw new IOException("JSON nesting too deep");
-            pos++; // '{'
-            Map<String, Object> map = new LinkedHashMap<>();
-            skipWs();
-            if (pos < s.length() && s.charAt(pos) == '}') { pos++; depth--; return map; }
-            while (true) {
-                skipWs();
-                if (pos >= s.length() || s.charAt(pos) != '"') throw new IOException("Expected string key");
-                String key = parseString();
-                skipWs();
-                if (pos >= s.length() || s.charAt(pos) != ':') throw new IOException("Expected ':'");
-                pos++;
-                map.put(key, parseValue());
-                skipWs();
-                if (pos >= s.length()) throw new IOException("Unterminated object");
-                char c = s.charAt(pos++);
-                if (c == '}') { depth--; return map; }
-                if (c != ',') throw new IOException("Expected ',' or '}'");
-            }
-        }
-
-        private List<Object> parseArray() throws IOException {
-            if (++depth > MAX_DEPTH) throw new IOException("JSON nesting too deep");
-            pos++; // '['
-            List<Object> list = new ArrayList<>();
-            skipWs();
-            if (pos < s.length() && s.charAt(pos) == ']') { pos++; depth--; return list; }
-            while (true) {
-                list.add(parseValue());
-                skipWs();
-                if (pos >= s.length()) throw new IOException("Unterminated array");
-                char c = s.charAt(pos++);
-                if (c == ']') { depth--; return list; }
-                if (c != ',') throw new IOException("Expected ',' or ']'");
-            }
-        }
-
-        private String parseString() throws IOException {
-            pos++; // '"'
-            StringBuilder sb = new StringBuilder();
-            while (pos < s.length()) {
-                char c = s.charAt(pos++);
-                if (c == '"') return sb.toString();
-                if (c == '\\') {
-                    if (pos >= s.length()) throw new IOException("Unterminated escape");
-                    char e = s.charAt(pos++);
-                    switch (e) {
-                        case '"': case '\\': case '/': sb.append(e); break;
-                        case 'b': sb.append('\b'); break;
-                        case 'f': sb.append('\f'); break;
-                        case 'n': sb.append('\n'); break;
-                        case 'r': sb.append('\r'); break;
-                        case 't': sb.append('\t'); break;
-                        case 'u':
-                            if (pos + 4 > s.length()) throw new IOException("Bad unicode escape");
-                            try {
-                                sb.append((char) Integer.parseInt(s.substring(pos, pos + 4), 16));
-                            } catch (NumberFormatException nfe) {
-                                throw new IOException("Bad unicode escape");
-                            }
-                            pos += 4;
-                            break;
-                        default:
-                            throw new IOException("Unknown escape \\" + e);
-                    }
-                } else {
-                    sb.append(c);
-                }
-            }
-            throw new IOException("Unterminated string");
-        }
-
-        private Object parseLiteral(String lit, Object val) throws IOException {
-            if (!s.startsWith(lit, pos)) throw new IOException("Expected " + lit);
-            pos += lit.length();
-            return val;
-        }
-
-        private Number parseNumber() throws IOException {
-            int start = pos;
-            if (s.charAt(pos) == '-') pos++;
-            while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
-            boolean fp = false;
-            if (pos < s.length() && s.charAt(pos) == '.') {
-                fp = true;
-                pos++;
-                while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
-            }
-            if (pos < s.length() && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
-                fp = true;
-                pos++;
-                if (pos < s.length() && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) pos++;
-                while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
-            }
-            String num = s.substring(start, pos);
-            try {
-                return fp ? Double.valueOf(num) : Long.valueOf(num);
-            } catch (NumberFormatException e) {
-                throw new IOException("Invalid number: " + num);
-            }
-        }
-
-        private void skipWs() {
-            while (pos < s.length()) {
-                char c = s.charAt(pos);
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') pos++;
-                else break;
-            }
-        }
-    }
 }

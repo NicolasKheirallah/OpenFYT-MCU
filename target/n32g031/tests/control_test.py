@@ -11,6 +11,7 @@ import sys
 import tempfile
 import tty
 from pathlib import Path
+from unittest import mock
 
 import rig
 import control
@@ -130,7 +131,8 @@ with tempfile.TemporaryDirectory() as tmp:
         json.dumps({'time': 1.1, 'dir': 'mcu', 'hex': 'e92e20020101db'}),
         json.dumps({'time': 1.2, 'dir': 'host', 'hex': 'e92e20020100dc'}),
     ]) + '\n', encoding='utf-8')
-    code, text = run(sim, '--json', 'can-replay', '--speed', '10', str(mpath))
+    with mock.patch.object(Path, 'read_text', side_effect=AssertionError('JSONL must stream')):
+        code, text = run(sim, '--json', 'can-replay', '--speed', '10', str(mpath))
     assert code == 0 and json.loads(text) == {'replayed': 2, 'skipped': 1}, text
     code, text = run(sim, '--json', 'can-replay', '--inject', '--speed', '0', str(mpath))
     assert code == 0 and json.loads(text) == {'replayed': 1, 'skipped': 2}, text

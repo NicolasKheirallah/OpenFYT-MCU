@@ -1,3 +1,4 @@
+#include "call_policy.h"
 #include "audio.h"
 #include "power_mgr.h"
 #include "core_internal.h"
@@ -20,7 +21,7 @@ bool audio_reverse(const Core *c) {
 uint32_t audio_amp_delay(const Core *c) {
     const AudioOptions *o=&c->set.audio;
     uint8_t wait=c->warm && o->amp_warm_ds ? o->amp_warm_ds : o->amp_start_ds;
-    return wait ? wait*100u : AMP_DELAY;
+    return wait ? wait*100u : AMP_DELAY+500u-c->amp_phase_ms;
 }
 static uint32_t amp_rest_left(const Core *c) {
     if(!c->amp_off_at) return 0;
@@ -37,27 +38,19 @@ static uint32_t amp_rest_left(const Core *c) {
 }
 #if OPENFYT_AMP_CYCLE_MAX > 0
 enum { AMP_CYCLE_SLOTS=4 };
-static unsigned amp_cycle_limit(void) {
-    return OPENFYT_AMP_CYCLE_MAX<AMP_CYCLE_SLOTS ? OPENFYT_AMP_CYCLE_MAX : AMP_CYCLE_SLOTS;
-}
-/* Wrap-safe count of rising edges still inside the window. */
+_Static_assert(OPENFYT_AMP_CYCLE_MAX<=AMP_CYCLE_SLOTS,"Too many amplifier edges");
+_Static_assert(OPENFYT_AMP_CYCLE_WINDOW_MS<=0x40000000u,"Amplifier window exceeds wrap guard");
+/* Edges are newest first. Expired entries form a suffix, even across a
+ * millisecond wrap. Queries leave the history unchanged. */
 static unsigned amp_cycle_recent(const Core *c) {
     const AudioLog *a=&c->audio;
-    unsigned n=0;
-    for(unsigned i=0;i<a->cycle_count;++i) {
-        uint32_t gone=core_age(c,a->cycle_at[i]);
-        if(gone<=0x40000000u && gone<OPENFYT_AMP_CYCLE_WINDOW_MS) ++n;
-    }
+    unsigned n=a->cycle_count;
+    while(n && core_age(c,a->cycle_at[n-1])>=OPENFYT_AMP_CYCLE_WINDOW_MS) --n;
     return n;
 }
 static void amp_cycle_prune(Core *c) {
     AudioLog *a=&c->audio;
-    uint8_t keep=0;
-    for(unsigned i=0;i<a->cycle_count;++i) {
-        uint32_t gone=core_age(c,a->cycle_at[i]);
-        if(gone<=0x40000000u && gone<OPENFYT_AMP_CYCLE_WINDOW_MS) a->cycle_at[keep++]=a->cycle_at[i];
-    }
-    a->cycle_count=keep;
+    a->cycle_count=(uint8_t)amp_cycle_recent(c);
     if(a->cycle_hold && !amp_rest_left(c)) a->cycle_hold=false;
 }
 void audio_amp_cycle_edge(Core *c) {
@@ -70,7 +63,7 @@ void audio_amp_cycle_edge(Core *c) {
 void audio_amp_cycle_gate(Core *c, bool wish) {
     AudioLog *a=&c->audio;
     amp_cycle_prune(c);
-    if(a->cycle_count<amp_cycle_limit() || c->out.amp==PIN_HIGH) {
+    if(a->cycle_count<OPENFYT_AMP_CYCLE_MAX || c->out.amp==PIN_HIGH) {
         a->cycle_hold=false;
         return;
     }
@@ -84,10 +77,10 @@ bool audio_amp_resting(const Core *c) { return amp_rest_left(c)!=0; }
 bool audio_amp_start_allowed(const Core *c) {
     if(!(c->power==PWR_RUN && c->alive && c->ready && !c->amp_off_at && audio_up(c)) || c->amp_fault) return false;
 #if OPENFYT_AMP_CYCLE_MAX > 0
-    if(amp_cycle_recent(c)>=amp_cycle_limit()) return false;
+    if(amp_cycle_recent(c)>=OPENFYT_AMP_CYCLE_MAX) return false;
 #endif
 #if OPENFYT_DSP_GATE
-    if(!c->dsp_run || !c->dsp_routed || core_age(c,c->dsp_preamp)<100u) return false;
+    if(c->dsp_state!=2 || core_age(c,c->dsp_preamp)<100u) return false;
 #endif
     return true;
 }
@@ -98,7 +91,6 @@ uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
     if(c->out.amp==PIN_HIGH) {
         if(c->amp_off_until) { *remaining=left(c,c->amp_off_until); return AMP_STOPPING; }
         uint32_t gone=core_age(c,c->amp_on_at);
-        if(gone>warm) gone=warm+1;
         if(gone<warm) { *remaining=warm-gone; return AMP_WARMING; }
         return AMP_IS_ON;
     }
@@ -110,8 +102,7 @@ uint8_t audio_amp_state(const Core *c, uint32_t *remaining) {
     }
     uint32_t delay=audio_amp_delay(c), gone=core_age(c,c->amp_at);
     if(c->amp_due && gone<delay) *remaining=delay-gone;
-    uint32_t rest=amp_rest_left(c);
-    if(rest>*remaining) *remaining=rest;
+    /* audio_amp_start_allowed already excludes an active rest timer. */
     return AMP_PENDING;
 }
 uint8_t audio_quiet_cause(const Core *c) {
@@ -123,11 +114,12 @@ uint8_t audio_quiet_cause(const Core *c) {
 
 /* -- Record ----------------------------------------------------------- */
 void audio_note(Core *c, uint8_t signal, uint8_t value) {
-    if(!FEATURE_AUDIO_LOG) return;
+    if(!FEATURE_AUDIO_LOG || !FEATURE_AUDIO_TRACE) return;
     AudioLog *a=&c->audio;
-    unsigned slot=a->traced%TRACE_MAX;
+    unsigned slot=a->wpos;
     a->trace_at[slot]=c->now; a->trace_sig[slot]=signal; a->trace_val[slot]=value;
-    /* Keeps its place in the ring when the count wraps. */
+    if(++a->wpos>=TRACE_MAX) a->wpos=0;
+    /* Keeps its place in the count when the count wraps. */
     if(++a->traced>=60000u) a->traced=(uint16_t)(a->traced-TRACE_MAX*1000u);
 }
 /* Asleep the lines rest from the tick on that changed the power state. Only these can still change. */
@@ -192,11 +184,15 @@ void audio_clear(Core *c) {
 }
 
 /* -- Reports ---------------------------------------------------------- */
-static uint8_t *put_be16_sat(uint8_t *to, uint32_t v) { return core_be16(to,v>UINT16_MAX ? UINT16_MAX : v); }
+CLANG_INLINE static uint8_t *put_be16_sat(uint8_t *to, uint32_t v) { return core_be16(to,v>UINT16_MAX ? UINT16_MAX : v); }
 void audio_diag(const Core *c, uint8_t out[AUDIO_DIAG]) {
     uint32_t amp, quiet=0;
     uint8_t state=audio_amp_state(c,&amp);
-    if(c->out.mute==PIN_HIGH && c->sound_due && c->ready && !c->host_silent) quiet=left(c,c->sound_at);
+    if(c->out.mute==PIN_HIGH && c->ready && !c->host_silent) {
+        if(c->sound_due) quiet=left(c,c->sound_at);
+        uint32_t tm=(uint32_t)c->mute_timer*100u;
+        if(tm>quiet) quiet=tm;
+    }
     uint8_t f=0;
     if(c->user_muted) f|=1;
     if(c->muted) f|=2;
@@ -235,12 +231,11 @@ void audio_stats(const Core *c, uint8_t out[AUDIO_STATS]) {
 }
 #if OPENFYT_DSP_GATE
 uint8_t audio_dsp_diag(const Core *c) {
-    /* 0 held/off, 1 settling/preamp wait, 2 ready, 3 route lost (grace). */
     uint32_t now=c->now;
-    if(!c->dsp_run) return 0;
-    if(!c->dsp_routed) return 3;
-    if(now-c->dsp_settle<100u) return 1;
-    if(c->out.amp==PIN_HIGH) return now-c->amp_on_at<300u ? 1 : 2;
-    return now-c->dsp_preamp<100u ? 1 : 2;
+    if(c->dsp_state!=2) return (uint8_t)(c->dsp_state*3u);
+    if(now-c->dsp_settle>=100u &&
+       (c->out.amp==PIN_HIGH ? now-c->amp_on_at>=300u : now-c->dsp_preamp>=100u))
+        return 2;
+    return 1;
 }
 #endif

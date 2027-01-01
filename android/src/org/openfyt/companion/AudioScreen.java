@@ -2,6 +2,7 @@ package org.openfyt.companion;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -27,10 +28,16 @@ public final class AudioScreen {
         void onAudioBackup();
         void onAudioRestore();
         boolean onAudioTestAllowed();
-        boolean onAudioTestStep(byte[] frame);
+        int serialEpoch();
+        boolean onAudioTestStep(byte[] frame, int expectedEpoch);
+        default boolean onAudioTestRestoreStep(byte[] frame, int expectedEpoch, Runnable failed) {
+            return onAudioTestStep(frame, expectedEpoch);
+        }
+        default void onAudioTestNotice(String message) {}
     }
 
     private static final long TEST_TIMEOUT_MS = 18000;
+    private static final long RESTORE_VERIFY_TIMEOUT_MS = 5000;
 
     /** Name, command and what to measure. The last steps put common states back. */
     private static final Object[][] TEST = {
@@ -47,7 +54,8 @@ public final class AudioScreen {
     private final Context ctx;
     private final Actions actions;
     private final ReverseDucking ducking;
-    private final TextView why, state, warnings, history, counters;
+    private final LinearLayout clearCounters;
+    private final TextView why, state, warnings, history, counters, testNotice;
     private final LinearLayout applyBtn;
     private final M3Components.SliderRow sourceMute, rest, start, warm, reverseLag;
     private final M3Components.SwitchRow keepBeep, longBeep, warnBeep;
@@ -59,6 +67,13 @@ public final class AudioScreen {
     private int testIndex = -1;
     private long testDeadline;
     private Runnable testTimeout;
+    private boolean testRunning, testFrameSent, testRestorePending;
+    private boolean restoreAwaitingVerification;
+    private boolean restoreDeferredQueued;
+    private int testEpoch;
+    private int testTaskGeneration;
+    private OpenFytProtocol.DiagSnapshot testBefore;
+    private final java.util.List<Runnable> testTasks = new java.util.ArrayList<>();
     private OpenFytProtocol.DiagSnapshot diag;
     private int[] synced, policy;
     private String reverseSelection = AudioData.REVERSE_PROFILES[2];
@@ -80,6 +95,9 @@ public final class AudioScreen {
         LinearLayout row = row(card);
         add(row, M3Components.filledButton(ctx, "Refresh", R.drawable.ic_refresh, v -> actions.onAudioRefresh()));
         add(row, M3Components.outlinedButton(ctx, "Test each line", 0, v -> confirmTest()));
+        testNotice = body(card);
+        testNotice.setTextColor(M3Tokens.WARNING);
+        testNotice.setVisibility(android.view.View.GONE);
 
         card = card("Android media");
         TextView focusStatus = body(card);
@@ -155,7 +173,8 @@ public final class AudioScreen {
         card.addView(history);
         row = row(card);
         add(row, M3Components.outlinedButton(ctx, "Copy report", 0, v -> actions.onAudioCopy(report())));
-        add(row, M3Components.outlinedButton(ctx, "Clear counters", 0, v -> actions.onAudioClearStats()));
+        clearCounters = M3Components.outlinedButton(ctx, "Clear counters", 0, v -> actions.onAudioClearStats());
+        add(row, clearCounters);
         updateDiag(null);
         disconnected();
         ducking.onChange(this::syncReverseSelection);
@@ -257,6 +276,38 @@ public final class AudioScreen {
 
     public int[] synced() { return synced; }
 
+    /** Persists synced options, policy and the edited widget values/dirty state across recreation. */
+    public void saveState(Bundle state) {
+        if (state == null) return;
+        state.putIntArray("audio.synced", synced);
+        state.putIntArray("audio.policy", policy);
+        int[] current = edited();
+        state.putIntArray("audio.edited", current);
+        state.putBoolean("audio.dirty", synced != null && !Arrays.equals(current, synced));
+        state.putBoolean("audio.ducking", ducking.enabled());
+        state.putString("audio.reverse", reverseSelection);
+    }
+
+    /** Restores the saved audio baseline, edits and reverse selection without dropping unsaved edits. */
+    public void restoreState(Bundle state) {
+        if (state == null) return;
+        int[] savedSynced = state.getIntArray("audio.synced");
+        int[] savedPolicy = state.getIntArray("audio.policy");
+        int[] savedEdited = state.getIntArray("audio.edited");
+        synced = savedSynced != null && savedSynced.length == AudioData.SIZE
+                ? Arrays.copyOf(savedSynced, AudioData.SIZE) : null;
+        policy = savedPolicy != null && savedPolicy.length == OpenFytProtocol.POLICY_SIZE
+                ? Arrays.copyOf(savedPolicy, OpenFytProtocol.POLICY_SIZE) : null;
+        if (savedEdited != null && savedEdited.length == AudioData.SIZE) show(savedEdited);
+        else if (synced != null) show(synced);
+        boolean savedDucking = state.getBoolean("audio.ducking", false);
+        if (savedDucking != ducking.enabled()) ducking.setEnabled(savedDucking);
+        String reverse = state.getString("audio.reverse");
+        if (reverse != null) reverseSelection = reverse;
+        syncReverseSelection();
+        changed();
+    }
+
     public void updatePolicy(int[] raw) {
         policy = raw;
         changed();
@@ -264,7 +315,16 @@ public final class AudioScreen {
     }
 
     public void disconnected() {
+        boolean unsafe = testRunning || testDialog != null || testIndex >= 0 || testFrameSent || testRestorePending;
         cancelTest();
+        clearTestTasks();
+        testRunning = false;
+        testFrameSent = false;
+        testRestorePending = false;
+        restoreAwaitingVerification = false;
+        testBefore = null;
+        if (unsafe)
+            showTestNotice("MCU UART disconnected during the audio line test. Audio state unverified — refresh and check mutes and amplifier.");
         synced = null;
         policy = null;
         updateDiag(null);
@@ -290,6 +350,7 @@ public final class AudioScreen {
                 : "Controller buzzer is on (F2 audio_flags bit 4 set).");
         changed();
         refreshTestDialog();
+        verifyPendingRestore();
     }
 
     String liveGates() {
@@ -340,11 +401,12 @@ public final class AudioScreen {
     public void updateTrace(List<AudioData.Entry> list) { history.setText(AudioData.timeline(list)); }
     public void updateStats(String text) { counters.setText(text); }
 
-    public void setAudioLogSupported(boolean supported) {
-        if (!supported) {
-            counters.setText("Audio counters disabled in this firmware build (--without audio-log).");
-            history.setText("Audio timeline disabled in this firmware build (--without audio-log).");
-        }
+    public void setAudioLogSupported(boolean countersEnabled, boolean traceEnabled) {
+        clearCounters.setVisibility(countersEnabled ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (!countersEnabled) counters.setText("Audio counters disabled in this firmware build.");
+        else if (counters.getText().toString().startsWith("Audio counters disabled")) counters.setText("Refresh to load counters");
+        if (!traceEnabled) history.setText("Audio timeline disabled in this firmware build.");
+        else if (history.getText().toString().startsWith("Audio timeline disabled")) history.setText("Refresh to load the latest changes");
     }
 
     private String report() {
@@ -393,6 +455,10 @@ public final class AudioScreen {
                     .setPositiveButton("OK", null).show();
             return;
         }
+        if (testRestorePending) {
+            showTestNotice("Restoring the previous audio state. Wait before starting another test.");
+            return;
+        }
         if (diag == null || !diag.extendedAudio) {
             actions.onAudioRefresh();
             return;
@@ -403,25 +469,68 @@ public final class AudioScreen {
                         + "at low volume. The Next button unlocks only after F2 shows the expected state. "
                         + "At the end the app restores the previous settings. Verify them after the test. An AMP OFF request can override automatic startup until the next host restart.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Start", (d, w) -> step(0, before, false)).show();
+                .setPositiveButton("Start", (d, w) -> {
+                    if (!actions.onAudioTestAllowed()) {
+                        new AlertDialog.Builder(ctx).setTitle("Audio line test blocked")
+                                .setMessage("Stationary vehicle proof was lost before the test started.")
+                                .setPositiveButton("OK", null).show();
+                        return;
+                    }
+                    testEpoch = actions.serialEpoch();
+                    testBefore = before;
+                    testFrameSent = false;
+                    testRestorePending = false;
+                    restoreAwaitingVerification = false;
+                    testRunning = true;
+                    clearTestTasks();
+                    showTestNotice("");
+                    step(0, before, testEpoch);
+                }).show();
     }
 
-    private void step(int index, OpenFytProtocol.DiagSnapshot before, boolean sent) {
+    private void step(int index, OpenFytProtocol.DiagSnapshot before, int epoch) {
         if (index == TEST.length) {
-            putBack(before);
+            putBack(before, epoch);
             return;
         }
-        if (!actions.onAudioTestStep((byte[]) TEST[index][1])) {
-            if (sent) putBack(before); else actions.onAudioRefresh();
+        if (actions.serialEpoch() != epoch) {
+            abortLinkChanged();
             return;
         }
+        if (!actions.onAudioTestAllowed()) {
+            abortProofLost(before, epoch);
+            return;
+        }
+        if (!actions.onAudioTestStep((byte[]) TEST[index][1], epoch)) {
+            boolean sameLink = actions.serialEpoch() == epoch;
+            boolean hadSent = testFrameSent;
+            cancelTest();
+            clearTestTasks();
+            testRunning = false;
+            testFrameSent = false;
+            if (hadSent && sameLink) {
+                showTestNotice("Audio line test command could not be queued. Restoring the previous audio state.");
+                putBack(before, epoch);
+            } else if (hadSent) {
+                testRestorePending = false;
+                restoreAwaitingVerification = false;
+                testBefore = null;
+                showTestNotice("MCU link changed during the audio line test. Audio state unverified — refresh and check mutes and amplifier.");
+            } else {
+                showTestNotice("MCU UART unavailable. Audio line test not started.");
+                actions.onAudioRefresh();
+            }
+            return;
+        }
+        testFrameSent = true;
+        testRunning = true;
         testIndex = index;
-        testDeadline = SystemClock.uptimeMillis() + TEST_TIMEOUT_MS;
+        testDeadline = SystemClock.elapsedRealtime() + TEST_TIMEOUT_MS;
         AlertDialog.Builder b = new AlertDialog.Builder(ctx)
                 .setTitle((index + 1) + " of " + TEST.length + " · " + TEST[index][0])
                 .setMessage("Expected: " + TEST[index][2] + "\n\nWaiting for the observed F2 state...")
                 .setCancelable(false)
-                .setNegativeButton("Stop", (d, w) -> { cancelTest(); putBack(before); });
+                .setNegativeButton("Stop", (d, w) -> { cancelTest(); putBack(before, epoch); });
         b.setPositiveButton(index + 1 == TEST.length ? "Finish" : "Next", null);
         AlertDialog dialog = b.create();
         dialog.setOnShowListener(x -> {
@@ -429,28 +538,43 @@ public final class AudioScreen {
             android.widget.Button next = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
             next.setOnClickListener(v -> {
                 if (!next.isEnabled()) return;
+                if (actions.serialEpoch() != epoch) { abortLinkChanged(); return; }
+                if (!actions.onAudioTestAllowed()) { abortProofLost(before, epoch); return; }
                 int nextIndex = testIndex + 1;
                 cancelTest();
-                step(nextIndex, before, true);
+                step(nextIndex, before, epoch);
             });
             refreshTestDialog();
+            clearTestTimeout();
             testTimeout = this::refreshTestDialog;
             ui.postDelayed(testTimeout, TEST_TIMEOUT_MS + 50);
         });
         dialog.setOnDismissListener(x -> {
             if (testDialog != dialog) return;
             testDialog = null;
-            if (testTimeout != null) ui.removeCallbacks(testTimeout);
-            testTimeout = null;
+            clearTestTimeout();
             testIndex = -1;
         });
         dialog.show();
     }
 
+    private void clearTestTimeout() {
+        if (testTimeout != null) ui.removeCallbacks(testTimeout);
+        testTimeout = null;
+    }
+
     private void refreshTestDialog() {
         if (testDialog == null || testIndex < 0 || testIndex >= TEST.length) return;
+        if (actions.serialEpoch() != testEpoch) {
+            abortLinkChanged();
+            return;
+        }
+        if (!actions.onAudioTestAllowed()) {
+            abortProofLost(testBefore, testEpoch);
+            return;
+        }
         boolean matched = AudioData.audioTestMatched(testIndex, diag);
-        boolean timedOut = SystemClock.uptimeMillis() >= testDeadline;
+        boolean timedOut = SystemClock.elapsedRealtime() >= testDeadline;
         String observed = diag == null ? "No fresh F2 diagnostics yet." : diag.gates() + "\n" + diag.amplifier();
         String status = matched ? "Observed the expected state."
                 : timedOut ? "Timed out waiting for the expected state. You can continue or Stop."
@@ -461,25 +585,190 @@ public final class AudioScreen {
     }
 
     private void cancelTest() {
-        if (testTimeout != null) ui.removeCallbacks(testTimeout);
-        testTimeout = null;
+        clearTestTimeout();
         testIndex = -1;
+        testRunning = false;
         AlertDialog dialog = testDialog;
         testDialog = null;
         if (dialog != null) dialog.dismiss();
     }
 
-    private void putBack(OpenFytProtocol.DiagSnapshot d) {
+    private void abortProofLost(OpenFytProtocol.DiagSnapshot before, int epoch) {
+        boolean hadSent = testFrameSent;
         cancelTest();
-        byte[][] frames = {
-                OpenFytProtocol.cmdAmp(d.ampRequested()),
-                OpenFytProtocol.frame(new byte[]{1, 0, (byte) ((d.audioFlags & 8) != 0 ? 0xA2 : 0xA0)}),
-                OpenFytProtocol.cmdUserMute(d.userMuted())
-        };
-        for (int i = 0; i < frames.length; i++) {
-            final byte[] frame = frames[i];
-            ui.postDelayed(() -> actions.onAudioTestStep(frame), i * 350L);
+        clearTestTasks();
+        testRunning = false;
+        testFrameSent = false;
+        if (actions.serialEpoch() != epoch) {
+            testRestorePending = false;
+            restoreAwaitingVerification = false;
+            testBefore = null;
+            showTestNotice("Stationary vehicle proof lost and the MCU link changed during the audio line test. Audio state unverified — refresh and check mutes and amplifier.");
+            return;
         }
-        ui.postDelayed(actions::onAudioRefresh, frames.length * 350L);
+        if (hadSent && before != null) {
+            showTestNotice("Stationary vehicle proof lost. Audio line test stopped; restoring the previous audio state. Verify it afterwards.");
+            putBack(before, epoch);
+        } else {
+            testRestorePending = false;
+            restoreAwaitingVerification = false;
+            testBefore = null;
+            showTestNotice("Stationary vehicle proof lost. Audio line test stopped before changing audio state.");
+            actions.onAudioRefresh();
+        }
+    }
+
+    private void abortLinkChanged() {
+        boolean unsafe = testFrameSent || testRestorePending;
+        cancelTest();
+        clearTestTasks();
+        testRunning = false;
+        testFrameSent = false;
+        testRestorePending = false;
+        restoreAwaitingVerification = false;
+        testBefore = null;
+        showTestNotice(unsafe
+                ? "MCU link changed during the audio line test. Audio state unverified — refresh and check mutes and amplifier."
+                : "MCU link changed. Audio line test stopped.");
+    }
+
+    /** Aborts an active test, cancels dialogs/callbacks and restores or reports unverified on stop/destroy. */
+    void cleanup() {
+        boolean active = testRunning || testDialog != null || testIndex >= 0;
+        boolean needsRestore = testFrameSent || testRestorePending;
+        OpenFytProtocol.DiagSnapshot before = testBefore;
+        int epoch = testEpoch;
+        cancelTest();
+        timingWizard.cleanup();
+        if (needsRestore) {
+            if (before != null && actions.serialEpoch() == epoch) {
+                showTestNotice("Audio line test stopped. Restore commands are being paced; state remains unverified until F2 confirms it.");
+                putBack(before, epoch);
+            } else {
+                clearTestTasks();
+                testRunning = false;
+                testFrameSent = false;
+                testRestorePending = false;
+                restoreAwaitingVerification = false;
+                testBefore = null;
+                showTestNotice("Audio line test stopped. Audio state unverified — refresh and check mutes and amplifier.");
+            }
+        } else if (active) {
+            clearTestTasks();
+            showTestNotice("Audio line test stopped.");
+        }
+    }
+
+    private void putBack(OpenFytProtocol.DiagSnapshot d, int epoch) {
+        cancelTest();
+        clearTestTasks();
+        testRunning = false;
+        testFrameSent = false;
+        testRestorePending = true;
+        restoreAwaitingVerification = false;
+        restoreDeferredQueued = false;
+        testBefore = d;
+        testEpoch = epoch;
+        final byte[][] frames = AudioData.restoreFrames(d, diag);
+        final int generation = testTaskGeneration;
+        showTestNotice("Restoring the pre-test audio state at 350 ms spacing; user mute is restored first and amplifier last. Waiting for F2 verification.");
+        for (int i = 0; i < frames.length; i++) {
+            final int index = i;
+            postTestTask(i * 350L, () -> {
+                if (!testRestorePending || generation != testTaskGeneration) return;
+                if (actions.serialEpoch() != epoch) {
+                    restoreFailed(generation, "MCU link changed during audio restore.");
+                    return;
+                }
+                boolean ok = actions.onAudioTestRestoreStep(frames[index], epoch,
+                        () -> restoreFailed(generation, "A restore command was queued but USB transport failed."));
+                if (!ok) {
+                    restoreFailed(generation, "A restore command could not be queued.");
+                }
+            });
+        }
+        postTestTask(frames.length * 350L, () -> {
+            if (!testRestorePending || generation != testTaskGeneration) return;
+            if (actions.serialEpoch() != epoch) {
+                restoreFailed(generation, "MCU link changed during audio restore.");
+                return;
+            }
+            restoreAwaitingVerification = true;
+            showTestNotice("Audio restore commands queued; completion is unverified until matching F2 telemetry arrives.");
+            actions.onAudioRefresh();
+            for (long delay : new long[]{500L, 1000L, 2000L, 3500L}) {
+                postTestTask(delay, () -> {
+                    if (testRestorePending && generation == testTaskGeneration && restoreAwaitingVerification)
+                        actions.onAudioRefresh();
+                });
+            }
+            postTestTask(RESTORE_VERIFY_TIMEOUT_MS, () ->
+                    restoreFailed(generation, "No matching F2 state arrived after the restore commands were queued."));
+        });
+    }
+
+    private void verifyPendingRestore() {
+        if (!testRestorePending || !restoreAwaitingVerification || testBefore == null) return;
+        if (actions.serialEpoch() != testEpoch) {
+            restoreFailed(testTaskGeneration, "MCU link changed while verifying the audio restore.");
+            return;
+        }
+        if (!AudioData.restoreVerified(testBefore, diag)) {
+            byte[] delayed = AudioData.restorePa13Frame(testBefore, diag);
+            if (delayed != null && !restoreDeferredQueued) {
+                final int generation = testTaskGeneration;
+                restoreDeferredQueued = true;
+                showTestNotice("The non-host PA13 timer finished. Queuing its final restore command; completion remains unverified.");
+                if (!actions.onAudioTestRestoreStep(delayed, testEpoch,
+                        () -> restoreFailed(generation, "The deferred PA13 restore command failed on USB"))) {
+                    restoreFailed(generation, "The deferred PA13 restore command could not be queued.");
+                }
+            }
+            return;
+        }
+        clearTestTasks();
+        testRestorePending = false;
+        restoreAwaitingVerification = false;
+        restoreDeferredQueued = false;
+        testBefore = null;
+        showTestNotice("Previous audio state restored and verified by F2. Any source-change PA13 timer was left to finish.");
+    }
+
+    private void restoreFailed(int generation, String why) {
+        if (!testRestorePending || generation != testTaskGeneration) return;
+        clearTestTasks();
+        testRestorePending = false;
+        restoreAwaitingVerification = false;
+        restoreDeferredQueued = false;
+        testBefore = null;
+        showTestNotice("Audio restore unverified: " + why + " Refresh and check user mute, PA13 and amplifier.");
+    }
+
+    private void postTestTask(long delayMs, Runnable action) {
+        final Runnable[] holder = new Runnable[1];
+        Runnable wrapped = () -> {
+            if (holder[0] != null) testTasks.remove(holder[0]);
+            action.run();
+        };
+        holder[0] = wrapped;
+        testTasks.add(wrapped);
+        ui.postDelayed(wrapped, delayMs);
+    }
+
+    private void clearTestTasks() {
+        testTaskGeneration++;
+        for (Runnable task : testTasks) ui.removeCallbacks(task);
+        testTasks.clear();
+    }
+
+    private void showTestNotice(String message) {
+        if (message == null || message.isEmpty()) {
+            testNotice.setText("");
+            testNotice.setVisibility(android.view.View.GONE);
+            return;
+        }
+        testNotice.setText(message);
+        testNotice.setVisibility(android.view.View.VISIBLE);
+        actions.onAudioTestNotice(message);
     }
 }

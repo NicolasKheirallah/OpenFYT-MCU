@@ -64,6 +64,8 @@ A system build with `GM61_STOCK_WIRE=1` requests `F0 3D 9E 03` after activation.
 
 In mode 03 each `01 AA 55` heartbeat arms one actual `01 00 17 <indicator>` event at the next native one-second tick, immediately before the ACC status. Multiple heartbeats during one tick coalesce. Mode 00 retains the older immediate response for existing clients. Neither mode emits additional periodic telemetry during normal operation. The MCU checks readiness and the original CAN acknowledgment setting at each heartbeat and on its one-second tick. A failed check or a heartbeat age over 1800 ms at that tick ends the mode and emits `F0 3D 9E 01`, health, diagnostics and CAN status.
 
+Native PF6/PF7 indicator reports are separate from this heartbeat subscription: the MCU scans the pins every 10 ms, debounces about 400 ms on and 1.1 s off, checks both-low for about 30 ms as hazard, emits `01 00 17 n` immediately on a debounced change and then about once per second on its own tick. Mode 03 adds only the single heartbeat-armed event at the next native tick; a heartbeat does not replace the debounced change reports or the once-per-second report.
+
 The opted-in host accepts a mode 03 acknowledgment within 500 ms. A valid indicator within 1350 ms of the first unanswered keepalive renews an existing profile only. Sending another heartbeat cannot extend that deadline. A missed reply clears the profile and restarts probing. Without agreement the host continues explicit checks. This mode sacrifices continuous diagnostics and has no per-reply sequence number. It does not provide strict equivalence at startup, during faults, or across independently scheduled inputs.
 
 **Response (23 bytes):**
@@ -102,7 +104,7 @@ The opted-in host accepts a mode 03 acknowledgment within 500 ms. A valid indica
 
 **Response (4 bytes):** `F1 01 <offset> <value>` if valid. A rejected write changes nothing and answers `F1 FF <sub> <offset>`; every other refused or malformed `F1` request answers `F1 FF <sub> FF`.
 
-A valid change is saved 2 seconds after the last edit. While the ignition is on and the controller is running, further saves are at least 10 seconds apart; with the ignition off or the host going down they are written at once. A failed save is retried. Writing a value that is already stored does not cause a save.
+With the host ready, a valid change requests a save on the fifth one-second tick after the last edit (4–5 seconds). Power-down and hand-over paths can flush sooner if the supply is stable. A failed save is retried with bounded backoff rather than repeatedly erasing flash. A permanent foreign-format or no-target result remains a visible storage error until a genuine new edit or compatible page changes the condition. Writing a value that is already stored does not cause a save. This preserves the stock 4–5 second ready-host cadence while bounding wear and control-loop stalls.
 
 ### `F1 04`: Write the whole policy
 
@@ -127,7 +129,7 @@ Values reported via `F1 06` expire after 5 s without refresh:
 
 ### `F1 7D`: Optional MainServer DSP readiness gate
 
-Only firmware built with `build.py --dsp-gate` handles this request; the default build answers with the normal `F1` refusal. It advertises feature bit `24` in `F4 02` and never changes persistent policy, user mute, reverse state or host silence.
+Firmware with the DSP gate enabled (including profiles by default) handles this request; the default build answers with the normal `F1` refusal. It advertises feature bit `24` in `F4 02` and never changes persistent policy, user mute, reverse state or host silence.
 
 **Request:** `F1 7D <op> <source>` (`3` argument bytes).
 
@@ -230,7 +232,7 @@ With flag bit `3` set, `2E`, `5A A5`, `A5 5A`, `AA 55`, `55 AA`, and configured 
 | `24` | 1 | `bus_fe` | Saturated `USART2` framing error count (`0..255`) |
 | `25` | 1 | `bus_ne` | Saturated `USART2` noise error count (`0..255`) |
 | `26` | 1 | `bus_ovf` | Saturated `USART2` RX ring overflow count (`0..255`) |
-| `27..28` | 2 | `baud100` | Big-endian active `USART2` baud rate divided by `100` (for example `384` = `38400`) |
+| `27..28` | 2 | `baud100` | Big-endian active `USART2` baud rate divided by `100` (for example `384` = `38400`), limited to 16 bits. A stock `67 a b c` value may exceed 6,553,500 or not be a multiple of 100; use `F5 00` `hw_baud` (u32) when an exact value is needed |
 | `29..36` | 4 x 2 | `ore`, `fe`, `ne`, `ovf` | The four error counts above, big-endian, up to 65535 |
 | `37..40` | 4 | `can_rx` | Bytes received from the CAN-box |
 | `41..44` | 4 | `can_queued` | Bytes that Android queued for the CAN-box |
@@ -270,7 +272,7 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `2..5` | 4 | `fault_pc` | Big-endian stacked `PC` from last unhandled fault (retained in `.noinit`) |
 | `6..9` | 4 | `fault_lr` | Big-endian stacked `LR` from last unhandled fault (retained in `.noinit`) |
 | `10..11` | 2 | `bus_errors` | Big-endian `USART2` hardware error counter |
-| `12` | 1 | `count` | Number of event entries (`0..16`, oldest first) |
+| `12` | 1 | `count` | Number of event entries (`0..24`, oldest first) |
 | `13..` | `4 * count` | `events[]` | Each entry: `up_s` (2 B big-endian), `code` (1 B), `arg` (1 B) |
 
 ### Event codes
@@ -306,8 +308,8 @@ A run of the same sound event (`13` or `14`) keeps only its first and its latest
 
 ## `0xF4`: Safe maintenance
 
-- `F4 01`: resets the 24-byte OpenFYT `Policy` struct to its defaults and schedules a save to OpenFYT's log (`0x0800E000`). Stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
-- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x00FFFFBF`; `0x01FFFFBF` with `--dsp-gate`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` always `0` (was gamma and fade), `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving bootloader interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`), `23` `0xF6` Intelligent Power Management (`F6 00`–`0C`), `24` optional MainServer DSP readiness gate (`F1 7D` and `F2` DSP state). The mask above is that of a full build. `build.py --without` clears bit `23` for `power`, bits `18`, `19` and `21` for `can`, bit `14` for `macros` and bit `22` for `audio-log`, and the requests of that part then get no answer. Bits `14` and `22` cover several requests, so `F4 08`, `F4 0B` and `F4 0C` still work when they are clear.
+- `F4 01`: resets the 24-byte OpenFYT `Policy` struct to its defaults and schedules a save to OpenFYT's log (`0x0800E800`–`0x0800EBFF`, 2 pages). OpenFYT's trial log is `0x0800EC00`–`0x0800EFFF`; stock settings at `0x0800F000` are never touched. Replies `F4 01 00`.
+- `F4 02`: queries firmware capabilities. Replies `F4 02` + 4-byte big-endian feature bitmask (`0x00FFFFBF`; `0x01FFFFBF` with `--dsp-gate`) + ASCII version string. Bitmask bits: `0` integrity check, `1` trial mode, `2` stock import, `3` crash/event black-box, `4` policy config (`F1`), `5` closed-loop thermal fan, `6` always `0` (was gamma and fade), `7` steering double-click and tolerance, `8` live diagnostics (`F2`), `9` CAN-box totals, `F4 03` and checksum filter, `10` batch policy (`F1 04`) and `F1 FF` NACK, `11` explicit user mute (`F1 05`), `12` wide black-box (`F3 02`) and `EVT_OVERTEMP`, `13` two-step bench confirm (`F4 04`) and extended status (`F4 05`), `14` steering macros (`F4 06`/`07`), raw settings (`F4 08`) and delayed single click, `15` policy bytes `21..23` (`bus_sum`, `fan_failsafe_s`, `overtemp_c`), `16` 68-byte `F2` extended audio diagnostics, `17` PVD flash-write voltage gate and `saves` wear counter, `18` `0xF5` CAN status/tap/inject/auto-baud, `19` CAN protocol profiles & auto-ACK, `20` host vehicle state bridge (`F1 06`) & driving bootloader interlock, `21` CAN MCU signal rules & traffic shaping, `22` audio options, timeline and counters (`F4 09`–`0C`, `F2` bytes `68..69`), `23` `0xF6` Intelligent Power Management (`F6 00`–`0C`), `24` optional MainServer DSP readiness gate (`F1 7D` and `F2` DSP state). The mask above is that of a full build. `build.py --without` clears bit `23` for `power`, bits `18`, `19` and `21` for `can`, bit `14` for `macros` and bit `22` for `audio-log`, and the requests of that part then get no answer. `--without tv-ir` has no assigned bit in this legacy mask and leaves the tuner mode acknowledgement intact. Bits `14` and `22` cover several requests, so `F4 08`, `F4 0B` and `F4 0C` still work when they are clear.
 - `F4 03`: clears the CAN-box counters in `F2` and lets the next bus error be logged again. Replies `F4 03 00`.
 - `F4 04` + image ID (4 bytes, from `F4 05`): two-step bench confirmation that ends trial mode for the running image. First call arms and replies `F4 04 02`; a matching second call within 5 s commits confirmation and replies `F4 04 00`, or `F4 04 01` if the ID differs, the supply is low, flash was not usable, or the record could not be written. Use only on a bench: it vouches for a host link that has not proven itself.
 - `F4 05`: status (23 bytes; older builds send 21). `F4 05` + image ID (4), reset flags (1), fault exception number (1), fault stack pointer (4), host UART overrun, framing and ring-overflow counts (2 each), fan mode (`0` manual, `1` automatic, `2` fail-safe), over-temperature flag (1), consecutive failed saves (1), successful flash saves since boot (2).
@@ -343,7 +345,7 @@ All zero is the default and behaves like the original.
 | `16` | `gain_mute` | `0..50` | No effect |
 | `17` | `source_mute` | `0..100` | Silence on a source change, in 10 ms |
 | `18` | `amp_rest` | `0..100` | Shortest time the amplifier stays off, in 0.1 s |
-| `19` | `amp_start` | `0..150` | Start delay after the first valid state request, in 0.1 s. At `0` saved requests wait 6.5 s and a new `57` is honored from 4.5 s. A nonzero delay applies in full |
+| `19` | `amp_start` | `0..150` | Start delay after the first valid state request, in 0.1 s. At `0` saved requests wait 6.5 s on cold start or seven report ticks (6–7 s) after retained L7870 wake. A new `57` is honored from 4.5 s. A nonzero delay applies in full |
 | `20` | `amp_warm` | `0..150` | Same delay on a warm return after the amplifier has run. `0` inherits `amp_start` |
 | `21` | `reverse_lag` | `0..50` | How long the mute in reverse outlasts it, in 0.1 s. Needs policy flag `rev_mute` |
 | `22` | `flags` | | Bit `0`: remember the beep setting over a restart, `1`: two beeps for a long press, `2`: three beeps for high temperature. Bit `3` is the remembered setting and is not an option |
@@ -355,13 +357,14 @@ The four gain fields (`source_gain`, `call_gain`, `reverse_gain`, `gain_mute`) w
 
 ## `0xF5`: CAN-bus extension (`USART2` / CAN-box)
 
-All `0xF5` frames are excluded from `heard_in()` trial-mode link proof. When `CanConfig` is all-zero (default), CAN forwarding is 100% stock-compatible. `USART2` supports baud rates from `1200` to `921600` bps and UART modes `8N1` (`0`), `8E1` (`1`), `8O1` (`2`), and `8N2` (`3`).
+All `0xF5` frames are excluded from `heard_in()` trial-mode link proof. When `CanConfig` is all-zero (default), CAN forwarding follows stock behavior. `USART2` supports baud rates from `1200` to `921600` bps in OpenFYT's `F5` CanConfig and auto-baud, and UART modes `8N1` (`0`), `8E1` (`1`), `8O1` (`2`), and `8N2` (`3`). Stock `67 a b c` is separate: it accepts and echoes the full 24-bit field but the OpenFYT hardware path applies 38400 when the value is zero and cannot communicate reliably outside the supported baud range. The request is RAM-only and the live stock baud returns to the F5/default reset rate after restart.
 
 - `F5 00`: **CAN status snapshot (56 bytes)**. Replies `F5 00` + `protocol[2]`, `can_opt`, `hw_baud` (`u32` BE), `req_baud` (`u32` BE), `baud_hold`, `cfg_profile` (`0..12`), `det_profile` (`0..12`), `uart_mode` (`0..3`), `auto_ack_ms` (`0..200`), `flags` (`u8`), `status_bits` (`u8`: `0` baud mismatch, `1` bus lost, `2` tap active, `3` host vehicle valid, `4` moving, `5` reverse, `6` night, `7` driver door), `rx_frames` (`u32` BE), `tx_frames` (`u32` BE), `auto_acks` (`u16` BE), `rx_dropped_bytes` (`u16` BE), `tx_swd_dropped` (`u16` BE), `dedup_dropped` (`u16` BE), `filtered_dropped` (`u16` BE), `dma_hwm` (`u16` BE), `tx_hwm` (`u16` BE), `rx_age_ms` (`u16` BE), `valid_age_ms` (`u16` BE), `last_len` (`u8`), `last_frame[8]`, `reserved` (`u8`, always `0`).
 - `F5 01 <flags>`: **Non-intrusive CAN tap**. Bit `0` enables RX tap (CAN-box -> MCU), bit `1` enables TX tap (MCU -> CAN-box). Replies `F5 01 <flags>`. While active, intercepted frames are mirrored to the host as `F5 01 <dir:0=RX|1=TX> <ts_ms:u16 BE> <flags> <raw_bytes...>` without altering normal `0xE9` forwarding.
 - `F5 02 <dir:0=RX|1=TX> <raw_bytes...>`: **Bench frame injector**. Injects raw bytes into the MCU's CAN RX parser (`dir=0`) or TX queue (`dir=1`). Replies `F5 02 <dir> <0=ok|1=err>`.
 - `F5 03 <0=header|1=rules|2=filters>`: **Read `CanConfig`**. `F5 03 00` returns the 8-byte header (`profile`, `uart_mode`, `auto_ack_ms`, `flags`, `silent_s`, `stuck_key_ds`, `reserved[2]`); `F5 03 01` returns all 6 `CanRule` entries (48 bytes); `F5 03 02` returns all 8 `CanFilter` entries (32 bytes).
 - `F5 04 <profile> <uart_mode> <auto_ack_ms> <flags> <silent_s> <stuck_key_ds> <r0> <r1>`: **Write `CanConfig` header** (8 bytes, persisted in OpenFYT flash log). Profiles: `0` Auto (disambiguates `2E`, `5A A5`, `A5 5A`, `AA 55` `[L,T]`/`[T,L]`, `55 AA` `[L,T]`/`[T,L]`), `1` `2E` (SimpleSoft/Raise), `2` `5A A5` (Hiworld), `3` `AA 55 [L,T]`, `4` `AA 55 [T,L]`, `5` `55 AA [L,T]`, `6` `55 AA [T,L]`, `7` `FD/FC/FE`, `8` Raw pass-through, `9` SLCAN (validated & decoded into MCU rules), `10` `A5 5A` (Reversed Hiworld), `11` `STX..ETX` (`0x02..0x03`), `12` OpenFYT compact binary CAN 2.0B/FD (`AA FD <flags> <id:4> <dlc:0..64> <data> <crc8-SMBus>`). Flags: bit `0` `CAN_FLAG_PA14_LOW_SLEEP`, bit `1` `CAN_FLAG_AUTO_BAUD` (auto-starts `F5 08` probe on framing-error baud mismatch), bit `2` `CAN_FLAG_LIVENESS_REINIT`, bit `3` `CAN_FLAG_PDC_BEEP`, bit `4` `CAN_FLAG_WAKE_EXTI` (`PA15` EXTI15 wake-on-CAN), bit `5` `CAN_FLAG_STUCK_KEY`. `auto_ack_ms`: `0` off, `1` immediate MCU `0xFF` ACK (with 150 ms counted host `0xFF` dedup), `2..200` fallback delay before MCU sends `0xFF` if Android hasn't ACKed.
+  - `F5 04` persistence and an F5 auto-baud result belong to OpenFYT's own `CanConfig` in OpenFYT flash and are restored separately. A stock `0x67` write changes only the live stock field, is reported by `F5 00` `hw_baud` and does not replace the persisted F5 configuration.
 - `F5 05 <slot:0..7> <type> <action:0=off|1=priority|2=dedup|3=drop> <interval_ds> <reserved>`: **Write one traffic-shaping filter slot** (read all via `F5 03 02`).
 - `F5 06 <slot:0..5> <profile> <type> <offset> <mask> <match> <target:0=off|1=reverse|2=illum|3=handbrake|4=door_driver|5=swc_macro|6=pdc_boot|7=night_panel> <arg> <flags>`: **Write one MCU-side CAN signal or SWC rule slot** (read all via `F5 03 01`). `offset` is zero-based. Extracted signals expire after 5 s of silence and clear on ignition-off or bus reset.
   - `7` (`night_panel`) is a listen-only, level-latched display-dark state. A matching frame of that type sets the latch and drives `PC13` dark; a non-matching frame of the same type clears it. Repeated ON frames do not toggle the screen. Host `01 00 C7` (panel on) or `01 00 06` (black-screen off) wakes the display and leaves the latch set, so later ON frames do not re-darken it until an OFF frame and the next ON edge. Reverse camera temporarily takes precedence. Ignition loss, bus reset and `F5 07` clear the latch. The MCU never transmits a CAN frame for this rule.
@@ -374,7 +377,7 @@ All `0xF5` frames are excluded from `heard_in()` trial-mode link proof. When `Ca
 
 ## `0xF6`: Intelligent Power Management (IPM)
 
-All `0xF6` frames are excluded from `heard_in()` trial-mode link proof. When `PowerPolicy` is all-zero (`PWR_PROF_STOCK`), power management is 100% stock-compatible. Malformed or rejected requests change nothing and reply `F6 FF <sub> <err>` (`1` bad length, `2` out of range, `3` maintenance arm required, `4` blocked while moving, `5` uncalibrated). See [power-management.md](power-management.md) for the full state machine and `PowerPolicy` byte map.
+All `0xF6` frames are excluded from `heard_in()` trial-mode link proof. When `PowerPolicy` is all-zero (`PWR_PROF_STOCK`), power management follows stock timing and decisions, including the up-to-10 silent-host retries while ignition is on and trial is unproven; the documented ignition-off battery-protection difference and other deliberate differences in the specification still apply. Malformed or rejected requests change nothing and reply `F6 FF <sub> <err>` (`1` bad length, `2` out of range, `3` maintenance arm required, `4` blocked while moving, `5` uncalibrated). See [power-management.md](power-management.md) for the full state machine and `PowerPolicy` byte map.
 
 - `F6 00`: **Capabilities & protocol version**. Replies `F6 00 <proto_ver=1> <policy_ver=1> <policy_size=36> <cap_mask:u32 BE> <max_profile=4> <hist_max=8>`.
 - `F6 01`: **Read complete `PowerPolicy`**. Replies `F6 01` + 36 policy bytes.
@@ -395,3 +398,17 @@ All `0xF6` frames are excluded from `heard_in()` trial-mode link proof. When `Po
 - New fields on `0xF0`, `0xF2`, and `0xF4 05` are **trailing-append only**; host readers must accept any payload length `>=` their known minimum and gate optional fields on length or `F4 02` feature bits.
 - Any semantic or structural layout change bumps the format version byte (e.g., `F3 01` -> `F3 02`) while keeping the older request form working.
 - Malformed or out-of-range `0xF1` writes change nothing and reply `F1 FF <sub> <offset|FF>`.
+
+## F4 02 build options
+
+The last seven ASCII characters of the version may be `+Fxxxxx`, with five hexadecimal digits. This appears in the image header and the F4 02 reply (up to 127 version bytes). Use F4 02 for discovery because stock E0 text may be truncated. Bits 17–19 encode the amp start limit (0 disables cycling, 1–4 enable it). DSP readiness uses bit 24 of the original mask.
+
+Each set bit from 0 through 16 means the corresponding option is absent, in this order.
+
+```
+tv-ir can-autobaud can-tap can-inject can-loopback can-rules can-filters can-pdc
+touch-ir fixed-ir dvd-keys audio-trace power-history power-profiles rgb-effects
+gm-telemetry panel-learning
+```
+
+For example, `+F60001` means three starts and no TV IR. With no suffix, use the original feature mask and F6 00 for power capabilities. The cycling limit is unknown on legacy images. See [profile dependencies](firmware-profiles.md).

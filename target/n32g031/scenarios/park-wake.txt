@@ -1,0 +1,33 @@
+# Start, drive, park, resume, park for long, start again.
+0 host on
+0 acc on
+2500 expect power run
+2500 expect host on
+6000 expect sound on
+6000 send 0b 03 28
+6010 expect sent 0b 04 28
+7000 reverse on
+7100 expect a8 off
+7100 expect sent 01 00 23 03
+9000 reverse off
+9100 expect a8 on
+20000 acc off
+# The loss counts at the first one-second tick after at least 0.5 s.
+21100 expect sent 01 00 00 32
+21100 expect sound off
+49000 expect power run
+60000 expect power sleep
+60000 expect host off
+60000 expect supply on
+70000 acc on
+72000 expect power run
+72000 expect host on
+80000 acc off
+# PA3 remains high. The parked wake counter expires on the 2501st 10 ms tick.
+118671 expect power sleep
+# The board has qualified PA3 before the first counted tick.
+118671 host_armed on
+143679 expect power sleep
+143680 expect power wake
+144230 expect power run
+240000 expect power settle

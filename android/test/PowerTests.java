@@ -205,11 +205,76 @@ public class PowerTests {
         assert p.vehicle && !p.moving && p.canConfirm(1008);
         // A moving F1 06 report fails closed even if F6 04/0C are fresh.
         p.vehicleState(true, 1009);
-        assert p.moving && !p.canConfirm(1009);
+        assert p.moving && !p.vehicle && p.vehicleAt == 0 && !p.canConfirm(1009);
         p.vehicleState(false, 1010);
+        assert p.vehicle && p.vehicleAt == 1010;
         assert p.canConfirm(1011);
         p.start(select(2), base, target, 1012, false);
         assert p.busy();
+    }
+    static void benchAndProof() {
+        List<byte[]> sent = new ArrayList<>();
+        PowerSession s = new PowerSession((f, v, e) -> {
+            sent.add(f);
+            return true;
+        }, () -> 1000);
+        s.link(true);
+        s.caps = (Caps) parse(msg(0, 1, 1, 36, 0, 0, 0, 255, 4, 8));
+        Policy base = new Policy(), target = base.fit(100, 9900, 150, 14900);
+        s.current = base;
+        s.reload();
+        s.at[1] = s.at[4] = 1000;
+        // No F5 or F1 06 proof at all: F6 changes are disabled.
+        assert !s.canConfirm(1000) && s.vehicleAt == 0;
+        s.start(commit(target), base, target, 1000, true);
+        assert !s.busy() && s.notice.contains("Check stationary");
+        // Fresh F5 status valid=false/moving=false, no valid speed feed: isolated bench only.
+        s.canStatus(false, false, 1000);
+        assert !s.vehicle && !s.moving && s.vehicleAt == 1000;
+        assert s.canConfirm(1000) && s.canConfirm(4499) && !s.canConfirm(4500) && !s.canConfirm(999);
+        assert !s.vehicleStationary(1000) && !s.vehicleStationary(4499);
+        s.start(commit(target), base, target, 1000, false);
+        assert !s.busy() && s.notice.contains("Check stationary");
+        s.start(commit(target), base, target, 1000, true);
+        assert s.busy() && sent.size() == 1 && Arrays.equals(sent.get(0), Read.POLICY.request().frame);
+        s.receive(policy(base), 1001, 1);
+        assert s.busy() && sent.size() == 2 && Arrays.equals(sent.get(1), arm().frame);
+        s.receive(msg(10, 2), 1002, 1);
+        assert s.busy() && sent.size() == 3 && Arrays.equals(sent.get(2), commit(target).frame);
+        // Proof loss clears vehicleAt and blocks further confirmation.
+        s.canStatus(true, true, 1010);
+        assert s.moving && !s.vehicle && s.vehicleAt == 0 && !s.canConfirm(1010);
+
+        PowerSession p = new PowerSession((f, v, e) -> true, () -> 1000);
+        p.link(true);
+        p.caps = (Caps) parse(msg(0, 1, 1, 36, 0, 0, 0, 255, 4, 8));
+        // Valid F5 stationary proof, then expiry clears vehicleAt.
+        p.canStatus(true, false, 1000);
+        assert p.vehicle && !p.moving && p.vehicleAt == 1000 && p.canConfirm(1000) && p.vehicleStationary(1000);
+        p.refreshVehicle(4499);
+        assert p.vehicle && p.canConfirm(4499);
+        p.refreshVehicle(4500);
+        assert !p.vehicle && p.vehicleAt == 0 && !p.canConfirm(4500);
+        // Negative clock / age guard.
+        p.canStatus(true, false, 5000);
+        assert p.vehicleAt == 5000 && p.canConfirm(5000);
+        assert !p.canConfirm(4999);
+        p.refreshVehicle(4999);
+        assert p.vehicleAt == 0 && !p.canConfirm(4999);
+        // Fresh moving F5 is not a proof; a later fresh stationary status restores it.
+        p.canStatus(true, true, 2000);
+        assert p.moving && !p.vehicle && p.vehicleAt == 0 && !p.canConfirm(2000);
+        p.canStatus(true, false, 3000);
+        assert p.vehicle && p.vehicleAt == 3000 && p.canConfirm(3000);
+        // Fresh non-moving F5 without a valid speed feed is bench-only and expires.
+        p.canStatus(false, false, 4000);
+        assert !p.vehicle && !p.moving && p.vehicleAt == 4000 && p.canConfirm(4000) && p.canConfirm(7499);
+        assert !p.vehicleStationary(4000) && !p.vehicleStationary(7499);
+        p.refreshVehicle(7500);
+        assert p.vehicleAt == 0 && !p.canConfirm(7500);
+        // F1 06 moving report loses proof and clears vehicleAt.
+        p.vehicleState(true, 8000);
+        assert p.moving && !p.vehicle && p.vehicleAt == 0 && !p.canConfirm(8000);
     }
     static void maintenance() {
         List<byte[]> sent = new ArrayList<>();
@@ -305,6 +370,7 @@ public class PowerTests {
         protocol();
         session();
         sendAndProof();
+        benchAndProof();
         maintenance();
         if (args.length > 0)
             cross(args[0]);

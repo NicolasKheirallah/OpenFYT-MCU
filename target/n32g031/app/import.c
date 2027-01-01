@@ -5,9 +5,9 @@ void *memset(void *, int, size_t);
 void *memcpy(void *restrict, const void *restrict, size_t);
 
 /* Offsets into the original's table. See import.h for the pages that hold it. */
-enum { VALUES=124, TABLE=2*VALUES, SLOTS=STOCK_PAGE/4-2, ERASED=-1,
+enum { VALUES=PLATFORM_L6315 ? 112 : 124, TABLE=2*VALUES, SLOTS=STOCK_PAGE/4-2, ERASED=-1,
        AT_LINES=0, AT_MASK=3, AT_BITS=4, AT_STEER_OPT=6, AT_STEERING=7, AT_PROTOCOL=151, AT_CAN_OPT=153, AT_TUPLE=154, AT_VCOM=158, AT_AVDD=159,
-       AT_PANEL=160, AT_THRESHOLD=218, AT_WINDOW=220, AT_MODE=224, AT_MARKER=244,
+       AT_PANEL=160, AT_THRESHOLD=218, AT_WINDOW=220, AT_MODE=224, AT_MARKER=PLATFORM_L6315 ? 221 : 244,
        MARKER=0x56, UPDATING=0xA9, NEAR=4 };
 /* Bitset for 124 stored flags (16 B instead of 124 B) to cut peak stack use during import. */
 typedef struct { uint8_t at[TABLE]; uint32_t stored[(VALUES+31)/32]; } Table;
@@ -79,7 +79,6 @@ static void panel(const Table *t, unsigned row, uint8_t slots[PANEL_KEYS][2]) {
 /* The serial speed is not stored by the original, so it keeps its default. */
 static void convert(const Table *t, Settings *s) {
     static const struct { uint8_t src, dst, count, limit; } fields[]={
-        {AT_LINES,     offsetof(Settings,lines),     1, 0xFE}, /* An erased byte switches nothing on. */
         {AT_MASK,      offsetof(Settings,mask),      1, 0xFF},
         {AT_BITS,      offsetof(Settings,bits),      2, 0xFF}, /* One record of the original holds both. */
         {AT_PROTOCOL,  offsetof(Settings,protocol),  2, 0xFF},
@@ -96,24 +95,33 @@ static void convert(const Table *t, Settings *s) {
         while(i<n && t->at[src+i]<=lim) ++i;
         if(i==n) memcpy((uint8_t *)s+fields[f].dst,t->at+src,n);
     }
-    s->lines&=LINES;
+    s->lines=0;
+    if(has(t,AT_LINES,1)) {
+        uint8_t k0=t->at[AT_LINES];
+        s->lines=(uint8_t)(k0&(LINE_AMP|LINE_ANTENNA|LINE_HANDBRAKE|LINE_PANEL|LINE_TOGGLE));
+        if(!(k0&0x04)) s->lines|=LINE_BEEP_OFF;   /* Stock bit 2 is beep enabled; ours is beep off. */
+    }
     if(has(t,AT_STEER_OPT,1) && t->at[AT_STEER_OPT]==1) s->lines|=LINE_STEER_OPT;
-    for(unsigned k=0;k<KEYS;++k) {
-        bool all=true;
-        for(unsigned c=0;c<CHANNELS;++c) if(!has(t,AT_STEERING+c*KEYS+k,1)) { all=false; break; }
-        if(all) for(unsigned c=0;c<CHANNELS;++c) s->steering[k][c]=t->at[AT_STEERING+c*KEYS+k];
-        if(has(t,AT_MODE+k,1) && t->at[AT_MODE+k]<=6) s->mode[k]=t->at[AT_MODE+k];
+    for(unsigned k=0;k<WHEEL_KEYS;++k) {
+        uint8_t samples[CHANNELS];
+        for(unsigned c=0;c<CHANNELS;++c) {
+            unsigned at=AT_STEERING+c*WHEEL_KEYS+k;
+            if(!stored_get(t,at/2)) break;
+            samples[c]=t->at[at];
+            if(c+1==CHANNELS) memcpy(wheel_slot(s,k),samples,CHANNELS);
+        }
+        if(!PLATFORM_L6315 && has(t,AT_MODE+k,1)) s->mode[k]=t->at[AT_MODE+k];
     }
     for(unsigned row=0;row<PANEL_ROWS;++row) panel(t,row,s->panel[row]);
-    if(has(t,AT_WINDOW,4)) {
-        unsigned i=0;
-        while(i<4 && t->at[AT_WINDOW+i]<(i&1 ? 60u : 24u)) ++i;
-        if(i==4) memcpy(s->window,t->at+AT_WINDOW,4);
+    if(!PLATFORM_L6315 && has(t,AT_WINDOW,4)) {
+        for(unsigned i=0;i<4;++i) {
+            uint8_t v=t->at[AT_WINDOW+i], lim=(i&1) ? 59 : 23;
+            s->window[i]=v>lim ? lim : v;
+        }
     }
 }
 bool import_stock(Settings *settings) {
     settings_default(settings);
-    if(PLATFORM_L6315) return false;             /* Its data does not have the layout read here. */
     int page=in_force();
     if(page==ERASED) return false;
     Table table;
@@ -122,6 +130,18 @@ bool import_stock(Settings *settings) {
      * while an update is pending, which is how the replacement finds it. */
     uint8_t flag=table.at[AT_MARKER];
     if(table.at[AT_MARKER+1]!=MARKER || (flag!=MARKER && flag!=UPDATING)) return false;
+    /* Stock resets chunk A after an update marker before the new image reads it. */
+    if(flag==UPDATING) {
+        table.at[AT_LINES]|=0x04;
+        table.at[AT_BITS+1]=0x20;
+        table.at[AT_TUPLE]=2; table.at[AT_TUPLE+1]=0; table.at[AT_TUPLE+2]=0; table.at[AT_TUPLE+3]=0xFF;
+        if(!PLATFORM_L6315) { table.at[AT_THRESHOLD]=0; table.at[AT_THRESHOLD+1]=0; }
+        stored_set(&table,AT_LINES/2);
+        stored_set(&table,AT_BITS/2);
+        stored_set(&table,AT_TUPLE/2);
+        stored_set(&table,AT_TUPLE/2+1);
+        if(!PLATFORM_L6315) stored_set(&table,AT_THRESHOLD/2);
+    }
     unsigned next=((unsigned)page+1)%STOCK_PAGES;
     if(filling(next) && !agrees(next,&table)) return false;
     convert(&table,settings);

@@ -11,11 +11,11 @@ import struct
 import sys
 from pathlib import Path
 
-from rig import Machine, PowerCut, forked, read_hex, ready, standalone
+from rig import Machine, PowerCut, forked, installed, read_hex, ready, run_to_save, standalone
 from update import Updater
 
 APP_BYTES = Path(sys.argv[1]).read_bytes()
-STOCK, OWN = 0xF000, slice(0xE000, 0xE800)
+STOCK, OWN = 0xF000, slice(0xE800, 0xEC00)
 STORAGE_EMPTY, STORAGE_OK, STORAGE_IMPORTED = 0, 1, 4
 
 
@@ -65,9 +65,9 @@ def storage(m):
 
 def brightness(m):
     m.take()
-    m.send(1, 0, 0)
-    m.run(400)
-    return [p[2] for p in m.take() if p[:2] == b'\x0b\x04'][-1]
+    m.send(0xF4, 8)
+    m.run(100)
+    return [p[2 + 185] for p in m.take() if p[:2] == b'\xf4\x08'][-1]
 
 
 def press(m, channels, hold=400):
@@ -98,7 +98,7 @@ def imports_once():
     ready(m)
     assert storage(m) == STORAGE_OK and brightness(m) == 63 and press(m, {7: 0x40}) == ['340501']
     m.send(0x0B, 3, 21)
-    m.run(3000)
+    m.run(4500)
     m.power_on()
     ready(m)
     assert storage(m) == STORAGE_OK and brightness(m) == 21, 'imported again over a later change'
@@ -137,6 +137,40 @@ def low_supply():
     ready(m)
     assert storage(m) == STORAGE_OK and brightness(m) == 63
     untouched(m, flash[STOCK:])
+
+
+def legacy_openfyt_log():
+    source = ready(machine(standalone(APP_BYTES)))
+    source.send(0x0B, 3, 73)
+    run_to_save(source)
+    saved = bytes(source.flash[0xE800:0xEA00])
+    assert int.from_bytes(saved[:4], 'little') == 0x31535946
+    flash = bytearray(standalone(APP_BYTES))
+    flash[0xE600:0xE800] = saved
+    old_id = 0x12345678
+    flash[0xE800:0xE810] = struct.pack('<4I', 0x314C5254, old_id, ~old_id & 0xFFFFFFFF, 4)
+    flash[0xEA00:0xEA10] = struct.pack('<4I', 0x314C5254, old_id + 1, ~(old_id + 1) & 0xFFFFFFFF, 5)
+    ident = int.from_bytes(APP_BYTES[0x30C:0x310], 'little')
+    flash[0xEC00:0xEC00 + 20] = struct.pack('<5I', 0x314C5254, ident, ~ident & 0xFFFFFFFF,
+                                             6, 0x434F4E46)
+    interrupted = machine(bytes(flash))
+    interrupted.pvd_low = True
+    ready(interrupted)
+    assert bytes(interrupted.flash[0xE800:0xE810]) == bytes(flash[0xE800:0xE810])
+    assert bytes(interrupted.flash[0xEC00:0xEC00 + 20]) == bytes(flash[0xEC00:0xEC00 + 20])
+    interrupted.pvd_low = False
+    interrupted.run(1600)
+    assert 0x434F4E46 not in struct.unpack_from('<128I', interrupted.flash, 0xEC00)
+    assert int.from_bytes(interrupted.flash[0xE800:0xE804], 'little') == 0x31535946
+    assert brightness(interrupted) == 73
+    before = bytes(flash[0xE600:0xE800])
+    m = ready(machine(bytes(flash)))
+    assert storage(m) == STORAGE_IMPORTED and brightness(m) == 73
+    assert bytes(m.flash[0xE600:0xE800]) == before, 'legacy record changed'
+    assert bytes(m.flash[0xE800:0xEC00]) != bytes(flash[0xE800:0xEC00]), 'migrated record not saved'
+    m.power_on()
+    ready(m)
+    assert storage(m) == STORAGE_OK and brightness(m) == 73
 
 
 def power_cuts():
@@ -210,6 +244,21 @@ def teach(m):
     m.run(10000)                                 # The original saves a few seconds later.
 
 
+def held_keys():
+    """A sparse wheel must keep up with the stock repeat and long-press clocks."""
+    t = table()
+    for key, channels in STEERING.items():
+        for i, channel in enumerate((6, 9, 7, 8, 6, 9)):
+            if channel in channels:
+                t[7 + 18 * i + key] = channels[channel]
+    for key, mode in MODES.items():
+        t[224 + key] = mode
+    m = ready(machine(built(pages(t))))
+    reports = press(m, STEERING[1], 7000)
+    assert reports == ['340101'] + ['340102'] * 65, reports
+    assert press(m, STEERING[4], 7000) == ['340402']
+
+
 def keys(m):
     """Every taught key, pressed briefly and held."""
     out = {}
@@ -235,12 +284,15 @@ def state(m):
     m.run(2500)
     wanted = (b'\x0c', b'\x33', b'\xb5', b'\x7e', b'\x61', b'\x67', b'\x0b', b'\x06')
     out = {p.hex() for p in m.take() if p[:1] in wanted}
-    for _ in range(4):                           # The original drops the first request.
+    # Stock defers the six-byte C5 request until the next byte. Keep the
+    # idle gap so this also catches an incorrect partial-frame timeout.
+    for _ in range(4):
         m.send(0xC5)
         m.run(1500)
-        table = {p.hex() for p in m.take() if p[:1] == b'\xc5'}
+        table = [p for p in m.take() if p[:1] == b'\xc5']
         if table:
-            return sorted(out | table)
+            assert len(table) == 1 and len(table[0]) == 1 + 2 * 14 * 2, table
+            return sorted(out | {table[0].hex()})
     raise AssertionError('no panel table')
 
 
@@ -296,6 +348,11 @@ def with_original():
     settings = bytes(m.flash)[STOCK:]
     taught = bytes(m.flash)
     _, stored = restart(taught)
+    # Compare ordinary imports before either application sees the update marker.
+    plain, now = restart(installed(taught, APP_BYTES))
+    assert storage(plain) == STORAGE_IMPORTED
+    assert set(stored) <= set(now), 'not imported: %s, instead %s' % (set(stored) - set(now), set(now) - set(stored))
+    untouched(plain, settings)
     m.power_on()
     ready(m)
     before = keys(m)
@@ -312,9 +369,11 @@ def with_original():
     after = keys(m)
     wrong = differences(before, after)
     assert not wrong, 'different key reports (original, replacement): %s' % wrong
-    # Everything except the serial speed, which the original does not store either.
+    # Both applications must see the same A956 marker. Stock resets part
+    # of the table on that boot, unlike an ordinary import above.
+    _, updated = restart(taught[:STOCK] + handed_over)
     now = state(m)
-    assert set(stored) <= set(now), 'not imported: %s, instead %s' % (set(stored) - set(now), set(now) - set(stored))
+    assert set(updated) <= set(now), 'update import: %s, instead %s' % (set(updated) - set(now), set(now) - set(updated))
     m.power_on()
     ready(m)
     assert storage(m) == STORAGE_OK and not differences(before, keys(m))
@@ -340,8 +399,8 @@ def with_original():
     return '%d key scenarios equal, %d settings reports equal' % (len(before), len(stored))
 
 
-jobs = [('imports once', imports_once), ('nothing to import', nothing_to_import),
-        ('low supply', low_supply), ('power cuts', power_cuts)]
+jobs = [('imports once', imports_once), ('held keys', held_keys), ('nothing to import', nothing_to_import),
+        ('low supply', low_supply), ('legacy OpenFYT log', legacy_openfyt_log), ('power cuts', power_cuts)]
 if len(sys.argv) > 2:
     jobs.append(('original to replacement and back', with_original))
 failures = 0

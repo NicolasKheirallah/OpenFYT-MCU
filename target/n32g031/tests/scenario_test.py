@@ -25,6 +25,12 @@ for path in files:
     again = subprocess.run([runner, str(path)], capture_output=True, text=True, timeout=30)
     assert again.stdout == done.stdout, path.name + ' is not repeatable'
 
+# With PA3 unqualified the same high input must not wake the parked host.
+park = (files[0].parent / 'park-wake.txt').read_text()
+unarmed = run(park.replace('host_armed on', 'host_armed off'))
+assert unarmed.returncode == 1 and '143680 ' in unarmed.stdout.splitlines()[-2]
+assert 'expectation failed (power sleep)' in unarmed.stdout
+
 # The output also includes power-transition messages and a summary. Keep only
 # inputs and audio assertions, then test both replay and a deliberately bad edge.
 trace = run((files[0].parent / 'audio.txt').read_text())

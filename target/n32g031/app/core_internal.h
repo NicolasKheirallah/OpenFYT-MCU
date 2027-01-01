@@ -48,14 +48,14 @@ enum { NONE = 0xFF, IDLE = 0xFF };
  * firmware as a black box in the machine model. */
 enum {
     T_ACC = 20, T_ACC_LOST = 500, T_REVERSE = 5,
-    T_REVERSE_SHOWN = 2500, T_BRAKE = 50, T_MUTE_PIN = 10055,
+    T_REVERSE_SHOWN = 2500, T_BRAKE = 50, T_MUTE_PIN = 10000,
     T_SOUND = 3000, T_AMP_FREE = 4500, T_AMP_OFF = 90, T_SOUND_BACK = 3900, T_SOUND_REVERSE = 900,                                               /* observed */
     T_SUPPLY_COLD = 200, T_SUPPLY_CUT = 5000, T_HOST = 1000, T_KEY = 800,       /* observed */
-    T_ALIVE = 7100, CYCLE_LIMIT = 10,                                           /* observed */
+    T_ALIVE = 7000, CYCLE_LIMIT = 10,                                           /* observed */
     T_ACC_OFF = 30000, T_OFF_SOON = 1400, T_ASK_LIMIT = 120000, T_REMIND = 3000,                    /* observed */
     T_CONFIRM_LIMIT = 125000, T_SUSPEND = 5100, T_SUSPEND_OFF = 100,            /* observed */
-    T_DEEP_OFF = 11850, T_FIRST = 85, T_OFF_NOTICE = 3090,                                          /* observed */
-    T_DEEP = 120000, T_KEY_COLD = 250, T_KEY_WARM = 2250, T_KEY_LOW = 300,      /* observed */
+    T_DEEP_OFF = 11920, T_FIRST = 85, T_OFF_NOTICE = 3090,                                          /* observed */
+    T_DEEP = 117300, T_KEY_COLD = 250, T_KEY_WARM = 2250, T_KEY_LOW = 300,      /* observed */
     T_UNMUTE = 900, T_TEMP_MUTE = 2900, T_TEMP_SOUND = 2050, T_PANEL = 880, T_PANEL_AGAIN = 1230, T_PANEL_OFF = 1100, T_SHUTDOWN = 1000, T_BEEP = 60,              /* observed */
     T_RADIO = 112, T_RADIO_MUTE = 1910,                      /* observed */
     T_IDLE_FIRST = 1314, T_IDLE_NEXT = 1000, T_IDLE_HOLD = 2000, T_LOSS_SEEN = 900,          /* observed */
@@ -63,7 +63,9 @@ enum {
     T_CRANK_HOLD = 300,
     T_BEAT = 500, T_COLOR = 100,                                                /* observed */
     T_STEER = 30, T_PRESS = 40, T_PANEL_KEY = 25, T_LOW = 500, T_OK = 1200,
-    T_SAVE = 2000, T_BUS_FLUSH = 6, T_SAVE_GAP = 10000, SAVE_RETRIES = 3, T_LIGHT = 100, LIGHT_NIGHT = 116, LIGHT_DAY = 140, BUS_BATCH = 21, BUS_BACKLOG = 128, BUS_TX_LIMIT = 896, T_FRAME = 100
+    T_BUS_FLUSH = 6, T_SAVE = 4000, SAVE_RETRIES = 3,
+    T_SAVE_RETRY = 15000, T_SAVE_RETRY_SLOW = 60000,
+    T_LIGHT = 100, LIGHT_NIGHT = 116, LIGHT_DAY = 140, BUS_BATCH = 12, BUS_BACKLOG = 128, BUS_TX_LIMIT = 896, T_FRAME = 100
 };
 
 /* One reply field: where it is in Core, and how it goes out. A list of these is far smaller than code. */
@@ -99,6 +101,10 @@ void unmute(Core *c);
 bool settled(const Core *c);
 void drop_user_mute(Core *c);
 void panel_refresh(Core *c);
+void off_report(Core *c);
+void report_acc(Core *c);
+void shutdown_panel(Core *c);
+void shutdown_notice(Core *c);
 uint16_t play_pause(Core *c);                    /* Returns how much longer the shutdown takes. */
 void ask_reboot(Core *c);
 void bus_rearm(Core *c);

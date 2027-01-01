@@ -2,24 +2,38 @@
 #define OPENFYT_STORE_H
 #include "core.h"
 
-/* Settings log in flash pages the original firmware does not use. Each save goes to the
- * page holding the oldest record. Its first word is written last, so an interrupted save
- * leaves the previous record in force. */
-enum { STORE_PAGES=4, STORE_PAGE=512, STORE_VERSION=1 };
+/* Settings log in flash pages the original firmware does not use. A save never touches
+ * the page most recently loaded; its first word is written last, so a cut leaves the
+ * previous record in force. */
+enum { STORE_PAGES=2, STORE_PAGE=512, STORE_VERSION=1 };
 #ifndef STORE_BASE
-#define STORE_BASE 0x0800E000u
+#define STORE_BASE 0x0800E800u
 #endif
+/* Last page of the shipped mcu-v0.6.x 4-page log (0x0800E000-E7FF). An update to this
+ * layout erases/overwrites pages 0-2 and leaves page 3 intact. */
+#define STORE_LEGACY_LAST 0x0800E600u
 /* Only reported: this start converted the original firmware's settings, or applied those built into the image. */
 typedef enum { STORE_EMPTY, STORE_OK, STORE_FAILED, STORE_FOREIGN, STORE_IMPORTED, STORE_PRESET } StoreStatus;
 StoreStatus store_load(Settings *settings);
-/* No complete record of any version. EMPTY alone only means none that this one can read. */
+/* Fallback for a CRC-valid record from another version when no current record is usable. */
+StoreStatus store_load_foreign(Settings *settings);
+/* One-page fallback for upgrading from mcu-v0.6.x. FAILED means a complete legacy record
+ * was present but could not be made valid; EMPTY means no complete record was present. */
+StoreStatus store_load_legacy(Settings *settings);
+/* No complete CRC-valid record of any version in the current log. */
 bool store_blank(void);
-/* Never erases a complete record of another version. FOREIGN: no other page is left. */
+/* Never erases a complete record of another version or the loaded page.
+ * FOREIGN is a no-write condition: no other page is left. */
 StoreStatus store_save(const Settings *settings);
 /* For test harnesses that overwrite the settings flash directly, bypassing this module. */
 void store_invalidate(void);
 
 bool flash_erase(uint32_t address);
 bool flash_program(uint32_t address, uint32_t value);
+#if defined(__ARM_ARCH_6M__)
+/* Flash is word-addressable on the MCU. Keep volatile reads at the call site. */
+static inline uint32_t flash_read(uint32_t address) { return *(volatile const uint32_t *)address; }
+#else
 uint32_t flash_read(uint32_t address);
+#endif
 #endif

@@ -23,13 +23,66 @@
 #define FEATURE_AUDIO_LOG 1                      /* F4 09 and 0A: sound timeline and counters. */
 #endif
 
-/* The head-unit platform, set by build.py --platform. Zero is L7870 (UIS7870), one is L6315 (UIS7862, TS10). */
+/* The head-unit platform, set by build.py --platform. Zero is L7870 (UIS7870), one is L6315 (FYT UIS7862). */
 #ifndef PLATFORM_L6315
 #define PLATFORM_L6315 0
 #endif
 
 #ifndef OPENFYT_DSP_GATE
 #define OPENFYT_DSP_GATE 0
+#endif
+#ifndef OPENFYT_TV_IR
+#define OPENFYT_TV_IR 1                          /* Stock source-0x11 23-code PA11 encoder. */
+#endif
+
+/* Fine-grained exclusions leave stored data and wire layouts intact. */
+#ifndef FEATURE_CAN_AUTOBAUD
+#define FEATURE_CAN_AUTOBAUD 1
+#endif
+#ifndef FEATURE_CAN_TAP
+#define FEATURE_CAN_TAP 1
+#endif
+#ifndef FEATURE_CAN_INJECT
+#define FEATURE_CAN_INJECT 1
+#endif
+#ifndef FEATURE_CAN_LOOPBACK
+#define FEATURE_CAN_LOOPBACK 1
+#endif
+#ifndef FEATURE_CAN_RULES
+#define FEATURE_CAN_RULES 1
+#endif
+#ifndef FEATURE_CAN_FILTERS
+#define FEATURE_CAN_FILTERS 1
+#endif
+#ifndef FEATURE_CAN_PDC
+#define FEATURE_CAN_PDC 1
+#endif
+#ifndef FEATURE_TOUCH_IR
+#define FEATURE_TOUCH_IR 1
+#endif
+#ifndef FEATURE_FIXED_IR
+#define FEATURE_FIXED_IR 1
+#endif
+#ifndef FEATURE_DVD_KEYS
+#define FEATURE_DVD_KEYS 1
+#endif
+#ifndef FEATURE_AUDIO_TRACE
+#define FEATURE_AUDIO_TRACE 1
+#endif
+#ifndef FEATURE_POWER_HISTORY
+#define FEATURE_POWER_HISTORY 1
+#endif
+#ifndef FEATURE_POWER_PROFILES
+#define FEATURE_POWER_PROFILES 1
+#endif
+#ifndef FEATURE_RGB_EFFECTS
+#define FEATURE_RGB_EFFECTS 1
+#endif
+#ifndef FEATURE_GM_TELEMETRY
+#define FEATURE_GM_TELEMETRY 1
+#endif
+#ifndef FEATURE_PANEL_LEARNING
+#define FEATURE_PANEL_LEARNING 1
 #endif
 
 /* The answer to F4 02. A bit that stands for several requests is clear if any of them is missing.

@@ -2,6 +2,7 @@ package org.openfyt.companion;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -47,10 +48,15 @@ public final class UpdaterScreen {
     private final TextView resultBanner;
 
     private File validatedFile;
-    private String validatedHash;
+    private String validatedHash = "";
+    private boolean validatedPlatform;
+    private int validatedAppSize;
     private long receivedAt;
     private final Runnable expire = () -> updateDiag(null);
     private final java.util.List<String> imageWarnings = new java.util.ArrayList<>();
+    private final java.util.List<String> fileWarnings = new java.util.ArrayList<>();
+    private String candidateVersion;
+    private String lastWarningKey = "";
     private GitHubReleaseChecker.Asset latestFirmwareAsset, latestSignature;
     private File stagedFile;
     private long validatedId = -1;
@@ -62,11 +68,25 @@ public final class UpdaterScreen {
     private boolean dispatched;
     public void setMcuVersion(String version) {
         mcuVersion = version;
-        if (dispatched && version != null && !version.isEmpty()
-                && (preFlashVersion == null || !version.equals(preFlashVersion))) {
+        recomputeWarnings();
+        if (dispatched && validatedId < 0) {
+            String outcome = UpdaterRules.postFlashOutcome(candidateVersion, preFlashVersion, version);
             resultBanner.setVisibility(View.VISIBLE);
-            resultBanner.setTextColor(M3Tokens.SUCCESS);
-            resultBanner.setText("Verified post-flash: MCU now reports " + version);
+            if (UpdaterRules.POST_VERIFIED.equals(outcome)) {
+                resultBanner.setTextColor(M3Tokens.WARNING);
+                resultBanner.setText("MCU version matches " + version + ". Vendor completion is unconfirmed.");
+            } else if (UpdaterRules.POST_UNCHANGED.equals(outcome)) {
+                resultBanner.setTextColor(M3Tokens.WARNING);
+                resultBanner.setText("Update not verified: MCU still reports " + version);
+            } else if (UpdaterRules.POST_CHANGED.equals(outcome)) {
+                resultBanner.setTextColor(M3Tokens.WARNING);
+                resultBanner.setText("Unverified post-flash: MCU reports " + version
+                        + ", expected " + (candidateVersion == null ? "unknown" : candidateVersion));
+            } else {
+                resultBanner.setTextColor(M3Tokens.WARNING);
+                resultBanner.setText("Unverified post-flash: MCU version unavailable (expected "
+                        + (candidateVersion == null ? "unknown" : candidateVersion) + ")");
+            }
         }
     }
     /** The image ID from F4 05. The unit restarts during an update, so the expected ID is stored. */
@@ -99,28 +119,68 @@ public final class UpdaterScreen {
     }
 
     private boolean vehicleReady() {
-        if (!fytReady) return false;
-        if (fresh()) {
-            return OpenFytProtocol.canFlash(lastDiag, android.os.SystemClock.elapsedRealtime() - receivedAt);
-        }
-        return true;
+        return UpdaterRules.ready(fytReady, lastDiag,
+                android.os.SystemClock.elapsedRealtime() - receivedAt);
     }
 
     private boolean needsAck() {
         return !imageWarnings.isEmpty() || !fresh();
     }
 
+    private boolean migrationBlocked() {
+        return UpdaterRules.legacyMigrationBlocked(mcuVersion, validatedAppSize);
+    }
+
     public boolean stillReady(File file) {
-        if (dispatched || file == null || !file.equals(validatedFile) || !file.getPath().equals(pathInput.getText().toString().trim())
-                || !vehicleReady() || (needsAck() && !warningAck.isChecked())) return false;
+        if (dispatched || file == null || validatedFile == null || !file.equals(validatedFile)
+                || !file.getPath().equals(pathInput.getText().toString().trim())
+                || !validatedPlatform || migrationBlocked() || !vehicleReady()
+                || (needsAck() && !warningAck.isChecked())) return false;
         UpdateValidator.Result now = UpdateValidator.validateFile(file);
-        return now.valid && validatedHash.equals(now.sha256)
-                && (ReleaseKey.RSA.isEmpty() || UpdateValidator.signed(file, signatureOf(file), ReleaseKey.RSA));
+        if (!now.valid || !now.hasL7870 || validatedHash == null || validatedHash.isEmpty()
+                || !validatedHash.equals(now.sha256)) return false;
+        if (!ReleaseKey.RSA.isEmpty()) {
+            File sig = signatureFor(file);
+            return sig != null && sig.isFile() && UpdateValidator.signed(file, sig, ReleaseKey.RSA);
+        }
+        return ReleaseKey.ALLOW_UNSIGNED_FLASH;
+    }
+
+    /** Persists the updater's validated/locked state across Activity recreation. */
+    public void saveState(Bundle out) {
+        if (out == null) return;
+        out.putString("updater.path", pathInput.getText().toString());
+        out.putString("updater.hash", validatedHash == null ? "" : validatedHash);
+        out.putString("updater.candidateVersion", candidateVersion);
+        out.putString("updater.stagedPath", stagedFile == null ? null : stagedFile.getAbsolutePath());
+        out.putBoolean("updater.dispatched", dispatched);
+        out.putString("updater.preFlashVersion", preFlashVersion);
+        out.putString("updater.mcuVersion", mcuVersion);
+    }
+
+    /** Restores display/lock state, re-validating any previously validated image against disk. */
+    public void restoreState(Bundle in) {
+        if (in == null) return;
+        mcuVersion = in.getString("updater.mcuVersion");
+        preFlashVersion = in.getString("updater.preFlashVersion");
+        String savedCandidate = in.getString("updater.candidateVersion");
+        dispatched = in.getBoolean("updater.dispatched", false);
+        String stagedPath = in.getString("updater.stagedPath");
+        if (stagedPath != null && !stagedPath.isEmpty()) stagedFile = new File(stagedPath);
+        String path = in.getString("updater.path");
+        String hash = in.getString("updater.hash");
+        if (path != null && !path.isEmpty()) {
+            pathInput.setText(path);
+            if (hash != null && !hash.isEmpty()) validateCurrentPath(false);
+        }
+        if (candidateVersion == null) candidateVersion = savedCandidate;
+        recomputeWarnings();
+        if (dispatched && mcuVersion != null) setMcuVersion(mcuVersion);
     }
 
     public void showResult(String status) {
         resultBanner.setVisibility(View.VISIBLE);
-        resultBanner.setTextColor(status.startsWith("OK:") ? M3Tokens.PRIMARY : M3Tokens.WARNING);
+        resultBanner.setTextColor(status.startsWith("QUEUED:") ? M3Tokens.PRIMARY : M3Tokens.WARNING);
         resultBanner.setText(status);
     }
     private boolean hasWarnings = false;
@@ -291,9 +351,9 @@ public final class UpdaterScreen {
         right.addView(M3Components.hairlineDivider(ctx));
 
         chkVehicle = new CheckRow(ctx, "Vehicle & Service Readiness", "Checking FYT service and ACC power state");
-        chkChecksum = new CheckRow(ctx, "Checksum & 56 KiB Size Limit", "Awaiting firmware file");
+        chkChecksum = new CheckRow(ctx, "Checksum & 50 KiB Size Limit", "Awaiting firmware file");
         chkHeader = new CheckRow(ctx, "N32G031 Header & Cortex-M0 Vectors", "Family signature and Thumb reset vector");
-        chkPlatform = new CheckRow(ctx, "Platform Tag (_L7870_)", "Checks the platform tag, not your board or wiring");
+        chkPlatform = new CheckRow(ctx, "Platform Policy (L7870 Route B)", "Parses the `_53_L…_` tag, then applies the Companion Route B policy");
         chkCrc = new CheckRow(ctx, "OpenFYT Integrity (OFCK CRC-32)", "Verifies embedded image checksum");
 
         CheckRow[] rows = new CheckRow[]{chkVehicle, chkChecksum, chkHeader, chkPlatform, chkCrc};
@@ -334,7 +394,9 @@ public final class UpdaterScreen {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = M3Tokens.dp(ctx, 10);
         resultBanner.setLayoutParams(rlp);
-        resultBanner.setVisibility(View.GONE);
+        if (prefs().getLong("expectedImage", -1) >= 0) {
+            showResult("Update unverified. Read the running MCU image ID before retrying.");
+        } else resultBanner.setVisibility(View.GONE);
         right.addView(resultBanner);
 
         cols.addView(right);
@@ -461,7 +523,30 @@ public final class UpdaterScreen {
         }
     }
 
+    private String warningKey() {
+        StringBuilder sb = new StringBuilder();
+        if (!fresh()) sb.append("offline\n");
+        for (String w : imageWarnings) sb.append(w).append('\n');
+        return sb.toString();
+    }
+
+    private void recomputeWarnings() {
+        imageWarnings.clear();
+        imageWarnings.addAll(fileWarnings);
+        if (candidateVersion != null && !candidateVersion.isEmpty()) {
+            imageWarnings.addAll(UpdaterRules.versionWarnings(mcuVersion, candidateVersion));
+        }
+        hasWarnings = !imageWarnings.isEmpty();
+        updateWarningBox();
+        updateFlashButtonState();
+    }
+
     private void updateWarningBox() {
+        String key = warningKey();
+        if (!key.equals(lastWarningKey)) {
+            lastWarningKey = key;
+            if (warningAck.isChecked()) warningAck.setChecked(false);
+        }
         if (!needsAck()) {
             warningBox.setVisibility(View.GONE);
             return;
@@ -478,14 +563,19 @@ public final class UpdaterScreen {
         warningBox.setVisibility(View.VISIBLE);
     }
 
+    /** The signature file paired with a picked or staged update image. */
+    public File signatureFor(File file) {
+        if (file == null) return null;
+        return file.equals(stagedFile) ? Staging.signature(ctx) : new File(file.getPath() + ".sig");
+    }
+
+    /** SHA-256 of the image accepted by the last successful verification. */
+    public String validatedHash() { return validatedHash == null ? "" : validatedHash; }
+
     /** A copy made by Staging, which keeps the signature elsewhere. */
     public void setStagedAndValidate(File file) {
         stagedFile = file;
         setPathAndValidate(file.getAbsolutePath());
-    }
-
-    private File signatureOf(File file) {
-        return file.equals(stagedFile) ? Staging.signature(ctx) : new File(file.getPath() + ".sig");
     }
 
     public void setPathAndValidate(String path) {
@@ -493,8 +583,16 @@ public final class UpdaterScreen {
         validateCurrentPath();
     }
 
-    public void validateCurrentPath() {
+    public void validateCurrentPath() { validateCurrentPath(true); }
+
+    private void validateCurrentPath(boolean notify) {
         validatedFile = null;
+        validatedHash = "";
+        validatedPlatform = false;
+        validatedAppSize = 0;
+        validatedId = -1;
+        candidateVersion = null;
+        fileWarnings.clear();
         hasWarnings = false;
         imageWarnings.clear();
         warningAck.setChecked(false);
@@ -515,50 +613,81 @@ public final class UpdaterScreen {
             digestFooter.setText("SHA-256: —");
             updateWarningBox();
             updateFlashButtonState();
-            actions.onNotify("Verification failed: " + res.error);
+            if (notify) actions.onNotify("Verification failed: " + res.error);
             return;
         }
 
-        if (!ReleaseKey.RSA.isEmpty() && !UpdateValidator.signed(f, signatureOf(f), ReleaseKey.RSA)) {
+        if (!ReleaseKey.RSA.isEmpty() && !UpdateValidator.signed(f, signatureFor(f), ReleaseKey.RSA)) {
             overallChip.update(ctx, R.drawable.ic_warning, "Signature failed", M3Tokens.ERROR_CONTAINER, M3Tokens.ON_ERROR_CONTAINER);
-            digestFooter.setText(signatureOf(f).isFile()
+            digestFooter.setText(signatureFor(f).isFile()
                     ? "The signature does not match this file and the OpenFYT release key"
                     : "No signature. Select the update file together with its .sig file");
             updateWarningBox();
             updateFlashButtonState();
+            if (notify) actions.onNotify("Signature verification failed");
             return;
         }
         validatedHash = res.sha256;
+        validatedPlatform = res.hasL7870;
+        validatedAppSize = res.appSize;
         validatedId = res.imageId;
         validatedFile = f;
-        overallChip.update(ctx, R.drawable.ic_check_circle, "File OK", M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
+        candidateVersion = res.version;
+        overallChip.update(ctx, res.hasL7870 ? R.drawable.ic_check_circle : R.drawable.ic_warning,
+                res.hasL7870 ? "File OK" : "L7870 required",
+                res.hasL7870 ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
+                res.hasL7870 ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
         chkChecksum.setState(ctx, 1, "Pass", String.format(Locale.US, "%d B (%d blocks · 0xFF checksum)", res.totalSize, res.blocks));
         chkHeader.setState(ctx, 1, "Pass", res.family);
-        chkPlatform.setState(ctx, 1, "Pass", res.version);
+        chkPlatform.setState(ctx, res.hasL7870 ? 1 : 3,
+                res.hasL7870 ? "Pass" : "Blocked",
+                res.hasL7870 ? res.version
+                        : res.version + "\nStructurally valid for " + (res.platform == null ? "an unknown platform" : res.platform)
+                            + "; this Companion Route B build accepts L7870 only");
         chkCrc.setState(ctx, 1, res.isOpenFyt ? "CRC-32 OK" : "Stock FYT",
                 res.isOpenFyt ? "OpenFYT OFCK CRC-32 verified" : "Stock FYT image (no OFCK block)");
-        digestFooter.setText((ReleaseKey.RSA.isEmpty() ? "Publisher unverified · " : "Signature verified · ") + "SHA-256: " + res.sha256);
+        boolean unsignedLocked = ReleaseKey.RSA.isEmpty() && !ReleaseKey.ALLOW_UNSIGNED_FLASH;
+        digestFooter.setText(unsignedLocked
+                ? "Flashing locked: signature verification disabled · SHA-256: " + res.sha256
+                : (ReleaseKey.RSA.isEmpty() ? "Publisher unverified · " : "Signature verified · ") + "SHA-256: " + res.sha256);
 
-        res.warnings.addAll(UpdateValidator.compareVersions(mcuVersion, res.version));
-        imageWarnings.addAll(res.warnings);
-        hasWarnings = !imageWarnings.isEmpty();
-        updateWarningBox();
-        updateFlashButtonState();
-        actions.onNotify(needsAck() ? "File checks passed — acknowledge safety notices to unlock update"
+        fileWarnings.clear();
+        fileWarnings.addAll(res.warnings);
+        if (ReleaseKey.RSA.isEmpty()) {
+            fileWarnings.add(0, ReleaseKey.ALLOW_UNSIGNED_FLASH
+                    ? "Publisher signature is NOT verified (developer build --allow-unsigned-flash)"
+                    : "Update signature verification is disabled in this build; flashing is locked");
+        }
+        recomputeWarnings();
+        if (notify) actions.onNotify(unsignedLocked
+                ? "Image checks passed, but flashing is locked: signature verification is disabled in this build"
+                : !res.hasL7870 ? "Image is structurally valid, but Companion Route B accepts L7870 only"
+                : needsAck() ? "File checks passed — acknowledge safety notices to unlock update"
                 : "File checks passed — ready for Route B update");
     }
 
     private void updateFlashButtonState() {
-        boolean ready = !dispatched && vehicleReady() && validatedFile != null && (!needsAck() || warningAck.isChecked());
+        boolean signingReady = !ReleaseKey.RSA.isEmpty() || ReleaseKey.ALLOW_UNSIGNED_FLASH;
+        boolean ready = !dispatched && signingReady && vehicleReady() && validatedFile != null && validatedPlatform
+                && !migrationBlocked()
+                && (!needsAck() || warningAck.isChecked());
         M3Components.setPillButtonEnabled(flashBtn, ready);
         if (dispatched) {
-            M3Components.setPillButtonLabel(flashBtn, "Update sent · Reboot before another");
+            M3Components.setPillButtonLabel(flashBtn, "Update queued · Completion unverified · Reboot before another");
         } else if (!fytReady) {
             M3Components.setPillButtonLabel(flashBtn, "FYT Service Offline (Locked)");
+        } else if (!fresh()) {
+            M3Components.setPillButtonLabel(flashBtn, "Vehicle Telemetry Offline (Locked)");
         } else if (fresh() && (!lastDiag.acc() || lastDiag.supply < OpenFytProtocol.FLASH_SUPPLY_MIN)) {
             M3Components.setPillButtonLabel(flashBtn, !lastDiag.acc() ? "ACC OFF (Locked)" : "Low Supply Voltage (Locked)");
+        } else if (!signingReady) {
+            M3Components.setPillButtonLabel(flashBtn, "Signature Verification Disabled (Locked)");
         } else if (validatedFile == null) {
             M3Components.setPillButtonLabel(flashBtn, "Start MCU Update (Locked)");
+        } else if (!validatedPlatform) {
+            M3Components.setPillButtonLabel(flashBtn, "Unsupported Platform · L7870 Route B Only");
+        } else if (migrationBlocked()) {
+            M3Components.setPillButtonLabel(flashBtn, "Legacy Layout Upgrade Blocked · Use Default Image");
         } else if (needsAck() && !warningAck.isChecked()) {
             M3Components.setPillButtonLabel(flashBtn, "Acknowledge Safety Notices to Unlock");
         } else {

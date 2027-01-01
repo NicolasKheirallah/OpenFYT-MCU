@@ -2,7 +2,7 @@
 import sys
 import unittest
 
-from compare import audio_differences, unique_results
+from compare import audio_differences, describe, unique_results
 
 
 def observation(edges, frames=(), request=0):
@@ -10,6 +10,14 @@ def observation(edges, frames=(), request=0):
 
 
 class AudioComparison(unittest.TestCase):
+    def test_periodic_loss_and_reordering(self):
+        def sample(*frames):
+            return list(enumerate(frames)), [], (0, 0, 0, 0), '', [], None
+        a, b = '01001700', '01000031'
+        for changed in (sample(a), sample(b, a), sample(a, b, b)):
+            self.assertTrue(any('periodic frames differ' in issue
+                                for issue in describe('idle', sample(a, b), changed)))
+
     def test_start_relative_to_request(self):
         def rise(delay, request):
             return observation([(request + delay, 'B13', 1)], request=request)

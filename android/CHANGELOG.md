@@ -2,7 +2,30 @@
 
 All notable changes to the OpenFYT Companion Android app and Route B updater (`android/`).
 
-## Unreleased
+## [companion-v0.7.0] - 2027-01-01
+
+### Performance and build
+- Replaced per-byte `String.format` calls in protocol, telemetry, CAN and updater hex rendering with the shared `Hex` helper. Existing uppercase, lowercase and spaced outputs stay byte-identical.
+- The release parser uses `MiniJson`, and Route B carries one verified in-memory update/signature snapshot into staging instead of reopening the mutable path during dispatch.
+- `build.sh` compiles Android-independent sources once, reuses those classes for JVM tests and APK packaging, and compiles only the Android-dependent remainder. `OPENFYT_APK_OUTPUT` can place test APKs outside the source tree.
+- Fresh pure-JVM, host-core and APK signing checks pass against a current MCU image.
+
+### Deliberately deferred
+- Polling cadence, capture limits and display throttling stay unchanged. No protocol buffering or updater validation was weakened. APK asset compression, DEX obfuscation and a Gradle/R8 dependency were not added.
+
+### Stock MCU and audio compatibility
+
+- Flash layout and updater policy: `UpdateValidator` enforces the 50 KiB limit (`0xC800`; 51,201 bytes including checksum), recognizes OpenFYT by `OFCK` or the bounded version marker, parses `_53_L…_`, and keeps structural validity separate from platform policy. A valid L6315 image is shown as unsupported and `UpdaterScreen` refuses Route B unless the platform is L7870. Header strings stop at NUL or 0xFF. The firmware layout remains 50 KiB at `0x08002000`–`0x0800E7FF`, two settings pages at `0x0800E800`–`0x0800EBFF`, two trial pages at `0x0800EC00`–`0x0800EFFF`, and untouched stock settings at `0x0800F000`–`0x0800FFFF`; older Companion builds that impose a 48 KiB limit must be replaced before flashing.
+- Stock MCU: `StockMcu` accepts key modes 0–255, forces key 0 to mode 2, distinguishes authoritative full-state `0x33` announces from self-originated `0x32` echoes, and expires pending full reads/store/stop replies instead of accepting unrelated late frames. Repeated full reads retain the last-known snapshot and respect stock's about-10-second `b91` cooldown. AA63/AA90 now use bounded, paced `01 00 00` recovery while PWR_RUN and guard all gated controls until complete state is verified; ungated `0x32`, `0x35`, C1/C2/C5 and E6 are labeled accurately. Switches remain controlled by MCU echoes after ignored/failed writes, queue admission is shown as queued rather than sent, PF6/PF7 is not duplicated, C7/C6 panel state is displayed, and AA90/`7F 0` wording matches RAM reset and profile/off-state behavior.
+- Protocol: raw `0x67` remains explicitly 24-bit for bench work, while `cmdCanBaudSafe` and UI diagnosis label the usable 1200–921600 range, OpenFYT's zero-to-38400 behavior and reset-needed unsafe values. F2 `baud100` remains the legacy 16-bit value and F5 `hwBaud` is preferred where exact. `StockMcu.cmdClockRaw` sends raw six-byte clock payloads; `State.decode` still rejects short replies and tolerates unvalidated fields.
+- Audio: host-silence restore now uses the pre-test target, omits PA13 after a source change or while a non-host timer must finish, and paces user mute, optional PA13, then amplifier. `AudioScreen` treats queue admission as unverified, catches transport failure, and reports restored only after matching F2. Timing text states nominal 1.91 s DVD/0.91 s other-source timers with OpenFYT tick scheduling about 50–100 ms later, and distinguishes E7's about-1-second hold.
+- Route B staging: one dispatch read produces a verified in-memory snapshot. Companion creates a unique read-only shared copy, syncs and re-hashes it, binds it to the original hash/signature, and passes only that path to one-way FYT IPC. The app never overwrites staged files. Explicit staging errors abort; successful Binder admission is displayed as queued with completion unverified. Full-region optional images warn that they overwrite the old E600 recovery page, and mcu-v0.6.0/0.6.1 upgrades are hard-blocked.
+- Parser: `GitHubReleaseChecker` now uses `MiniJson` with the same 64-deep/512 KiB release bound instead of carrying a duplicate parser; Decoder JSONL keeps its depth-2 limit.
+- Tests: added JVM regressions for source-changed restore, pre-existing host silence, stop-on-step-2 A0, A2/A0 order, no-op/timer-preserving PA13, suffix-marker corruption, L6315 valid-versus-policy handling, immutable prepared snapshots, parser bounds, batch short-circuit, and StockMcu recovery/read timeouts.
+
+### Audio and amplifier
+
+- Companion audio line tests now require a fresh stationary vehicle proof, unlock each step only when observable F2 state matches (with timeout fallback), and restore previous settings with 350 ms spacing and F2 verification. Queue admission alone remains unverified. Reverse focus ducking retries with bounded backoff after another app takes focus. DSP gate diagnostics from F2 `mute_more` are explained in the audio UI.
 
 - Single and multi-file capture reports now group raw frame types and callback counts by profile. Generic captures skip WK2 trial recommendations and confidence scoring.
 
@@ -34,13 +57,34 @@ All notable changes to the OpenFYT Companion Android app and Route B updater (`a
 - Added guided trials with separate scores for callback publication and action. The saved queue tracks retries and follow-ups. Session reports show how confidence changed across recordings.
 - Tested the decoder and capture tools on the JVM. An API 33 emulator test covered a same-signer upgrade from 0.6.0, JSONL export, comparison of three synthetic recordings and text report export. Physical FYT testing is still open.
 
+### Security and updater
+
+- Route B flashing now re-validates the image SHA-256 and publisher RSA signature immediately before the Binder transaction (`FytServiceClient.flashMcuRouteB()` / `UpdaterRules.verifyForFlash()`). Plain builds fail closed for unsigned flashing unless built with the explicit `--allow-unsigned-flash` developer flag; `--release` requires the release public key and APK signing credentials and rejects debug certificates. Updater readiness requires fresh ACC/supply telemetry, version warnings refresh with the MCU version, and post-flash outcomes distinguish verified, unchanged, changed and unknown versions.
+- Policy byte 16 bit 7 (`POLICY_HOST_PROMPT`, 0x80) is accepted by validation and preserved by policy edits and `F1 04` apply.
+- Policy, audio and updater screens preserve unsaved edits, dirty state and dispatch state across Activity recreation. Lifecycle callbacks, dialogs, audio line tests and CAN guides clean up or suspend safely on stop/destroy.
+- ADB telemetry clears live records, CAN config/rules/filters and FYT signal buffers on disconnect while keeping link identity and tap frames, and timestamps feature/config/rules/filters snapshot fields. ADB export writes to app-private no-backup storage. Staged updates use a unique `Stm32ud-<uuid>.bin` name in Downloads, keep the signature private, and remove stale app-owned copies.
+
+### Controls, UI and decoding
+
+- Decoder frame/callback pairing uses the nearest unused frame within ±250 ms in `DecoderAnalysis` and `MotionCorrelation`, fixing skipped-frame pairing; 1032 is restricted to RPM mappings in saved mappings, motion confidence and GPS checks, while saved 1031 speed/GPS pause behavior is preserved.
+- `Wk2Observations` accepts signed steering callback 227 values (-32768..32767). CAN frame decoding applies policy `bus_sum` modes 0–4 with TL AA55/55AA checksum handling while 2E and CRC16 stay fixed. F2 diagnostics decode every length 19–75 with threshold flags; the F4 02 feature list covers 25 bits including the DSP readiness gate (bit 24); GitHub release checks skip prereleases.
+- `DecoderJsonl`/`MiniJson` enforce the 4 MiB UTF-8, 30,000-event, 64 KiB-row and nesting/type/value bounds; malformed callback lengths, code 1019 callbacks and bad layouts count as invalid rows, with clean/dirty comparison boundaries verified.
+- UI fixes include Activity guards after destroy, restored update/keepalive state, horizontally scrollable control rows, multiline labels, switch state descriptions, snackbar live-region announcements, proof/epoch-checked audio line tests with restore-on-stop, CAN stale-telemetry reset on disconnect, Stock MCU power-delay freshness checks, accessible power-chart markers, and stale-telemetry locking on the updater.
+- F6 stationarity requires fresh F5 proof, or a stationary F1 06 bridge plus fresh F6 04 (ACC on, door closed) and F6 0C, with an explicit isolated-bench path when fresh F5 has no valid speed feed. Proof loss or expiry clears the stationary timestamp; stale or absent proof disables changes; negative clock deltas are rejected.
+
+### Tests and CI
+
+- Expanded pure-JVM regression tests for updater flash verification/readiness/outcomes, policy host-prompt bit, feature bit 24, F2 lengths and CAN checksum modes, decoder pairing and JSONL bounds, prerelease selection, motion 1032 restrictions, ADB reset/timestamps and PowerSession bench/proof guards; restored the `profileMergeAndVerification()` test call.
+- `build.sh` adds `MiniJson.java` and `DecoderJsonl.java` to the test compile list (with `UpdaterRules.java`) and fails when `OPENFYT_TEST_IMAGE` is set but missing.
+- CI pins all GitHub Actions to commit SHAs, verifies the LLVM repository key fingerprint before installing, records clang/lld/GCC versions, downloads the packaged `OpenFYT-MCU` artifact into `dist/mcu`, passes `dist/mcu/Stm32ud.bin` via `OPENFYT_TEST_IMAGE` to the appropriate plain or release Companion build path, and runs `android/test/release.sh` as a packaging rehearsal while keeping release publishing tag-gated with scoped `contents: write`.
+
 ### Release builds
 
 - Release builds reject the standard Android debug alias and certificate name. The signing tools read passwords from environment variables. The release test uses temporary keys to verify the APK signer and embedded update key.
 
 ### Installation and release status
 
-Use `adb install -r OpenFYT-0.7.0-debug.apk` only on a compatible test installation with the same signer. Back up captures before switching keys or clearing app data. Debug builds without an update public key skip firmware signature verification. Do not flash with this build. Release packaging requires the trusted public key and APK signing credentials.
+Use `adb install -r OpenFYT-Companion.apk` only on a compatible test installation with the same signer. Back up captures before switching keys or clearing app data. Plain developer builds without an update public key skip publisher signature verification and fail closed at flash time: unsigned flashing is refused unless built with the explicit `--allow-unsigned-flash` developer flag. Do not flash untrusted firmware. Release packaging requires the trusted public key and APK signing credentials.
 
 ### Connectivity
 
@@ -83,7 +127,7 @@ Use `adb install -r OpenFYT-0.7.0-debug.apk` only on a compatible test installat
 - **Storage state:** shows "set by the image" after the first start of firmware built with `build.py --settings`.
 - **Audio & Amplifier screen:** sound explanations, audio options, profiles, line test, timeline, counters and backup.
 - **Lower Android media in reverse:** Optional and off by default. While live polling is on, the app asks Android for audio focus in reverse, and the player decides whether to lower its volume, pause or do nothing. It stops when you leave the app. Not tested on a head unit.
-- **Protocol parity (`OpenFytProtocol` & `UsbCanBridge`):** Added 24-bit `0xF4 02` capability names, 21/23-byte `0xF4 05` `StatusReport` decoding (`saves`, `SP`, `IPSR`, UART1 errors), 70-byte `0xF2` extended audio diagnostics, `0xF4 06`/`07` steering-key macro codec (`MacroEntry`), `0xF4 04`/`08` maintenance commands, `0xF1 06` host vehicle state bridge, full `0xF5` (`F5 00`–`F5 09`) CAN-bus status/tap/config/filter/rule/auto-baud/loopback/frame decoders covering all 13 profiles (including `A5 5A`, `STX..ETX`, `SLCAN`, and `BinCAN-FD`; `bus_sum` `0..4`), and `UsbCanBridge` for direct SLCAN/ELM327 parsing and JSONL/CSV/candump export.
+- **Protocol parity (`OpenFytProtocol` & `UsbCanBridge`):** Added 24-bit `0xF4 02` capability names (expanded to 25 bits with DSP readiness bit 24 in 0.7.0), 21/23-byte `0xF4 05` `StatusReport` decoding (`saves`, `SP`, `IPSR`, UART1 errors), 70-byte `0xF2` extended audio diagnostics, `0xF4 06`/`07` steering-key macro codec (`MacroEntry`), `0xF4 04`/`08` maintenance commands, `0xF1 06` host vehicle state bridge, full `0xF5` (`F5 00`–`F5 09`) CAN-bus status/tap/config/filter/rule/auto-baud/loopback/frame decoders covering all 13 profiles (including `A5 5A`, `STX..ETX`, `SLCAN`, and `BinCAN-FD`; `bus_sum` `0..4`), and `UsbCanBridge` for direct SLCAN/ELM327 parsing and JSONL/CSV/candump export.
 - **CAN Bus Screen (`CanBusScreen`) & FYT CAN Module (`FytServiceClient`):** Added 5th Navigation Rail tab with automated CAN-box root-cause diagnosis banner, `F5 00` live counters & DMA/TX ring high-water marks, `F5 04` protocol profile/UART/auto-ACK/flags editor, `F5 05`/`F5 06` traffic-filter & MCU signal-rule editors, `F5 08` passive auto-baud probe & `F5 09` loopback self-test, `F5 01` live decoded RX/TX tap sniffer with `0xFF` ACK latency badges and one-tap JSONL/CSV/candump export, `F5 02` bench frame injector, and optional `com.syu.ms` CAN module (`getRemoteModule(7)`) binding.
 - **Route B version & variant guard (`UpdateValidator`):** Added `compareVersions()` to warn on identical-version reflashes, variant/branch mismatches, `E60` tag loss, and date downgrades.
 - **Post-flash verification (`UpdaterScreen`):** Automatically verifies and reports when `com.syu.ms` announces a changed MCU version after Route B dispatch.
@@ -128,5 +172,3 @@ The logic has JVM tests. The Android parts were compiled but not run on a device
 - Redesigned OpenFYT Companion with Google Material 3 Automotive UI (Dashboard, Policy, Black-Box, and Route B Updater screens).
 - Added USB-UART bridge support (CP210x, CH340/CH341, FTDI, CDC-ACM) and background `ThermalFeedService` (`0xF1 02`).
 - Completed initial `0xF0`–`0xF4` protocol parity and Route B pre-flight `UpdateValidator`.
-### Audio and amplifier
-- Companion audio line tests now require a fresh stationary vehicle proof, unlock each step only when observable F2 state matches (with timeout fallback), and restore previous settings with spaced writes. Reverse focus ducking retries with bounded backoff after another app takes focus. Retired gain fields remain backup-compatible in the CLI but are no longer editable, and DSP gate diagnostics from F2 `mute_more` are explained in the audio UI.

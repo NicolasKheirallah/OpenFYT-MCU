@@ -186,7 +186,7 @@ final class GpsHistory {
 
     Check check1031(double saved, DashboardMotion.Mapping mapping, boolean paused) {
         Check check = new Check(paused);
-        if (mapping == null || !"speed".equals(mapping.signal)) return check;
+        if (mapping == null || mapping.code != 1031 || !"speed".equals(mapping.signal)) return check;
         for (Entry entry : entries) {
             // Without a saved physical scale, use only a paired session's frame fit.
             double reference = saved > 0 ? saved : entry.frame.scale;
@@ -203,6 +203,7 @@ final class GpsHistory {
         if (direct == 0 || mapping == null) return direct;
         for (Entry entry : entries) {
             if (entry.syu.scale <= 0) continue;
+            if (mapping.code != 1031 || !"speed".equals(mapping.signal)) return 0;
             double frame = entry.frame.scale > 0 ? entry.frame.scale : direct;
             if (GpsCalibration.conflicts(mapping, frame, entry.syu.scale)
                     || GpsCalibration.conflicts(mapping, direct, entry.syu.scale)) return 0;

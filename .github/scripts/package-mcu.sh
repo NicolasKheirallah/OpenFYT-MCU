@@ -6,6 +6,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+export OPENFYT_OBJECT_CACHE="$tmp/objects"
 version=$(cd target/n32g031 && python3 -c 'import build; print(build.RELEASE)')
 for platform in L7870 L6315; do
   for branch in NOR SHTU YIN AYI; do

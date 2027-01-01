@@ -4,6 +4,7 @@
     python3 feature_test.py image OUT               build small images and run them in the model
 """
 import struct
+import os
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -12,10 +13,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build as builder  # noqa: E402
 
-BITS = {'power': 1 << 23, 'can': 1 << 18 | 1 << 19 | 1 << 21, 'macros': 1 << 14, 'audio-log': 1 << 22}
+# Stock tuner keys have no native feature bit or request. core_test.c checks the PA11 words.
+BITS = {'power': 1 << 23, 'can': 1 << 18 | 1 << 19 | 1 << 21, 'macros': 1 << 14, 'audio-log': 1 << 22, 'tv-ir': 0}
 ASK = {'power': b'\xf6\x00', 'can': b'\xf5\x00', 'macros': b'\xf4\x06', 'audio-log': b'\xf4\x0a'}
 # Bytes that leaving each part out must free. Far below the measured sizes, and above zero effect.
-LEAST = {'power': 3000, 'can': 3500, 'macros': 200, 'audio-log': 700}
+LEAST = {'power': 3000, 'can': 3500, 'macros': 200, 'audio-log': 700, 'tv-ir': 1}
 FULL_BITS = 0x00FFFFBF
 
 
@@ -50,12 +52,13 @@ def limits(out):
     done = build_py(out, '--max-size', str(size - 4))
     assert done.returncode and '%d bytes, 4 over the limit' % size in done.stderr, done
     assert not (out / 'openfyt.bin').exists() and not (out / 'Stm32ud.bin').exists()
-    for wrong in (['--max-size', '49153'], ['--max-size', '0'], ['--without', 'powr'], ['--without', 'can,x'],
+    for wrong in (['--max-size', '51201'], ['--max-size', '0'], ['--tv-ir', '--without', 'tv-ir'], ['--tv-ir', '--without', 'all'],
+                  ['--without', 'powr'], ['--without', 'can,x'],
                   ['--amp-cycle-max', '5'], ['--amp-cycle-max', '3', '--amp-cycle-window-ms', '0'],
                   ['--amp-cycle-max', '3', '--amp-cycle-backoff-ms', '0']):
         done = build_py(out, *wrong)
         assert done.returncode == 2 and any(word in done.stderr for word in (
-            '--max-size must', 'unknown feature', '--amp-cycle-max must',
+            '--max-size must', 'unknown feature', '--tv-ir conflicts', '--amp-cycle-max must',
             '--amp-cycle-window-ms must', '--amp-cycle-backoff-ms must')), done
     print('limit: ok')
 
@@ -72,7 +75,10 @@ def run_image(image, left_out):
 
     features, = [p for p in ask(b'\xf4\x02') if p[1] == 2]
     mask, = struct.unpack_from('>I', features, 2)
-    assert mask == FULL_BITS & ~sum(BITS[part] for part in left_out), hex(mask)
+    assert mask == FULL_BITS & ~sum(BITS.get(part, 0) for part in left_out), hex(mask)
+    tag = builder.capabilities(builder.without(left_out))
+    if tag:
+        assert features[6:].endswith(tag.encode()), (features, tag)
     for part, request in ASK.items():
         assert bool(ask(request)) == (part not in left_out), (part, left_out)
     # What stays: health, inputs, events, settings and sound options.
@@ -88,12 +94,27 @@ def run_image(image, left_out):
 
 def image(out):
     limits(out / 'limit')
-    parts = builder.FEATURES
-    assert set(parts) == set(BITS) == set(ASK) == set(LEAST)
-    choices = [(), *((part,) for part in parts), tuple(parts)]
-    with ThreadPoolExecutor() as pool:
-        images = dict(zip(choices, pool.map(
-            lambda left_out: builder.build(out / ('-'.join(left_out) or 'full'), builder.without(left_out)), choices)))
+    parts = tuple(BITS)
+    assert set(parts) == set(BITS) == (set(ASK) | {'tv-ir'}) == set(LEAST)
+    previous = os.environ.get('OPENFYT_OBJECT_CACHE')
+    os.environ.pop('OPENFYT_OBJECT_CACHE', None)
+    try:
+        direct = builder.build(out / 'uncached', builder.without(()))
+        cache = out / 'object-cache'
+        os.environ['OPENFYT_OBJECT_CACHE'] = str(cache)
+        cached = builder.build(out / 'full', builder.without(()))
+        assert direct == cached, 'object-cache image differs from an uncached build'
+        assert any(cache.iterdir()), 'object cache was not populated'
+        choices = [*((part,) for part in parts), tuple(builder.FEATURES)]
+        with ThreadPoolExecutor() as pool:
+            images = dict(zip(choices, pool.map(
+                lambda left_out: builder.build(out / (left_out[0] if len(left_out) == 1 else 'all'), builder.without(left_out)), choices)))
+        images[()] = cached
+    finally:
+        if previous is None:
+            os.environ.pop('OPENFYT_OBJECT_CACHE', None)
+        else:
+            os.environ['OPENFYT_OBJECT_CACHE'] = previous
     full = len(images[()])
     with ProcessPoolExecutor(3) as pool:
         runs = {left_out: pool.submit(run_image, data, left_out) for left_out, data in images.items()}
@@ -101,7 +122,7 @@ def image(out):
             run.result()
     for left_out, data in images.items():
         saved = full - len(data)
-        assert saved >= sum(LEAST[part] for part in left_out), (left_out, saved)
+        assert saved >= sum(LEAST.get(part, 0) for part in left_out), (left_out, saved)
         print('%-32s %6d bytes, %5d smaller' % (', '.join(left_out) or 'nothing left out', len(data), saved), flush=True)
 
 

@@ -2,6 +2,97 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
+## [mcu-v0.7.0] - 2027-01-01
+
+### FYT L7870 stock compatibility
+
+- Aligned ignition reports with the host report clock and corrected status ordering during panel shutdown, soft off, restart and suspend. Both unanswered suspend paths now match all 161 periodic frames from stock.
+- Corrected PA13 and PB6 mute ordering before amplifier switching, restored the 1.91-second DVD hold and removed a duplicate acknowledgment for blocked amplifier requests.
+- Separated manual restart timing from cold startup and later silent-host retries. Retained the handshake hold, retry limit, low-voltage protection and motion interlock.
+- Corrected deep-sleep timing to 117.3 seconds with the host monitor unarmed. With suspend disabled, power cuts after 11.92 seconds and stays off for at least one second. Deep wake no longer pulses PB15.
+
+### L7870 regression results
+
+- Added [controller regressions](tests/core_test.c) and [paired stock probes](tests/stock_parity_test.py). All 11 native suites passed. Each build passed 36 paired checks, 22 recovery checks covering 62 interrupted settings writes, and 12 bootloader recovery cases. Testing used emulation only.
+- Compared 285 scenarios per build against saved 2026.07.21 stock traces. Audio frame sequences matched in every run. All 139 previous matches held. Clang matched 163 scenarios and GCC matched 164 under the existing tolerances.
+- Periodic report counts or ordering alone differed in 117 Clang and 119 GCC scenarios. Amplifier wake timing differed on both builds. Three Clang cold starts also exceeded the fan timing tolerance. Each build retained one accepted protective shutdown difference.
+
+### Default L7870 flash usage
+
+- Tuned compiler options and inlining, moved the active bus baud rate closer to the start of `Core`, simplified event transmission and shortened the byte-copy loop. The feature set and static RAM usage are unchanged.
+- Clang 23.1.8 reduced the image from 50,652 to 50,176 bytes, saving 476 bytes. GCC 16.2.0 reduced it from 50,596 to 49,996 bytes, saving 600 bytes. That leaves 0 and 180 bytes respectively under the [default CI limit](../../.github/workflows/test.yml), or 512 and 692 bytes under the 50,688-byte migration limit.
+- Both compilers passed the command and audio checks and all seven focused image tests. Each compiler's emulator trace matched its pre-change trace byte for byte, including serial traffic, pin transitions, flash erases and resets.
+
+### L7870 emulator validation of proposed fixes
+
+These results cover a separate scratch build. The proposed changes remain unmerged.
+
+- Reproduced the loss of all six CAN-box setup bytes after `01 AA 60` alone. The proposed PA14 guard passed nine startup cases. It held the queue while ignition loss was unsettled, discarded it on confirmed loss and delivered all six bytes after a 10 ms ACC dip across the debug-window boundary.
+- Received all five host replies with requests injected halfway through a 30 ms settings-page erase. The revised test rejected a run with no new erase. Save and low-voltage recovery checks passed with edits just before and after a one-second boundary.
+- Interrupted legacy settings and trial-marker migration at each of 64 flash operations. Two boots after every cut preserved brightness and the original settings pages without accepting stale trial confirmation.
+- On the final scratch snapshot, the fixes increased Clang from 50,612 to 50,624 bytes and GCC from 50,728 to 50,732 bytes. Only Clang completed emulator validation on that snapshot. GCC exceeded the 50,688-byte migration limit by 40 bytes before the changes and 44 bytes afterward.
+
+See [OpenFYT vs. stock L6315](../../docs/l6315-comparison.md) for the two NOR E60 baselines, migration rules and emulator results.
+
+### Experimental FYT L6315 support
+
+- Fixed long holds registering as short presses on release with all 24 slots populated. The controller reuses the previous match only for identical six-channel readings and invalidates it on settings writes. Debounce, repeat and hold timers still run every tick.
+- The [stock comparison test](tests/l6315_parity_test.py) now uses the default 6,000 instructions/ms and checks timestamps, duplicate events and release behavior. OpenFYT emitted the two hold events at 2,038 and 5,038 ms. The November 2022 stock image took 2,064 and 5,074 ms. The March 2025 image took 2,064 and 5,064 ms. All three passed the 24-key, pending-suspend and completed-suspend checks. Migration passed from both stock versions. Native coverage includes moving between keys, a near tie and clearing a held key.
+- Shared the fixed action and mode table, simplified settings import and tuned Clang inlining for L6315. The full NOR E60 image uses 50,548 bytes, down 28 bytes from the previous 50,576-byte build. That leaves 140 bytes below the 50,688-byte migration-safe limit. No features were disabled. The match cache uses six bytes in RAM.
+
+- Passed the L6315 build flag to the controller core. Under normal conditions the MCU now confirms ignition loss and drops PC14 after about 600 ms. PC13 goes dark about 500 ms later, including with `0C 0F 01` enabled. PC15 starts low on cold boot. Wake retains the existing fan-on behavior.
+- L6315 ignores `32`, `06 23` through `06 26` and `C6` without changing settings. The 2022 stock image gave no reply to these commands. Its internal writes remain unconfirmed.
+- Guarded steering-key hold timing against unsupported mode values on both platforms.
+- Added host and emulator regression checks for the platform differences. The L6315 image passed packaging, supply and ignition checks, and the L7870 supply regression passed. No physical unit was tested.
+- Implemented L6315 learning, listing and clearing for 24 fixed steering functions, including 11 Android actions. The last six keys occupy a new 36-byte settings tail. Older OpenFYT records retain their field offsets.
+- Added read-only migration from the 112-value NOR E60 stock layout. Emulator checks used the November 2022 and March 2025 stock images to save a learned key before handing flash to OpenFYT.
+- Ignition return now cycles host power for five seconds during suspend negotiation. After completed suspend it restores the power key after about one second and the host supply about 200 ms later. Parked serial wake and deep-off behavior are unchanged. See [the emulator comparison](tests/l6315_parity_test.py).
+
+### Performance and build
+- Added an optional `OPENFYT_OBJECT_CACHE` object cache for repeated firmware builds. The key includes compiler identity, flags, defines, source bytes and every firmware/runtime header; variant-specific version fields go only to `image.c`, and the platform definition is shared by all translation units because it affects the settings layout. Cached and uncached feature builds are byte-identical. `.github/scripts/package-mcu.sh` now uses the cache for all 16 platform/branch/camera archives.
+- `source_time()` no longer repeats Git/source-stat work inside one process, and CRC-32 checks no longer join two image slices. `bench.py inspect-update` reads the input once. CAN JSONL inspection and replay iterate lines instead of copying the full file into memory.
+- Stock L7870 builds with a three-start limit now prefer Arm GCC 16.2.0 when available. Clang remains the fallback. Use `--compiler` or `OPENFYT_COMPILER` to override the selection.
+- Shared CAN validation and decoding, sorted linker sections by alignment to reduce padding, and tuned GCC flags for power, board and audio code. With LLD 23.1.8, the NOR standard-camera GCC image uses 49,732 bytes by default and 49,860 bytes with TV IR, leaving 1,468 and 1,340 bytes free respectively.
+- CI caps both stock configurations at 50,176 bytes with GCC and Clang. The 1 KiB margin includes the 512-byte legacy settings page. See the [compiler benchmarks](../../docs/flash-budget.md#stock-fyt-mainserver-toolchain-comparison).
+- All 28 host tests passed. Both GCC images passed seven board simulations each, including sleep and wake, UART and high-speed CAN reception. The command tests check the feature mask, TV IR setting and absence of the optional DSP heartbeat on stock builds.
+- Shared the frame checksum loop, compacted source-key translation and PWM updates, and kept mute assertions before amplifier transitions and releases after them. Timestamp offsets now follow the compiled layout.
+- Skip programming identical current settings after an exact word comparison. Foreign and fallback records still follow migration and recovery rules.
+- The flash-budget CTest now checks the success marker left by the ALL-target checker, so CI does not parse the same ELF twice.
+
+### Deliberately deferred
+- Safe identical code folding saved no flash in either stock configuration. Link-time optimization increased image size. Both remain disabled.
+- Physical 921600-baud TX, erase-stall, PA14 and IR timing remain hardware-dependent.
+
+### Added
+- Stock 2026.07.21 compatibility: `01 AA 63` and `01 AA 90` ready-gate handling (`AA90` resets state and drives PA13 with a 25 s timer); source-dependent translation for the full 142-record `0x0800C814` host-key table (34 group-00 + all 108 key-group records in groups `01 01`–`01 04` and `01 0A`), including the Bluetooth-music play/pause toggle, the two-frame DVD sequence for code `0x54` (`01 01 20 25` then `01 A1 02 2C`) and reverse drop; 10 ms PF6/PF7 scan with about 400 ms on / 1.1 s off debounce and immediate state-change reports; source change clears A1/A2 host silence, sends `01 00 00 05`, and applies the stock source-change mute without truncating a stronger timer. DVD sends exactly eleven periodic `01 A1 50 05` notices.
+- Stock internal state handlers implemented: `0x30` (only on argument change), `74` subcommands 1–8, `E4 CC`/`CD`/`CE`/`CF`, `0B 00`–`02`, `AA 5A`/`5B`/`5C`, `AA 72`/`91`/`92`, non-telemetry `AA 55`, the `01 56 AA`/`55`/`11`/`12` handshake state, and `01 00 5A`/`5B`; `AA 63`/`AA 90` ready-gate handling and the documented PA13/timer side effects are reproduced, while host-visible effects beyond that state remain unverified.
+- Raw `0x67` accepts and echoes the full 24-bit stock field and remains RAM-only; zero uses the 38400 hardware fallback and unsupported values can disrupt USART2 until reset. OpenFYT's persisted F5 auto-baud setting is restored separately. `0x0D` accepts any six bytes and normalizes only at rollover; panel schedule `97` persists in settings key 0 bit 5 across reset; the post-update reset after `F4 = 0xA9` restores the chunk-A stock fields (key 0 bit 2, second flags byte `0x20`, tuple `02 00 00 FF`, threshold zero) before import; a `7F` off-state delay is consumed by the next ignition-off; the stock sleep-loop low-PA3 majority wake and boot-wide 4320-minute parked checks are implemented.
+
+### Changed
+- L7870 now defaults to stock FYT MainServer with hardware DSP audio, three amplifier starts per 60 seconds and 30 seconds of additional backoff. Enable the TV tuner encoder with `--tv-ir`. Use `--dsp-gate` only with a compatible OpenFYT MainServer that sends readiness messages. Without those messages, a gated build keeps the amplifier muted.
+- **Flash layout changed:** the application region is now `0x08002000`–`0x0800E7FF` (50 KiB; app/update limit `0xC800` = 51,200 bytes). Normal `build.py` releases use `BUDGET = 0xC600` (50,688 bytes) so the surviving old settings page at `0x0800E600` remains intact. Images that exceed 50,688 bytes with an explicit larger limit cannot recover that page. The OpenFYT settings log moved from 4 to 2 pages at `0x0800E800`–`0x0800EBFF`; the trial log moved from 4 to 2 pages at `0x0800EC00`–`0x0800EFFF`; stock settings at `0x0800F000`–`0x0800FFFF` are never written. First boot recovers E600 when present, which can lag the newest pre-update settings by one to three saves. Overlapping old trial pages are erased and their markers retired before a matching image ID can be adopted. Companion hard-blocks a full-region optional image on installed mcu-v0.6.0/0.6.1.
+- Silent-host retry while ignition is on now works while the trial link is unproven, up to 10 cycles with stock spacing; the ignition-off battery-protection difference is kept.
+- OpenFYT preserves the normal 4 s ready-host save cadence, with bounded earlier flushes for urgent power-down and bootloader hand-over. Transient failures use backoff and persistent incompatible-page failures do not repeatedly erase flash. `0x32` accepts multi-pair modes, forces key 0 to mode 2, accepts any mode byte for keys 1–17, and keeps the bulk `0x33` list to modes below 7.
+- Trial retry timing is 2 minutes (8 × 15 s slices) on each later hand-over. The host key-table count is corrected to 142 records (34 group-00 + 108 key-group), with documentation fixes for PF6/PF7, `0x0D`, `97`, save timing, baud range and watchdog wording (stock already has the IWDG; OpenFYT adds bounded waits and recovery).
+
+### Fixed
+- Host keys now translate for DVD, radio, Bluetooth phone, Bluetooth music and audio-player host-UART sources. The 23-code stock TV/tuner PA11 alternate-infrared encoder is available in the explicit full-region `--tv-ir` build. The earlier `01 01 28` standby `5A` response was removed after a clean stock probe showed no response. The ready gate clears after AA63/AA90 and reopens on a valid running-state `01 00 00`; host silence is reset across source and power transitions with its stronger causes preserved; panel `97` survives reset; `0x0D` keeps stock's unvalidated fields; and the `0x67`, PF6/PF7, `7F`, `74`/`E4`/`0B`/`AA5x`/`01 56`/`5A`/`5B` paths have focused regressions.
+
+## [mcu-v0.6.2] - 2026-12-31
+
+### Added
+- **Optional MainServer DSP readiness gate (`--dsp-gate`):** Adds the volatile `F1 7D` hold/release/status protocol, feature bit `24` in `F4 02`, and DSP state in F2 `mute_more` bits `4..5` (held/off, settling or preamp wait, ready, route lost). Only a matching `op 1` release renews the heartbeat; `op 2` status is read-only. Rejected routes expire after 1.5 s, and the ordered sequence includes 100 ms preamp mute, 300 ms amplifier stabilization, 100 ms route settling and at least 150 ms mute lead before shutdown. See [the protocol](../../docs/protocol.md#f1-7d-optional-mainserver-dsp-readiness-gate).
+- **FYT thermal and heartbeat telemetry:** `01 7D <temp_c>` reports SoC temperature silently into the existing freshness/overtemp/fan logic, `7C <level>` requests the manual fan output, and the explicit GM61/158 heartbeat telemetry modes extend `F0` with standard and reduced-rate diagnostics. See [the protocol](../../docs/protocol.md).
+- **Amplifier cycling protection build options:** `build.py` accepts `--amp-cycle-max`, `--amp-cycle-window-ms` and `--amp-cycle-backoff-ms`. CI now builds and budget-checks both `--dsp-gate` and cycling-protection variants, with dedicated DSP-gate tests and real amplifier-cycle tests.
+
+### Fixed
+- **Amplifier sequencing and DSP gate hardening:** Board pin writes assert PB6/PA13 mutes before changing PB13 and release them afterward. Supply/ADC faults use the configured mute-and-hold path, keep PB6 muted, and require the host to re-arm the amplifier session. Same-tick source changes are reconciled before a DSP release acknowledgement, and status-only polling can no longer mask a missing route heartbeat.
+- **Bench and CLI audio safety:** `control.py audio-test` refuses a moving vehicle reported by `F5 00` unless `--bench` is given; `audio-config` preserves retired gain fields in backups but rejects editing them because they no longer affect audio.
+- **Pin-role documentation:** Clarifies that PF0/PF1 are the LCD panel AVDD supply, PB4 is VCOM, and PF6/PF7 are active-low indicator inputs as labeled by vendor software, not board-measured audio controls.
+
+### Changed
+- Firmware release version bumped to `0.6.2`. Clang builds measure 47,604 B default, 47,964 B with amplifier cycling protection, and 48,120 B with the DSP gate.
+
 ## [mcu-v0.6.1] - 2026-12-30
 
 ### Fixed
@@ -22,7 +113,6 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 - **Linux build and CI guards:** Renamed `app/features.h` to `parts.h` for Linux/glibc compatibility, pinned Clang 23 in CI, added `.github/workflows/check_flash_budget.py` for flash/RAM budget enforcement, and added `tests/audio_conformance_test.py` (with lazy emulator rig import so host-only CI runs without `unicorn`).
 
 ### Power management and audio
-- **DSP readiness gate and amplifier sequencing hardening:** `--dsp-gate` builds now advertise feature bit `24`, report held/settling/ready/route-lost state in F2 `mute_more` bits `4..5`, treat `F1 7D` op `02` as read-only, reconcile same-tick source changes before acknowledging release, expire uncommitted routes after 1.5 s, and pass the normal mute/amp hold path to the host re-arm after a supply/ADC fault. Board pin writes assert PB6/PA13 mutes before PB13 and release them after; the optional amplifier cycling protection is exposed through `build.py` flags; `--dsp-gate` and cycling builds are checked in CI.
 - Centralized host lifecycle in `HostPhase` (`HOST_OFF`..`HOST_SUSPENDING`), unified wake authorization (`wake_authorize`), added `EVT_CLOCK_GAP` (22) and `clock_gaps`/`host_arm_faults` telemetry, enforced the shutdown deadline across power events (including `01 7F` host-grace protection), and ignored suspend replies outside the expected phase. Power diagnostics now report the reason for each transition consistently and emit `EVT_DEEP` once per actual deep cut.
 - **Settings-save supply gate:** Before requesting a flash save, `core_can_save()` now requires the running supply not to be in the low state, no ADC fault or failed fresh scan, the EMA-filtered supply reading (`adc_filt`) at or above the recovery threshold `low_on` (default ADC 70, about 6.2 V by the 136-counts-at-12 V estimate; or the calibrated `low_rec_mv` limit), and a supply sample no older than 10 ms. This is a software guard on flash writes, not a measurement of power or current; it is not a 12 V / 2 A threshold.
 - **Settings storage and idle filters:** Cached the 4-page settings survey in `store.c` (reducing flash reads per save from >400 to ~189), flushed dirty settings before sleep transitions, skipped non-critical `settle()` filters while resting, and added opt-in `POLICY_HOST_PROMPT` (`0x80`).
@@ -43,7 +133,7 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 
 ### Added
-- **Experimental build for `L6315` (UIS7862, TS10) units with the `N32G031`:** `build.py --platform L6315`, emulator only. It adds that original's cut-off at a high supply, skips the settings import, and writes `mcuall6315.bin`. Steering keys do not work with that unit's Android app yet. See the [user guide](../../docs/user-guide.md#l6315-head-units-uis7862-ts10).
+- **Experimental build for `L6315` (UIS7862, TS10) units with the `N32G031`:** `build.py --platform L6315`, emulator only. It adds that original's cut-off at a high supply, skips the settings import, and writes `mcuall6315.bin`. Steering keys do not work with that unit's Android app yet. See the [user guide](../../docs/user-guide.md#l6315-head-units-fyt-uis7862).
 - `bench.py` reads `mcuall6315.bin`, checks sticks for `lsec6315update`, and refuses to stamp a build with an original of the other platform.
 
 ### Closer to the stock 2026.07.21 firmware (host tests and emulator only, never run on a unit)

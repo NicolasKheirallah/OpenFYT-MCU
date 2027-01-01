@@ -187,6 +187,7 @@ static const char *execute(Run *r, char **word, unsigned count, bool *held) {
         *held=r->core.out.vcom==n; return 0;
     }
     if(!strcmp(what,"supply") && count==3) { if(!value(word[2],10,255,&n)) return "0 to 255"; r->in.supply=(uint8_t)n; r->in.supply_sampled=true; return 0; }
+    if(!strcmp(what,"host_armed") && count==3) return flag(word[2],&r->in.host_armed) ? 0 : "on or off";
     if(!strcmp(what,"bus_wake") && count==3) return flag(word[2],&r->in.bus_wake) ? 0 : "on or off";
     if(!strcmp(what,"expect") && count==4 && !strcmp(word[2],"ipm")) {
         for(unsigned i=0;i<sizeof ipm_names/sizeof *ipm_names;++i)

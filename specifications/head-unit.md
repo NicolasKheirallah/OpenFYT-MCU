@@ -12,7 +12,7 @@ Related public **FYT 6315 (UIS7862)** material, used only as cross-platform cont
 |---|---|---|
 | PB12, PB2 | Ignition and reverse inputs | Active low. The ignition counts as on after 20 ms, and as off at the first one-second tick that is at least 0.5 s after the loss. Reverse: 5 ms |
 | PB11 | Parking-light (illumination) input | Active low. Lights PC13 and the buttons, off 0.9 s after release. Reports `01 00 13 00` on and `01 00 12 00` off |
-| PF6, PF7 | Left/right indicator inputs (vendor service label) | Active low, input-only with internal pull-up (LQFP48 pins 35/36). Stock firmware debounces about 400 ms on and 1.1 s off, rechecks both-low for ~30 ms as hazard, emits `01 00 17 n` on change and then about once per second: `00` none, `01` left (PF6), `03` right (PF7), `05` both (the service shows hazard lights). The vendor service consumes this report only when platform/camera conditions are active and uses it for turn-camera views, not audio. Separate from CAN data: CAN decoders can set the same camera state directly via IPC `1049[11]` (for example Raise GM61 uses CAN `2E 7D 01` -> `1049[11]`/`0x4F13`), and a harness may leave PF6/PF7 unwired. OpenFYT currently reports raw sampled PF6/PF7 once per second; stock transient debounce timing is not reproduced yet |
+| PF6, PF7 | Left/right indicator inputs (vendor service label) | Active low, input-only with internal pull-up (LQFP48 pins 35/36). Scanned every 10 ms and debounced about 400 ms on and 1.1 s off; both-low is rechecked for ~30 ms as hazard. Emits `01 00 17 n` immediately on a debounced change and then about once per second: `00` none, `01` left (PF6), `03` right (PF7), `05` both (the service shows hazard lights). OpenFYT implements the same scan, debounce, hazard check and report timing. The vendor service consumes this report only when platform/camera conditions are active and uses it for turn-camera views, not audio. Separate from CAN data: CAN decoders can set the same camera state directly via IPC `1049[11]` (for example Raise GM61 uses CAN `2E 7D 01` -> `1049[11]`/`0x4F13`), and a harness may leave PF6/PF7 unwired; wiring is not measured on a board |
 | PA1, PA3 | Supply and light level | Low below 64 of 255 for 0.5 s. Normal again from 70 for 1.2 s |
 | PA0, PA2 | Panel key ladders | A few counts of noise are ignored |
 | PA4 | Rotary knob level | Four levels |
@@ -29,7 +29,7 @@ Related public **FYT 6315 (UIS7862)** material, used only as cross-platform cont
 | PA13 | Audio mute, high is silent. Shared with the debug port | Stays a debug pin for the first 10 s |
 | PB7, PB13 | Antenna supply, amplifier enable | Active high. Follow saved settings |
 | PB10 | Handbrake input | High is on, 50 ms. Pulled up, so an open line reads as on |
-| USART2 | Vehicle adapter | 1200 to 230400 (default 38400), set by the host |
+| USART2 | Vehicle adapter | Stock `67 a b c` accepts and echoes any 24-bit field 0..0xFFFFFF and keeps it in RAM only. OpenFYT substitutes 38400 when the hardware value is zero and supports reliable `F5` configuration only from 1200..921600; auto-baud is separate |
 
 ## Pin-role evidence chain
 
@@ -46,15 +46,15 @@ Checked on 2026-12-31 against the stock `Stm32ud.bin` (2026.07.21, application l
 ## Power
 
 1. Supply on, 1 s later host power, 0.8 s later running.
-2. A host that never reports within 7.1 s is power-cycled, at most 10 times.
+2. A host that never reports within 7.1 s is power-cycled, at most 10 times while ignition is on (including while a new image's trial link is not yet proven). With ignition off, a silent host is switched fully off instead (see [deliberate differences](#deliberate-differences)).
 3. Ignition off for 30 s: ask the host to suspend, then two confirmations, then sleep. After 2 minutes the supply goes off too.
 4. Ignition on: power key pulse and back to running.
 5. `06 20 n` arms a heartbeat. If the host does not repeat it within n seconds it is power-cycled. `FF` leaves the timer alone. Ignition off disarms it.
-6. `7F hi lo` with the ignition on sets the delay of step 3 in minutes, for the next ignition-off only. Received with the ignition already off and `hi` zero, it means suspend in about 1.5 s.
+6. `7F hi lo` with the ignition on sets the delay of step 3 in minutes, for the next ignition-off only; stock stores it as 16-bit minutes and multiplies into a 16-bit second counter, so values above 1092 minutes wrap. Received with the ignition already off and `hi` zero, it means suspend in about 1.5 s without changing the stored delay (the shutdown sequence repeats `01 00 00 00`). Received with the ignition already off and `hi` nonzero, it still stores the value for the next ignition-off.
 7. Low supply turns off panel and sound and holds back flash writes.
 8. The panel line goes off 1.1 s after ignition loss is recognized, even if the ignition returns in between.
 9. Asleep, OpenFYT runs from the internal 8 MHz clock with the PLL and UARTs off. It halts between ticks, waking the ADC briefly for PA3 and any configured PA1 checks. Sleep current is unmeasured.
-10. During suspend with PB14 high, 48 consecutive PA3 samples below 114 at 100 ms intervals arm PA10. Seven falling edges request a wake without ACC. A failed PA3 conversion disables this path for that sleep. The eleventh host wake request while parked cuts PB14. Ignition return resets the count.
+10. During suspend with PB14 high, 48 consecutive PA3 samples below 114 at 100 ms intervals arm PA10. Seven falling edges request a wake without ACC. A failed PA3 conversion disables this path for that sleep. The eleventh host wake request while parked cuts PB14. Ignition return resets the count. Stock's extra sleep-loop counters are also implemented: a 2501-tick (about 25 s) low-PA3 majority counter requests a host wake, and 4320 parked minutes (72 h) end the scheduled sleep early.
 11. After a PA10 wake, PC14 rises and the host link accepts `01 AA 60` and settings. OpenFYT ignores `01 00 00`, `01 00 1C`, `01 00 97` and `01 00 C7` until about 1.25 s after ignition returns, and starts that wait again if the supply is low. [Stock does the same in two stages](../docs/comparison.md#sleep-checks-against-20260721).
 
 ### Sound and amplifier timing
@@ -96,6 +96,8 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `01 AA 60` | Host is up | `01 00 89 60` |
 | `01 AA 5F`, `61`, `62` | Suspend agreed, confirmed, finished | Agreement or ignition return while awaiting agreement sends `01 FC CF 01` then `01 00 89 54`. Request timeout sends `01 FC CF 00` |
 | `01 AA 5D`, `70` | Power-cycle the host | |
+| `01 AA 63` | Clears the host-ready gate (`0x20000C7E`) and handshake state | No immediate reply. Gated `01 00`, steering, IR and similar commands are ignored until `01 00 00` reopens the gate |
+| `01 AA 90` | Clears the ready gate, resets chunk-A/B settings to defaults and drives PA13 high with a 25 s (`0xFA` × 100 ms) timer | No immediate reply. Follow with `01 00 00` while running and re-read the full state before gated commands; the reset is persisted by the normal save path |
 | `01 00 00` | Send full state | All settings and inputs |
 | `01 00 01` | Soft off | |
 | `01 AA 56` | Host is up, and ends a mute by the user | `01 00 89 56` |
@@ -103,7 +105,7 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `01 00 05`, `06`, `52` | Black screen on or off, black screen off, beep. The service's name for `05`. The MCU mutes PB6 with it | `01 00 00 02` on, `03` off, `01 00 31 00` beep |
 | `01 00 53`, `54` | Key beep off, on | `01 00 30 n` |
 | `01 00 56`, `57`, `62`, `63` | Amplifier off, on, antenna off, on | `01 00 56 n`, `01 00 62 n` |
-| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes. While the source is DVD (`00`), `01 A1 50 05` after 1.3 s and then each second, until another source, standby, soft off or ignition off |
+| `01 00 10`–`2C` | Audio source | `01 00 04 n`, only when it changes. While the source is DVD (`00`), eleven `01 A1 50 05` notices: the first after about 1.3 s, then one per second |
 | `01 09 n` | Send infrared code n | |
 | `01 00 76`, `77` | Send a fixed infrared code | `01 00 79 00`, `01` |
 | `E6 x x y y` | Send a screen position (x to 800, y to 480, one above 100) as infrared. Not during soft off | |
@@ -114,7 +116,7 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `01 10 50`, `51` | Steering option off, on. Saved. A learned key turns it off | `01 10 50 n` and the key list |
 | `01 10 01`, `00`, `02` | Learn steering keys, stop, clear | Levels every 100 ms |
 | `35 k` | Store the held key as k (0 to 17) | `36 k level` |
-| `32 k m` | Key mode: 0 press, 1 repeat, 2 to 6 long press | `33 k m` |
+| `32 k m ...` | Key mode: 0 press, 1 repeat, 2 to 6 long press. Key 0 is forced to mode 2 whatever byte is sent; keys 1 to 17 accept any mode byte 0 to 255 (names exist only for 0–6). Multiple pairs are accepted in one frame; on stock an odd trailing key reads the following RX byte as its mode | `33 k m` immediately for each valid key 0 to 17. The bulk `33` list reports only modes below 7 |
 | `C1`, `C2`, `C5`, `C6` | Panel key learning, key id, read and write table | `C3`, `C5` |
 | `0B 03 n`, `0B 05 n` | LCD panel VCOM 0 to 100, AVDD 0 to 3. The two sliders of the vendor's factory menu. A wrong value can spoil the picture | `0B 04 n`, `0B 06 n` |
 | `7E 00 hi lo` | Shutdown delay in seconds, big-endian. An ignition loss counts at the first one-second tick after this time. PB6 and PC13 stay on and ignition on is reported meanwhile. PA13 mutes for the last 4 s, so at once with a delay of 4 s or less, and returns 3.9 s after the line does. Low-supply protection stays active | `7E 02 hi lo` |
@@ -124,7 +126,7 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `0C 0F 01`, or `01 00 DC` (`DB` clears it) | PB11, `97`, reverse, the camera and soft off no longer switch PC13. It is on after power-up and wake, `C7` and `C6` switch it, and losing the ignition or supply still turns it off | Echo |
 | `06 23`–`26` | Start hour, start minute, end hour, end minute for `97`. Default 19:00 through 06:59 | Echo |
 | `0A`, `61`, `B6` | Stored for the host and echoed. `0A` bit 3 is a sound option, bit 6 selects suspend, see below. `61 a b` is the CAN protocol and its trim level. `B6` is the ambient light. Only bit 6 changes what the MCU does | Echo |
-| `67 a b c`, `E9 …` | Adapter baud rate, data to the adapter | `67`, received data as `E9` |
+| `67 a b c`, `E9 …` | Stock-compatible 24-bit adapter baud field, always echoed and RAM only. Zero selects OpenFYT's 38400 hardware fallback; other values outside 1200..921600 can disrupt the adapter link until reset. `E9` is data to the adapter | `67 a b c` echo, received data as `E9` |
 | `7C n`, `7F hi lo` | Fan, suspend delay, see Power | |
 | `EB 00 01` | Hand over to the resident bootloader | |
 | `F0` | Health report. **Not an original command** | `F0 01` cause, storage, power, starts (2), faults (2), free stack (2), uptime (4), dropped (2), damaged (2), trial (4) |
@@ -133,7 +135,9 @@ Only the ignition wakes it. Reverse, supply changes and serial traffic do not. I
 | `F3` | Crash (`PC`, `LR`) and 24-entry event black-box log. **Not original** | `F3 01` + `PC` (4), `LR` (4), `bus_err` (2), count, events |
 | `F4` | Maintenance `01`–`0C`, see [the protocol](../docs/protocol.md). **Not original** | `F4` + sub-command + result |
 
-Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` (year, month, day, hour, minute, second) sets a clock, which the original uses for the time window of `97`. OpenFYT counts the time of day from it in every power state and uses it for the night settings and for the time window of `97`.
+Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are reported as `34 k 1` (short), `34 k 2` (long), or `34 k 3` (double-click when enabled via `F1`). `0D` (year, month, day, hour, minute, second) sets a clock. Stock accepts any six bytes with no field validation (short frames reuse RX-buffer bytes) and normalizes fields only through its rollover tick; it sends `0D` once after a host power-cycle, just before `01 00 96 n`, and the date does not advance at midnight. OpenFYT accepts the same unvalidated six bytes, counts the time of day from it in every power state and uses it for the night settings and for the time window of `97`.
+
+OpenFYT also implements the stock internal state and flag commands that have no immediate host reply: `01 00 5A`/`5B` update the stock flag bytes, `01 37 n` stores the stock `B86` value, the `01 56 AA`/`55`/`11`/`12` handshake state advances the ready handshake, `AA 5A`/`5B`/`5C` steps its state, non-telemetry `AA 55` resets the telemetry handshake counters, `AA 72` drives a 4 s PA13 pulse, `AA 91`/`92` update stock flags and the 1 s PA13 timer when ready, `0B 00`/`01`/`02` update the stock audio/amplifier flags, and `30` acts only when its argument changes. `74` and `E4` implement the stock player/timer state handlers (including the PA13 timer arm paths); their downstream host-visible effects beyond that state remain unverified.
 
 ## Sound, antenna, amplifier and handbrake
 
@@ -149,7 +153,7 @@ Bit 6 of `0A` selects suspend. Clear, it selects full power-off. Keys are report
 - The mute line goes high at once when the ignition or supply drops, on soft off and when the host's power is cut. It goes low 3 s after the host asks for the full state, unless the host wants silence. A dip too short to count heals after 3.9 s. One under 5 ms is ignored (original: under 4 ms).
 - A supply that counted as low, even briefly, stays low for at least 1.1 s and then needs 1.2 s to recover.
 - `01 AA 71` silences both mute lines at once. They lift by themselves, PB6 after 2.9 s, on `01 AA 60` or on a state request, PA13 after 5 s.
-- A saved amplifier request takes effect 6.5 s after the first full-state query with power up. Under stock timing a new `57` at or after 4.5 s can start it immediately. With an explicit start or warm delay, even a configured 6.5 s, the entire delay applies. Repeated state queries do not restart the wait. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle. A command that arrives while power is going is saved but does not start it.
+- The default saved amplifier delay is 6.5 s from the first full-state query on cold start. On L7870 after retained suspend, PB13 rises on the seventh one-second report tick after that query. Under stock timing a new `57` at or after 4.5 s can start it immediately. With an explicit start or warm delay, even a configured 6.5 s, the entire delay applies. Repeated state queries do not restart the wait. It goes off about 0.1 s after the ignition is lost, and at once on soft off or before a power cycle. A command that arrives while power is going is saved but does not start it.
 - Optional `--dsp-gate` firmware adds a volatile MainServer interlock: PB6 stays muted and PB13 stays low until a matching `F1 7D` release heartbeat exists. Status-only polls do not renew the heartbeat; a source change has a 1.5 s route grace. F2 `mute_more` bits 4..5 expose the gate state and F4 02 bit 24 advertises the build. See [the protocol](../docs/protocol.md#f1-7d-optional-mainserver-dsp-readiness-gate).
 - The board writes mute assertions before PB13 and mute releases after PB13: PB6 low and PA13 high precede amplifier changes; PB6 high and PA13 low follow them. A supply/ADC fault uses the configured mute lead and keeps PB6 muted until the host re-arms the session.
 - The antenna comes on once the host has asked for the full state, returns with the panel and goes off 3 s after the ignition or supply is lost.
@@ -170,7 +174,7 @@ Observed with the original 2026.07.21 build. The names are those of the vendor's
 - `01 00 05` (black screen) toggles the mute on PB6 and `01 00 06` lifts it. A sign of life from the host (`01 AA 60`) does not lift it. Neither command moves PA13.
 - A mute by the user is lifted for reverse, reported with `01 00 00 03`, and returns after it with `02`. In reverse `05` and `06` only drop a mute that would return. With OpenFYT's mute in reverse switched on, the mute stays.
 - A beep (`01 00 52`) within 0.1 s of the last one is ignored without an answer. Unlike the original, `53` also stops a beep that is sounding.
-- `76 n` silences PA13 for 10 ms plus 100 ms for each step above 1. `30` lifts it. Neither ends a silence set with `A2`.
+- `76 n` drives PA13 high and holds it for `max(existing, n)` 100 ms ticks; `76 0` still asserts it for one tick when no timer is running. Neither ends a silence set with `A2`. `30` acts only when its argument changes and does not release a `76` hold in the stock-compatible path.
 
 ### Sound source
 
@@ -211,7 +215,7 @@ Source codes are hexadecimal. The names are those in the vendor service's own ta
 | `01 00 C5`, `C4` | Camera on, off | `01 00 23 03`, `01 00 23 02` |
 
 - Unless `0C 0F 01` is set, camera changes reapply and report the lighting request from PB11 or the schedule.
-- With `97`, PC13 follows the window and ignores PB11. The clock starts at 00:00 until the host sends `0D`. The mode survives soft off, host power cycles and sleep. Only `96` or a restart of this controller ends that.
+- With `97`, PC13 follows the window and ignores PB11. The clock starts at 00:00 until the host sends `0D`. Stock stores the mode in settings key 0 bit 5, so it survives soft off, host power cycles, sleep and MCU resets and is restored as `01 00 96 n` in the full state. Only `96` or a settings reset ends it.
 - Without `97` the panel goes dark 1 s after a soft off or power-cycle request, together with the shutdown.
 - With the ignition or supply lost, a panel the host lit goes dark 1.1 s after the loss counts and returns with the power.
 - The source and standby are kept over ignition off, suspend, soft off and a host power cycle. Standby is reported as held (`01 00 00 11`) when the panel goes dark and resumed (`01 00 00 10`) when it returns. In the state report `01 00 00 10` then stands in for `01 00 04 n`.
@@ -227,7 +231,7 @@ Observed in the machine model with the original 2026.07.21 build. Not measured o
 
 | Kept | Until |
 |---|---|
-| Settings, which are saved about 2 s after the last change | Overwritten. Survives power loss |
+| Stock settings: saved 4–5 s after the last change while the host is ready, immediately while the host is uninitialized or updating (`0x080036A4`–`0x080036EA`, `0x0800372A`–`0x08003750`). OpenFYT's own log uses a 4 s ready-host debounce, bounded urgent hand-over/power-down flushes and backoff after flash failures, all behind the supply/PVD gates | Overwritten. Survives power loss |
 | Start and fault counts, failure streak | Power loss of the controller. The streak ends after 30 s of running |
 
 Everything else starts new: power state, learning, queues, uptime, damaged and dropped counts. The host is power-cycled.
@@ -237,21 +241,17 @@ Everything else starts new: power state, learning, queues, uptime, damaged and d
 | Original | Replacement | Reason |
 |---|---|---|
 | Keeps power-cycling a host that never answers with the ignition off | Switches fully off | Battery drain |
-| Ignores a repeated state request | Answers it | A restarted host needs the state |
-| Sends its clock once after a full power cycle of the host | Sends none | No clock is kept |
-| Keeps the DVD source over an ignition cycle and resumes its notice | Waits for the host to choose it again | The source is forgotten with the host |
-| With the DVD source, sends `01 A1 02 5A` at soft off and ignition off, and mutes again on a second `01 00 00` | Neither | Not worth copying |
 | A short `C6` write stores whatever follows the frame in memory | Missing bytes read as zero | The leftover is not defined |
-| Retries a silent host up to 3 s later each time | Same number of retries, sooner | Not worth copying |
-| Amplifier on 6 to 7 s after the state request | Always 6.5 s | The spread comes from the original's own timer |
+| Source `0x11` routes 23 TV/tuner keys through a dedicated `0xEA01` PA11 infrared encoder | Included in the migration-safe default | Numeric keys wait 200 ms |
+| Amplifier on 6 to 7 s after the state request | 6.5 s on cold start, 6–7 s after retained wake | The report clock determines the retained-wake delay |
 | Just after a start, a short ignition loss keeps the sound off for up to 7.1 s | Sound returns with the panel, as it does later on | No benefit in copying |
 | First infrared code after a start has no leading edge | Has one | The receiver would miss it |
-| Settings in its own area | `0x0800E000`–`0x0800E7FF`, never touches the original's; imports original settings once from `0x0800F000` when blank | Going back keeps the original settings, and first boot preserves learned keys |
+| Settings in its own area | `0x08002000`–`0x0800E7FF` application (50 KiB), settings log 2 pages at `0x0800E800`–`0x0800EBFF`, trial log 2 pages at `0x0800EC00`–`0x0800EFFF`; never touches the original's `0x0800F000`–`0x0800FFFF`; imports original settings once from `0x0800F000` when blank | Going back keeps the original settings. A new install preserves learned keys by import. An upgrade from the earlier 4+4 layout recovers the one old page that survives the update, which may lag the newest settings by one to three saves |
 | No start-up image check | Verifies CRC-32 (`image_check`) on every boot and hands over to the bootloader if damaged | Catches truncated or corrupted flashes before driving outputs |
-| No trial mode | New image must prove a working host link within 5 min (2 min on retry), logged in `0x0800E800`–`0x0800EFFF`, or it hands over to the bootloader | Prevents a silent or incompatible image from stranding the unit without SWD |
+| No trial mode | New image must prove a working host link within 5 min on first start; each retry after a hand-over gets 2 min (8 × 15 s slices), logged in the 2 trial pages at `0x0800EC00`–`0x0800EFFF`, or it hands over to the bootloader | Prevents a silent or incompatible image from stranding the unit without SWD |
 | No recovery from an image that keeps failing | Eight failures in a row start the bootloader | Recovery without a debug probe |
 
-A frame that does not fit the transmit buffer is dropped whole and counted. Waits are finite. Fault, hang and unexpected interrupt all end in a reset within about 5 s, which power-cycles the host.
+A frame that does not fit the transmit buffer is dropped whole and counted. Stock already starts and feeds the IWDG; OpenFYT adds bounded waits and recovery, so fault, hang and unexpected interrupt all end in a reset within about 5 s, which power-cycles the host.
 
 ## Only a unit can tell
 

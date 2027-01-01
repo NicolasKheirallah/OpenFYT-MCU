@@ -32,11 +32,15 @@ final class Wk2Observations {
         int max;
         switch (code) {
             case 197: max = 0xFFFFFF; break;
-            case 195: case 196: case 227: case 369: case 388: max = 65535; break;
+            case 195: case 196: case 369: case 388: max = 65535; break;
             case 490: max = 255; break;
             default: max = 1;
         }
-        if (value < 0 || value > max) return;
+        if (code == 227) {
+            if (value < Short.MIN_VALUE || value > Short.MAX_VALUE) return;
+        } else if (value < 0 || value > max) {
+            return;
+        }
         int i = Arrays.binarySearch(CODES, code);
         if (i < 0) return;
         callbacks[i]++;

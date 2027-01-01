@@ -16,7 +16,7 @@ from pathlib import Path
 AUDIO_PINS = {'A13', 'B6', 'B13', 'F0', 'F1', 'A12'}
 AUDIO_FRAME = re.compile(r'^(?:0100(?:00(?:02|03|04|05|10|11)|(?:04|10|30|56|fd)..)|01011000|01a1025a|0b06..)$')
 
-# Repeated by either firmware without any stimulus. Compared separately by 'idle'.
+# Repeated without stimulus. Compare these separately from solicited replies.
 PERIODIC = re.compile(r'^(010000(01|20|21|22|31|32)|01001700|01008800|010005f2|0100d1..|0100d2..|'
                       r'01000601|0a..0000|01012101|01002302|01000406)$')
 
@@ -364,8 +364,6 @@ ACCEPTED['sound: state request while the amp is on'] = (
     'the original answers only the second request, 3 s later, and the second mute ends as much later')
 for late in ('10 ms after soft off', 'while the host restarts'):
     ACCEPTED['sound: amp on ' + late] = ('audio frame sequence differs', 'the command is answered and saved, but the amplifier stays off as in the original')
-ACCEPTED['amplifier and wake'] = (r'audio B13 width 10\d\d\d/10\d\d\d ms',
-    'the amplifier starts 6.5 s after the state request, the original 6 to 7 s after it')
 ACCEPTED['ignition back while settling'] = (r'audio edge sequence differs \(14/12 edges\)',
     'with the ignition already back the sleep ends at once, in the original after 0.35 s')
 ACCEPTED['wake without key pulse'] = (r'audio (F0|F1|A12|A13|B13)(=[01] edge| width) \d+/\d+ ms',
@@ -397,7 +395,7 @@ def observe(machine, steps):
     machine.log.clear()
     for step in steps:
         step(machine)
-    seen = [(at, text) for at, text in heard(machine, start) if not PERIODIC.match(text)]
+    seen = [(at, text) for at, text in heard(machine, start)]
     moves, last = [], {}
     for at, name, value in pins(machine, start):
         if name in ('A12', 'A11'):               # Waveforms: keep bursts, not edges.
@@ -525,8 +523,12 @@ def unique_results(items):
 def describe(name, stock, ours):
     problems = audio_differences(name, stock, ours)
     version = re.compile('^e0')
-    a = [t for _, t in stock[0] if not version.match(t) and not t.startswith('e9')]
-    b = [t for _, t in ours[0] if not version.match(t) and not t.startswith('e9')]
+    # Preserve periodic replies in the trace and check their order and multiplicity.
+    periodic = [[t for _, t in side[0] if PERIODIC.fullmatch(t)] for side in (stock, ours)]
+    if periodic[0] != periodic[1]:
+        problems.append('periodic frames differ: %r vs %r' % tuple(periodic))
+    a = [t for _, t in stock[0] if not PERIODIC.fullmatch(t) and not version.match(t) and not t.startswith('e9')]
+    b = [t for _, t in ours[0] if not PERIODIC.fullmatch(t) and not version.match(t) and not t.startswith('e9')]
     if sorted(set(a)) != sorted(set(b)):
         problems.append('frames only in original: %s; only here: %s' %
                         (sorted(set(a) - set(b)), sorted(set(b) - set(a))))

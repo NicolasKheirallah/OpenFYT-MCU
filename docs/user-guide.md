@@ -10,7 +10,7 @@ This guide walks through supported hardware, building firmware images, verifying
 
 OpenFYT targets FYT `L7870` (`UIS7870SC`) head units using the 48-pin, 64 KiB flash Nations `N32G031` microcontroller on the generic `NOR` firmware branch. Being listed means the build targets this hardware, not that it has been validated on every board. Other branches can be stamped but have not been compared with their own stock firmware.
 
-`L6315` (`UIS7862`, sold as TS10 among others) can be built too, but is **experimental**: see [L6315 head units](#l6315-head-units-uis7862-ts10) for what does not work yet.
+`L6315` (`FYT UIS7862`) can be built too, but is **experimental**: see [L6315 head units](#l6315-head-units-fyt-uis7862) for what does not work yet.
 
 | Component | Target specification |
 |---|---|
@@ -55,7 +55,7 @@ python3 target/n32g031/bench.py stamp-variant build/m0/n32g031/Stm32ud.bin --var
 python3 target/n32g031/bench.py stamp-variant build/m0/n32g031/Stm32ud.bin --match-stock /path/to/stock/Stm32ud.bin -o build/firmware-matched/Stm32ud.bin
 ```
 
-`L6315` head units, see [below](#l6315-head-units-uis7862-ts10):
+`L6315` head units, see [below](#l6315-head-units-fyt-uis7862):
 
 ```sh
 python3 target/n32g031/build.py build/firmware-l6315 --platform L6315 --e60
@@ -67,15 +67,17 @@ Custom version string (must include `_L7870_` for `lsec6318update` to accept it)
 python3 target/n32g031/build.py build/firmware-custom --version "2026.12.27 00:00:00 NOR_53_L7870_N32P48F64_3G_E60_V:0.5_OpenFYT"
 ```
 
-Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`), and fails if the application is larger than 48,128 bytes (47 KiB of the 48 KiB region). `--max-size` sets another limit, and `--without power,can,macros,audio-log` leaves optional parts out. See [the firmware README](../target/n32g031/README.md#leave-parts-out).
+Every build produces `openfyt.bin` (raw application image) and `Stm32ud.bin` (update image with a trailing additive checksum byte so the file byte sum ends in `0xFF`). Normal builds stop at 50,688 bytes so they preserve the surviving E600 settings page from the old 4+4 layout. Explicit optional builds may use `--max-size 51200`, the hard 50 KiB boundary, but Companion blocks them when upgrading an installed mcu-v0.6.0/0.6.1 image because that settings page is overwritten. `--without all` leaves all optional parts out. See [firmware profiles](firmware-profiles.md) for DSP and amp cycling builds. L7870 defaults to stock FYT audio sequencing and omits the TV tuner encoder. Use `--tv-ir` for a tuner and `--dsp-gate` only with a MainServer that sends the OpenFYT heartbeat. See [the firmware README](../target/n32g031/README.md#leave-parts-out).
 
 The date and time in the version text are those of the last commit that changed the firmware, in UTC. With uncommitted changes they are those of the newest source file. Two builds of the same commit with different options have the same text; the image ID in `F4 05` tells them apart. Build releases from a full clone, because a shallow one can give a later date. `stamp-variant` keeps the date and version number of its input.
 
-## L6315 head units (UIS7862, TS10)
+## L6315 head units (FYT UIS7862)
 
-> **Experimental.** Built and tested only in the emulator, against one original image (`2022.11.17 15:09:47 NOR_53_L6315_N32P48F64_E60_V:1.0_FYT`). It has never run on such a head unit. Steering keys learned with the original are lost, and cannot be learned again with that unit's Android app.
+> **Experimental.** Emulator comparisons cover two NOR_53_L6315_N32P48F64_E60 images dated 2022-11-17 and 2025-03-28. Neither the wiring nor the Android learning screen has been verified on a physical unit.
 
-These units come with one of two controllers, and only one is supported:
+**Check the full MCU version.** The [Topway TS10 specification](https://manuals.plus/m/d664dc6509e8038522d2f68047d378044ba56049ec6a11341366c689584dd985.pdf#page=4) also lists UIS7862. A TS10 label or a matching Android processor does not establish FYT firmware compatibility. Do not use this package on a Topway board.
+
+For FYT `L6315`, check the controller as well:
 
 | Text in the unit's MCU version | Controller | OpenFYT |
 |---|---|---|
@@ -92,18 +94,27 @@ The build writes two update files with the same firmware. Put **one** of them on
 What differs from the `L7870` build:
 
 - Sound and panel also go off at a **high** supply, as in the original: reading 168 or more for 0.5 s, back at 162 or less for 1.2 s.
-- Settings saved by the original are not imported: its data does not pass the layout check for the `L7870` original. They stay in flash untouched.
+- A blank OpenFYT settings log permits a [one-time import](storage.md#l6315-settings) of recognized stock settings. Existing OpenFYT records take precedence. Keep a backup before updating.
 
-What the original does and this build does not:
+### Comparison with the two L6315 images
+
+[OpenFYT vs. stock L6315](l6315-comparison.md) covers the upgrade trade-offs and measured hold times for each stock version.
 
 | Function | Original L6315 | This build |
 |---|---|---|
-| Steering keys | 24 fixed functions, stored with `01 11`–`01 1D` and `01 80`–`01 8A`, listed as `01 10 n level`, sent as actions such as `01 00 21 07` or `01 10 70 n` | 18 free keys as on the `L7870`: `35 k`, `36 k level`, `34 k n`. An Android app that only knows the older commands can neither learn nor use them |
-| PC14 after ignition off | Off after 0.6 s | Off after about 30 s |
-| Panel light (PC13) at ignition off | Dark after about 1.1 s, also with `0C 0F 01` | Dark about 1 s later. With `0C 0F 01` it stays lit |
-| Ignition back during suspend, wake from suspend | Restarts the host in the emulator | Resumes it with a pulse on the power key |
-| Fan (PC15) at start | Off | On |
-| Replies to `32`, `06 23`–`06 26` and `C6` | None | As on the `L7870` |
+| PC14 camera power | Off about 600 ms after ignition loss | Uses a fixed 600 ms ignition loss filter. This also changes when the MCU reports ACC loss. A configured ignition delay, retained accessory power or a parked host wake can change the timing. |
+| PC13 illumination | Dark after about 1.1 s even with `0C 0F 01` | 500 ms after confirmed loss under normal operating conditions. Supply faults keep their separate delay. |
+| PC15 fan | Off at startup | Off at cold start. Host command `7C` and thermal control still apply. Sleep wake retains the existing fan-on behavior. |
+| `32`, `06 23`–`06 26`, `C6` | No reply observed | Ignores these writes and leaves key modes, lighting window and panel mapping intact. Silence alone does not establish whether stock saves anything. |
+| Steering keys | 24 fixed functions | Six ADC samples per function. Slots 1–13 use fixed actions, slots 14–24 report `01 10 70 01` through `01 10 70 0B`. |
+| Ignition returns while awaiting suspend | PB14 off for 5 seconds | Cycles host power through the restart path. |
+| Ignition returns after suspend | PB14 and PB15 drop together. PB15 rises after about 1 s and power returns about 200 ms later. | Reproduces the sequence at millisecond resolution. Serial wakes and deep-off starts retain their existing handling. |
+
+With the host initialized, `01 10 01` starts learning. Hold the button and send `01 11 01` through `01 1D 01` or `01 80 01` through `01 8A 01` to assign a function. Release between assignments. `01 10 00` ends learning. `01 10 02` lists the levels without erasing keys. Level replies use IDs `01–0D` and `61–6B`. **`01 10 20` clears the assignments.** These commands differ from L7870.
+
+Run `python3 target/n32g031/tests/l6315_parity_test.py OPENFYT.BIN STOCK_2022.BIN STOCK_2025.BIN` with local copies of the two stock containers. The test checks selected UART events and power edges. It does not certify third-party variants or every audio source.
+
+With all 24 slots learned and the emulator at its default 6,000 instructions/ms, the E60 build completed the mute and `01 00 11 04` frames at 2,038 and 5,038 ms after press. Those times include input filtering and UART transmission. The controller still counts 2,000 and 5,000 ticks. A changed ADC sample triggers a new search. These measurements cover steady simulated keys, not electrical noise or hardware latency.
 
 The companion app does not offer updates to these units and refuses their files.
 
@@ -209,7 +220,7 @@ The options are listed in [the protocol](protocol.md#audio-options). They are of
 
 ### Common feature recipes (`0xF1`)
 
-Settings changed via `config` or `rgb` are saved automatically to OpenFYT's flash log 2 seconds after the last edit (as long as supply voltage is normal).
+With the host ready, OpenFYT schedules a flash save 4–5 seconds after the last `config` or `rgb` edit. The command reply confirms the change in RAM. Cutting power before the save finishes can lose that edit. Power-down and bootloader hand-over paths request an earlier bounded flush. Failed writes use backoff and remain visible as a storage fault instead of repeatedly erasing the log. Every path still requires the supply/save gate to pass.
 
 ```sh
 # Read all 24 policy bytes
@@ -291,22 +302,34 @@ See [docs/protocol.md](protocol.md) for the complete `Policy` offset table and w
 
 > **Before you download or flash:** flashing is at your own risk and can leave the unit unusable. Read the [warnings](../README.md#warnings-read-before-flashing) first.
 
-The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.openfyt.companion`), an Android head-unit app with five tabs:
+The [android/](../android/README.md) directory holds `OpenFYT Companion` (`org.openfyt.companion`), an Android head-unit app with eight tabs:
 
 - **Dashboard:** Shows FYT `com.syu.ms` connection status, MCU version string, `0xF0` health and trial state, `0xF2` live 10-channel ADC/GPIO/UART2 diagnostics, and an optional 5-second SoC temperature feed (`/sys/class/thermal`) for closed-loop fan control.
 - **Policy (F1):** Read, edit, apply, and reset all 24 `Policy` bytes and custom RGB settings.
-- **CAN Bus (F5):** Automated CAN root-cause diagnosis banner, `F5 00` counters & DMA/ring high-water marks, `F5 04` protocol profile/UART/auto-ACK/flags editor, `F5 08` passive auto-baud trigger, `F5 01` live decoded RX/TX tap sniffer, and `F5 02` bench frame injector.
+- **Audio & Amplifier (F4 09–0C):** Explains what currently keeps the sound off, edits audio options, profiles and backup, runs a gated per-line test, and shows a timeline with counters.
 - **Black-Box (F3):** Displays the last fault `PC`/`LR`, `USART2` error count, 24-entry event log (including decoded `BUS_ERR` classes, `BUS_LOST`, and `BUS_BAUD`), and `0xF4 02` feature bitmask.
-- **Route B Updater:** Picks or opens a `Stm32ud.bin` file, runs the same pre-flight checks as `bench.py` (`UpdateValidator`: additive `0xFF` byte sum, `N32G031` family header, Cortex-M0 vectors, `_L7870_` tag, SHA-256, and `OFCK` CRC-32), requires typed `FLASH MCU` confirmation, and invokes `com.syu.ms` main-module command `27` with fixed arguments `{3, 0, 0}`.
+- **Route B Updater:** Picks or opens a `Stm32ud.bin` file, runs the same pre-flight checks as `bench.py` (`UpdateValidator`: additive `0xFF` byte sum, 50 KiB application-region/update limit (`0xC800`), `N32G031` family header, Cortex-M0 vectors, supported platform tag, SHA-256, and `OFCK` CRC-32), verifies a publisher signature when built with a release key, stages a fresh protected copy, locks the flash button when telemetry is stale or ACC/supply are unsafe, requires typed `FLASH MCU` confirmation, and invokes `com.syu.ms` main-module command `27` with fixed arguments `{3, 0, 0}`. The Binder call is one-way: a successful dispatch is not proof that the service completed the flash.
+- **CAN Bus (F5):** Automated CAN root-cause diagnosis banner, `F5 00` counters & DMA/ring high-water marks, `F5 04` protocol profile/UART/auto-ACK/flags editor, `F5 08` passive auto-baud trigger, `F5 01` live decoded RX/TX tap sniffer, and `F5 02` bench frame injector.
+- **Power (F6):** Profiles, sleep and wake settings, battery protection with a session chart, engine-start diagnostics, statistics, event-history export, and two-step bench calibration.
+- **Stock MCU:** USB-UART steering-wheel and panel key learning, infrared output, clock sync, PC13 lighting schedule, and the stock camera/option commands.
 
 Build and install (requires JDK 21 and Android SDK platform 35, no Gradle needed):
 
 ```sh
+# Plain developer build: unsigned flashing is refused by default.
 ./android/build.sh
+# Explicit development build that allows unsigned flashing:
+./android/build.sh --allow-unsigned-flash
 adb install -r android/OpenFYT-Companion.apk
+
+# Signed flashing build (requires OPENFYT_RELEASE_KEY and APK signing credentials):
+# Also set OPENFYT_APK_KEYSTORE, OPENFYT_APK_KEY_ALIAS and OPENFYT_APK_KEYSTORE_PASS.
+OPENFYT_RELEASE_KEY=/path/to/public.pem bash android/build.sh --release
 ```
 
-If a Route B update attempt fails, reboot Android before retrying so `com.syu.ms` does not remain stuck in update mode.
+Plain builds without a release key skip publisher signature verification and fail closed at flash time; they refuse unsigned flashing unless built with the explicit `--allow-unsigned-flash` developer flag. Release builds require the trusted public key and APK signing credentials, verify update signatures, and reject Android debug signing keys. CI runs the companion tests, the build-mode-appropriate plain or release packaging step, and a local packaging rehearsal via `bash android/test/release.sh`. Companion release tags also require the production certificate fingerprint secret `OPENFYT_EXPECTED_APK_CERT_SHA256` and verify the signed APK and embedded update key before upload.
+
+If a Route B update attempt is not verified by the next reported MCU version, reboot Android before retrying so `com.syu.ms` does not remain stuck in update mode.
 
 ## CANbus diagnostics troubleshooting (`0xF2`)
 

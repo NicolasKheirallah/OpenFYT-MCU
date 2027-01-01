@@ -19,10 +19,13 @@ int main(void) {
         uint8_t data[2048]; unsigned size=0, v; int used;
         for(const char *at=line+4;size<sizeof data && sscanf(at,"%2x%n",&v,&used)==1;at+=used) data[size++]=(uint8_t)v;
         Settings s; settings_default(&s);
-        for(unsigned at=0;at+3<=size;at+=3u+data[at+2]) {
+        for(unsigned at=0;at+3<=size;) {
             unsigned to=data[at]|(unsigned)data[at+1]<<8;
-            if(to+data[at+2]>sizeof s || at+3+data[at+2]>size) return 1;
-            memcpy((uint8_t *)&s+to,data+at+3,data[at+2]);
+            unsigned count=data[at+2]&0x7F, literal=(data[at+2]&0x80)==0;
+            if(to+count>sizeof s || at+3+count*literal>size) return 1;
+            if(literal) memcpy((uint8_t *)&s+to,data+at+3,count);
+            else memset((uint8_t *)&s+to,0,count);
+            at+=3+count*literal;
         }
         printf("%d\n",settings_valid(&s));
     }

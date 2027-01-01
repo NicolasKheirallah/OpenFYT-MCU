@@ -23,6 +23,8 @@
 72000 expect power run
 72000 expect host on
 80000 acc off
+# Keep PA3 below the parked host-wake threshold for the long stop.
+80000 light 100
 240000 expect power deep
 240000 expect supply off
 240000 expect sleep on

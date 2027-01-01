@@ -12,7 +12,7 @@ import java.util.Locale;
  * ADB-only diagnostic bridge protected by android.permission.DUMP in AndroidManifest.xml.
  * Allows adb shell (and LLM tooling via adb) to trigger read-only telemetry refreshes,
  * toggle the non-intrusive 0xF5 01 CAN tap, clear the tap ring buffer, or export
- * snapshot.json + can_tap.jsonl to app-private external storage.
+ * snapshot.json + can_tap.jsonl to app-private internal storage.
  *
  * Never exposes destructive actions (flashing, bootloader entry, CAN injection, calibration).
  */
@@ -39,7 +39,7 @@ public final class AdbBridgeReceiver extends BroadcastReceiver {
             }
             case "export": {
                 try {
-                    File dir = context.getExternalFilesDir(null);
+                    File dir = context.getNoBackupFilesDir();
                     if (dir == null) dir = context.getFilesDir();
                     result = AdbTelemetry.SHARED.exportToDir(dir, System.currentTimeMillis());
                 } catch (Exception e) {
@@ -53,6 +53,9 @@ public final class AdbBridgeReceiver extends BroadcastReceiver {
             case "refresh":
                 result = MainActivity.handleAdbRefresh();
                 break;
+            case "tap_result":
+                result = MainActivity.handleTapResult();
+                break;
             case "tap": {
                 int mask = intent.getIntExtra("mask", 3) & 3;
                 result = MainActivity.handleAdbTap(mask);
@@ -61,7 +64,7 @@ public final class AdbBridgeReceiver extends BroadcastReceiver {
             default: {
                 StringBuilder sb = new StringBuilder("{\"ok\":false,\"error\":\"unknown cmd\",\"cmd\":");
                 AdbTelemetry.appendJsonString(sb, cmd);
-                sb.append(",\"supported\":[\"status\",\"refresh\",\"tap\",\"clear_tap\",\"export\"]}");
+                sb.append(",\"supported\":[\"status\",\"refresh\",\"tap\",\"tap_result\",\"clear_tap\",\"export\"]}");
                 result = sb.toString();
                 break;
             }

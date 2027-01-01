@@ -96,6 +96,7 @@ public final class DashboardScreen {
     private String lastFytStatus = "";
     private String lastSerialStatus = "";
     private final String platformSummary = FytServiceClient.readPlatformSummary();
+    private final int localTempC;
     private String lastFanModeLabel = null;
     private OpenFytProtocol.HealthReport lastHealth;
     private OpenFytProtocol.DiagSnapshot lastDiag;
@@ -144,7 +145,8 @@ public final class DashboardScreen {
         fanChip = new M3Components.StatusChip(ctx, 0, "Fan —", M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
         tHead.addView(fanChip.root);
         thermalCard.addView(tHead);
-        int localTemp = ThermalReader.readSocTempC();
+        localTempC = ThermalReader.readSocTempC();
+        int localTemp = localTempC;
         thermalValue = M3Components.tabularText(ctx, localTemp >= 0 ? (localTemp + " °C") : "—", M3Tokens.TYPE_DISPLAY_SM, M3Tokens.ON_SURFACE, true);
         thermalValue.setPadding(0, M3Tokens.dp(ctx, 8), 0, M3Tokens.dp(ctx, 4));
         thermalCard.addView(thermalValue);
@@ -373,6 +375,31 @@ public final class DashboardScreen {
         rebuildRawDiag();
     }
 
+    /** Resets every F2/F5/health tile to unknown when telemetry is stale, disconnected or the MCU restarted. */
+    public void clearTelemetry() {
+        lastDiag = null;
+        lastCan = null;
+        lastHealth = null;
+        lastFanModeLabel = null;
+        clearAudio();
+        powerValue.setText("—");
+        powerSub.setText("Tap Refresh for live MCU health");
+        powerChip.update(ctx, R.drawable.ic_check_circle, "Awaiting link",
+                M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        thermalValue.setText(localTempC >= 0 ? (localTempC + " °C") : "—");
+        thermalSub.setText(localTempC >= 0
+                ? "Local SoC thermal zone · Closed-loop ready"
+                : "Thermal zone unavailable on this host");
+        fanChip.update(ctx, 0, "Fan —", M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        supplyValue.setText("—");
+        supplySub.setText("Light sensor · Reverse & Antenna");
+        accChip.update(ctx, 0, "ACC —", M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        canValue.setText("—");
+        canSub.setText("Baud rate · RX/TX totals · serial error & drop counters");
+        canChip.update(ctx, 0, "Idle", M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        rebuildRawDiag();
+    }
+
     public void setTempFeedChecked(boolean checked) {
         tempFeedSwitch.setCheckedQuiet(checked);
     }
@@ -566,9 +593,9 @@ public final class DashboardScreen {
                 raw.append(' ').append(e.getKey()).append('=').append(e.getValue());
             }
         }
-        if (raw.length() > 0) {
-            rawDiagView.setText(raw.toString());
-        }
+        rawDiagView.setText(raw.length() > 0 ? raw.toString()
+                : "Awaiting serial telemetry frames.\nLocal SoC thermal zone: "
+                + (localTempC >= 0 ? (localTempC + " °C") : "unavailable"));
     }
 
     private LinearLayout rowBetween() {

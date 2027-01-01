@@ -128,7 +128,7 @@ _Static_assert(sizeof(PowerPolicy)==36,"stored layout and F6 01/03");
 /* Bytes only, so the stored layout has no padding. */
 typedef struct {
     uint8_t steering[KEYS][CHANNELS];           /* 0xFF: not learned. */
-    uint8_t mode[KEYS];                         /* 0 press, 1 repeat, 2-6 long press. */
+    uint8_t mode[KEYS];                         /* 0 press, 1 repeat, 2-6 long press; stock stores any byte. */
     uint8_t panel[PANEL_ROWS][PANEL_KEYS][2];   /* Level, key id. Id 0xFF: free. */
     uint8_t mask, bits[2], vcom, avdd;           /* Panel supplies: VCOM percent (0B 03), AVDD step (0B 05). */
     uint8_t window[4], tuple[4], threshold[2], protocol[2], baud[3];
@@ -140,16 +140,26 @@ typedef struct {
     AudioOptions audio;                         /* Offset 348, 24 bytes. */
     PowerPolicy power_cfg;                      /* Offset 372, 36 bytes. */
     uint8_t preset[4];                          /* Offset 408. Which built-in settings were applied, see preset.h. */
+#if PLATFORM_L6315
+    /* Preserve offsets in pre-existing OpenFYT records. */
+    uint8_t extra_steering[6][CHANNELS];
+#endif
 } Settings;
-/* The original's own bit numbers, so an import copies them. */
-enum { LINE_AMP=1, LINE_ANTENNA=2, LINE_HANDBRAKE=0x10, LINES=LINE_AMP|LINE_ANTENNA|LINE_HANDBRAKE };
+enum { WHEEL_KEYS=PLATFORM_L6315 ? 24 : KEYS };
+#if PLATFORM_L6315
+uint8_t *wheel_slot(Settings *s, unsigned k);
+#else
+static inline uint8_t *wheel_slot(Settings *s, unsigned k) { return s->steering[k]; }
+#endif
+/* The original's own bit numbers, so an import copies them. Key 0 bits 2/3/5 are
+ * kept in the same positions (bit 2 is inverted: 1 means beep off in OpenFYT). */
+enum { LINE_AMP=1, LINE_ANTENNA=2, LINE_BEEP_OFF=4, LINE_TOGGLE=8, LINE_HANDBRAKE=0x10, LINE_PANEL=0x20,
+       LINES=LINE_AMP|LINE_ANTENNA|LINE_BEEP_OFF|LINE_TOGGLE|LINE_HANDBRAKE|LINE_PANEL };
 /* The steering option of 01 10 50/51, kept with the lines. The original stores it on its own. */
 enum { LINE_STEER_OPT=0x40 };
 void settings_default(Settings *settings);
 /* The limits that must agree with the policy. The calibration stays. */
 void power_limits_default(PowerPolicy *policy);
-/* Clears what earlier builds stored although it never did anything. */
-void power_policy_tidy(PowerPolicy *policy);
 bool settings_valid(const Settings *settings);
 
 typedef struct {
@@ -161,6 +171,7 @@ typedef struct {
     bool supply_sampled;                        /* True on ticks when board sampled supply during sleep. */
     bool supply_failed;                         /* True when a sleep ADC conversion timed out. */
     uint8_t supply, light, panel[PANEL_ROWS], knob, steering[CHANNELS];
+    bool host_armed;                            /* PA3 qualified the PA10 sleep monitor. */
 } Inputs;
 
 typedef enum { PIN_LOW, PIN_HIGH, PIN_RELEASED } Pin;
@@ -175,7 +186,9 @@ typedef struct {
     bool bus_pa14_low_sleep;                    /* Drive PA14 low in PWR_DEEP instead of Hi-Z. */
     bool bus_wake_exti;                         /* Enable PA15 EXTI15 wake in sleep. */
     uint8_t sleep_adc_s;                        /* Periodic PA1 supply sample interval in PWR_SLEEP (0 = off). */
-    uint32_t infrared;                          /* NEC word, first bit lowest. 0: none. */
+    /* Low byte 04 tags fixed FF00 requests for acknowledgement after TIM6
+     * completes. The board restores 00 before shifting out the NEC word. */
+    uint32_t infrared;
 } Outputs;
 
 /* Filled in by the board and reported when the host asks for it. */
@@ -211,6 +224,9 @@ enum { HOST_OFF=0, HOST_BOOTING=1, HOST_PARKED_PA10=2, HOST_READY=3, HOST_SUSPEN
 
 typedef struct { uint8_t raw, stable; uint16_t age; } Debounce;
 typedef struct { uint8_t key; bool sent; uint16_t held; uint8_t repeats; } Press;
+typedef struct {
+    uint8_t t_low[2], t_hi[2], act[3], rep[3], hz_age, report_timer, phase;
+} Indicator;
 
 /* What the sound lines did, by the millisecond. Signals are the TRACE_ numbers. */
 enum { TRACE_MAX=40 };
@@ -228,6 +244,7 @@ typedef struct {
     uint8_t trace_sig[TRACE_MAX], trace_val[TRACE_MAX];
     uint8_t level[TRACE_SIGNALS];
     uint8_t supply_min, supply_amp;             /* Lowest since the ignition came on; within 2 s of the last amplifier start. */
+    uint8_t wpos;                               /* Next ring write slot in 0..TRACE_MAX-1 (avoids % division). */
     bool primed, muted_up;
     /* Opt-in amplifier cycling protection (0 B when OPENFYT_AMP_CYCLE_MAX == 0). */
 #if OPENFYT_AMP_CYCLE_MAX > 0
@@ -287,7 +304,7 @@ typedef struct {
     uint32_t now;
     Power power;
     bool acc, low, ready, ready_intent, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
-    bool panel_on, panel_host, panel_keep, panel_ending, resuming, standby;
+    bool panel_on, panel_host, panel_keep, gate, resuming, standby;
     volatile bool baud_hold;
     bool bus_resync, camera, bus_ack_due;
     bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
@@ -300,7 +317,11 @@ typedef struct {
     uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
     uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
     uint32_t amp_off_until, amp_on_at, amp_off_at, learn_at, sound_at, second_at;
+#ifdef OPENFYT_STOCK_SIZE
+    uint32_t radio_at, lost_at, bus_baud;   /* Runtime USART2 baud in the first 128 bytes. */
+#else
     uint32_t radio_at, lost_at, bus_probe_baud;
+#endif
     Outputs out;
     Inputs in;
     bool dirty, reboot, handbrake, dipped, amp_due, amp_want, amp_explicit_off, amp_session;
@@ -313,6 +334,9 @@ typedef struct {
     uint8_t gm_telemetry;                       /* 0 off, 1..4 full, 5..8 reduced, 9 immediate, 10/11 periodic pending/armed. */
     bool native_reply, native_tap;              /* FYT module 8 callback routing, never persisted. */
     bool resting;                               /* Asleep and nothing changed in this tick. */
+#if OPENFYT_DSP_GATE
+    uint8_t dsp_source, dsp_state;             /* 0 held, 1 route grace, 2 routed. */
+#endif
     bool steady, bus_clear, booted, saved, save_outstanding;
     bool confirm_armed, confirm_request;        /* F4 04 two-step bench confirm. The board clears confirm_request. */
     uint8_t heard, trial[4], save_failures;
@@ -337,6 +361,34 @@ typedef struct {
     bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
     bool paused;                                /* Standby or the DVD source is suspended until the panel returns. */
     bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
+    /* Group the host timers with the other byte fields for Thumb addressing. */
+    bool panel_ending;
+    uint8_t mute_timer;                         /* PA13 release timer, 100 ms ticks. */
+    uint8_t tick_ms;                            /* 10/100/1000 ms scheduler phase. */
+    uint16_t amp_phase_ms;                      /* Elapsed report phase at the first state request. */
+    uint16_t acc_off_min;                       /* 7F next-ignition-off delay, RAM only. */
+    uint8_t bt_toggle, sound_arg;
+    bool mute_armed;
+    uint8_t b91;
+    bool acc_deferred;                         /* Start-stop waits for PC13 before publishing ACC off. */
+    uint8_t handshake;                          /* 56 AA/55/11 or AA 5A/5B/5C progress. */
+    uint16_t host_hold_s;                       /* Completed 56 sequence inhibits automatic host restart. */
+    uint16_t paused_hold_s;                     /* Remaining ticks while the handshake is inactive. */
+    /* Only the stock shadows' externally visible state is retained. */
+    uint8_t e4_idle;
+    uint8_t player_flags;                       /* FD status byte at stock 0x20000BEC. */
+    uint16_t player_time, player_track;
+    bool e4_cc, dvd_playing, dvd_paused;
+    uint8_t cam_evt;                            /* Pending 0x23 event code, 0 none. */
+
+    uint8_t touch_delay;                        /* Ticks until touch_ir may be emitted. */
+    bool touch_c2c;                             /* 01 00 77 direct/corner-touch mode. */
+    uint32_t cam_at;                            /* Delayed camera apply. */
+    uint16_t parked_min;                        /* Stock 72 h parked-minute counter (RAM). */
+    uint16_t sleep_r6;                          /* Stock sleep 10 ms counter. */
+    uint8_t sleep_lo;                           /* Samples below 114 in the current 200-tick block. */
+    Indicator ind;
+    uint8_t ind_recheck;
     uint8_t bus_last_frame[8];
     uint8_t dedup_len[CAN_FILTERS];
     /* F4 03 clears from bus_rx_dropped to bus_probe_fe0 in one go. */
@@ -354,21 +406,23 @@ typedef struct {
     volatile uint32_t bus_sent;
     uint32_t bus_rx_frames, bus_valid_frames, bus_tx_frames;
     uint32_t low_since, ok_since, alive_since, mute_at, amp_at, temp_mute_until, panel_at;
-    uint32_t bus_at, bus_last, bus_quiet_at, bus_last_valid, reverse_at, reverse_since;
+    uint32_t bus_at, bus_last, bus_quiet_at, bus_last_valid, reverse_since;
     uint32_t dirty_at, beep_until, reboot_at, heartbeat_at, color_at, panel_end;
     uint32_t dropped, bad_frames, crank_at, rx_at;
     uint32_t bus_ack_at, bus_ack_dedup_until, bus_reinit_at, bus_probe_at, bus_probe_saved_baud, bus_probe_valid0, bus_lb_at;
-    uint32_t veh_host_at, can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
-    uint32_t temp_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
 #if OPENFYT_DSP_GATE
     uint32_t dsp_seen, dsp_settle, dsp_preamp;
-    uint8_t dsp_source;
-    bool dsp_run, dsp_routed;
+#endif
+    uint32_t veh_host_at, can_swc_at, can_pdc_at, can_rev_at, can_hb_at, can_sig_at;
+    uint32_t temp_at, last_key_at, chord_since, low_at, saved_at, confirm_id, confirm_arm_at;
+#if OPENFYT_TV_IR
+    uint8_t tv_c89, tv_ir_delay;
 #endif
     uint32_t source_until, reverse_until, beep_next, beep_from;     /* 0: not running. */
     uint32_t baud_next[BAUD_QUEUE];             /* Target baud for each queued mark. */
     uint32_t dedup_at[CAN_FILTERS];
     uint32_t ir_q[4];                           /* Pending NEC infrared words so back-to-back commands do not overwrite. */
+    uint32_t touch_ir;                          /* Latest coalesced E6 touch word; 0 means none. */
     PowerState pm;
     Settings set;
     AudioLog audio;
@@ -378,6 +432,14 @@ typedef struct {
     uint8_t tx[TX_SIZE];
     uint8_t bus_rx[BUS_RX_SIZE], bus_tx[BUS_SIZE];
     uint8_t bus_end_bits[BUS_RX_SIZE/8+1];      /* One bit for each length of the waiting data at which a frame in it may end. */
+#ifdef OPENFYT_STOCK_SIZE
+    uint32_t bus_probe_baud;
+#else
+    uint32_t bus_baud;                          /* Runtime USART2 baud (0x67 RAM only). */
+#endif
+#if PLATFORM_L6315
+    uint8_t wheel_sample[CHANNELS];
+#endif
 } Core;
 enum { HEARD_UP=1, HEARD_INIT=2, HEARD_STATE=4, HEARD_SETTING=8, HEARD_OTHER=16 };
 
@@ -387,6 +449,7 @@ uint8_t *core_be16(uint8_t *to, uint32_t v);
 uint8_t *core_be32(uint8_t *to, uint32_t v);
 void core_sat_inc16(uint16_t *v);
 
+void core_init_loaded(Core *c, const char *version);
 void core_init(Core *core, const Settings *settings, const char *version);
 void core_byte(Core *core, uint8_t value);
 void core_bus(Core *core, uint8_t value);
@@ -406,6 +469,7 @@ void core_tick(Core *core, const Inputs *in);
 /* Sends a frame of the original's that a running host answers with HEARD_UP and HEARD_INIT. */
 void core_prompt(Core *core);
 /* Next byte to transmit, or -1. */
+void core_ir_complete(Core *c, uint32_t word);
 int core_host_tx(Core *core);
 int core_bus_tx(Core *core);
 /* Advance past the front pending 0x67 baud change once hardware has switched. */

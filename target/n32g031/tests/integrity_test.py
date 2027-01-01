@@ -220,7 +220,7 @@ def bad_reads(m, at, times):
 
 
 def full_size():
-    return build.seal(IMAGE + random.Random(1).randbytes(0xC000 - len(IMAGE)))
+    return build.seal(IMAGE + random.Random(1).randbytes(0xC800 - len(IMAGE)))
 
 
 # -- Tests ----------------------------------------------------------------
@@ -273,7 +273,7 @@ def one_bad_read():
 def lasting_failure():
     """Three failures hand over, without a watchdog reset and within a bounded time."""
     lines = []
-    for name, image in (('built', IMAGE), ('48 KB', full_size())):
+    for name, image in (('built', IMAGE), ('50 KB', full_size())):
         for lsi in (30000, 60000):
             m = Standin(flipped(0x240, 0, image), lsi=lsi)
             count = checks(m)
@@ -316,7 +316,7 @@ def damaged_entry_word():
 
 def cost_and_watchdog():
     lines = []
-    for name, image in (('built', IMAGE), ('48 KB', full_size())):
+    for name, image in (('built', IMAGE), ('50 KB', full_size())):
         result, instructions = valid(image)
         assert result == 1
         for lsi in (30000, 60000):                # Nominal, and a fast watchdog clock.
@@ -332,14 +332,14 @@ def cost_and_watchdog():
 
 
 def lengths_and_truncation():
-    for length in (0, 4, 0x30C, len(IMAGE) - 4, len(IMAGE) + 4, len(IMAGE) + 2, 0xC000, 0xC004,
+    for length in (0, 4, 0x30C, len(IMAGE) - 4, len(IMAGE) + 4, len(IMAGE) + 2, 0xC800, 0xC804,
                    0xFFFFFFFC, 0xFFFFFFFF):
         stale = bytearray(IMAGE)
         struct.pack_into('<I', stale, LENGTH_AT, length)
         m = Standin(bytes(stale))
         beyond = []
         m.uc.hook_add(UC_HOOK_MEM_READ, lambda uc, a, address, *_: beyond.append(address),
-                      begin=BASE + 0xC000, end=FLASH + 0xFFFF)
+                      begin=BASE + 0xC800, end=FLASH + 0xFFFF)
         assert call(m, symbol('image_valid')[0])[0] == 0, length
         assert not beyond, 'read behind the application region with length %#x' % length
         assert outcome(bytes(stale)) == 'bootloader', length
@@ -392,6 +392,11 @@ def host_checks():
     plain[MAGIC_AT:CRC_AT + 4] = bytes(12)
     assert not refused(wrap(plain))
     assert refused(wrap(plain)[:-1] + bytes([wrap(plain)[-1] ^ 1])) == 'checksum mismatch'
+    at_limit = plain.ljust(0xC800, b'\xff')
+    assert not refused(wrap(at_limit)), 'exactly 0xC800 was refused'
+    for length in (0xC801, 0xD000):
+        too_large = plain.ljust(length, b'\xff')
+        assert 'fit' in refused(wrap(too_large)), 'non-OpenFYT %#x-byte image was accepted' % length
     if STOCK_FILE:
         assert not refused(STOCK_FILE), 'original update file refused'
     with tempfile.TemporaryDirectory(dir=BIN.parent) as scratch:
@@ -443,7 +448,7 @@ def through_original_bootloader():
     m = ready(Machine(ORIGINAL, uart_rate=11.5, tim6_per_slice=8))
     looked = collections.defaultdict(set)         # Bootloader instruction: application addresses it read.
     hook = m.uc.hook_add(UC_HOOK_MEM_READ, lambda uc, a, address, *_: looked[uc.reg_read(UC_ARM_REG_PC)].add(
-        address) if uc.reg_read(UC_ARM_REG_PC) < BASE else None, begin=BASE, end=BASE + 0xBFFF)
+        address) if uc.reg_read(UC_ARM_REG_PC) < BASE else None, begin=BASE, end=BASE + build.APP_LIMIT - 1)
     install(m, good, True)
     works(m)
     m.uc.hook_del(hook)

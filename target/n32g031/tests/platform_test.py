@@ -57,6 +57,23 @@ def supply():
     assert m.pin('B', 6), 'not back after a high supply'
 
 
+def ignition():
+    m = run((OUT / 'openfyt.bin').read_bytes(), 0x90)
+    m.set_input('B', 11, 0)
+    m.run(300)
+    m.send(12, 15, 1)
+    m.run(100)
+
+    def pins():
+        return tuple(m.pin('C', i) for i in (13, 14, 15))
+
+    assert pins() == (1, 1, 0), pins()
+    m.set_input('B', 12, 1)
+    for wait, expected in [(500, (1, 1, 0)), (250, (1, 0, 0)), (550, (0, 0, 0))]:
+        m.run(wait)
+        assert pins() == expected, (wait, pins())
+
+
 def other_platform():
     m = run(L7870, 0xFF)
     m.run(1500)
@@ -70,7 +87,7 @@ if __name__ == '__main__':
                              capture_output=True, text=True)
     assert refused.returncode and 'N32' in refused.stderr, refused.stderr
     bad = 0
-    for name, text in forked([(f.__name__, f) for f in (files, supply, other_platform)]):
+    for name, text in forked([(f.__name__, f) for f in (files, supply, ignition, other_platform)]):
         print('%-15s %s' % (name, text))
         bad += not text.startswith('ok')
     raise SystemExit(bool(bad))

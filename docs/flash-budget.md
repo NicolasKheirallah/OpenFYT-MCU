@@ -1,104 +1,80 @@
 # N32G031 flash budget
 
-The [storage map](storage.md) gives the application 49,152 bytes. The release budget is 48,128 bytes, leaving 1,024 for urgent fixes. Measure `openfyt.bin` from the start of the vectors through the last loadable byte. The update file adds a checksum byte. ELF file size includes build metadata and summing sections misses holes.
+The [storage map](storage.md) gives the application 51,200 bytes (50 KiB) at `0x08002000`–`0x0800E7FF`. Normal release builds use a stricter default of 50,688 bytes (`0xC600`) so the one settings page that survives a 4+4-layout upgrade at `0x0800E600` is not overwritten. `APP_LIMIT` is 51,200 and `FLASH_LIMIT` enforces the physical region. `build.py --max-size 51200` opts an optional image into the rest of the region; it cannot migrate the old E600 settings page, so Companion blocks such images for installed mcu-v0.6.0/0.6.1 releases and requires acknowledgement elsewhere. OpenFYT's settings log occupies the next two pages (`0x0800E800`–`0x0800EBFF`), its trial log the following two (`0x0800EC00`–`0x0800EFFF`), and stock settings at `0x0800F000`–`0x0800FFFF` are never written. Measure `openfyt.bin` from the start of the vectors through the last loadable byte. The update file adds a checksum byte (maximum 51,201 bytes).
 
-## Authoritative baseline at branch HEAD 40034a8 (AIP-037)
+## Default L7870 build
 
-Verified in an isolated build of commit `40034a8` (`cmake -S . -B /tmp/audio-impl-ci -G Ninja -DOPENFYT_EMULATE=ON`, Clang 23.1.0 and LLD 19.0.1):
+CI caps the default application at 50,176 bytes on both Clang and Arm GCC. This leaves at least 1,024 bytes in the physical slot, including 512 bytes reserved for settings migration. The default allows three amplifier starts per minute with 30 seconds of additional backoff. The MainServer DSP heartbeat and TV tuner encoder require explicit `--dsp-gate` and `--tv-ir` flags respectively.
 
-| Measurement | Bytes |
-|---|---:|
-| `openfyt.bin` (sealed application) | 43,932 |
-| `size` text (allocatable ROM sections) | 43,912 |
-| `size` bss (`.bss` 5,128 + `.noinit` 28) | 5,156 |
-| Flash margin vs 48,128 B release budget | 4,196 |
-| Stack space | 3,016 |
-| Minimum stack floor enforced by the linker | 1,536 |
-
-The previous commit `72bb4d6` measured 44,200 B `openfyt.bin`, 44,180 B `size` text, 5,156 B `size` bss and 3,928 B flash margin; `40034a8` ("Tune inlining, drop `-fno-tree-forwprop` and check F1-F6 replies") saved 268 bytes. Later feature work must be measured against the current HEAD above, not against the historical `72bb4d6` numbers.
-
-The 1,536 B stack floor is asserted in `target/n32g031/app/memory.ld:6-7,40` against `_stack = ORIGIN(RAM) + LENGTH(RAM)` (8 KiB SRAM minus the 32 B retained `KEEP` area). The build-time guard uses 5,156 + 1,536 = 6,692 B against a conservative 8,176 B RAM limit, leaving 1,484 B of margin.
-
-Build into a fresh directory under `build/` before quoting a size. Local images may predate the size review.
-
-## Full-feature measurements
-
-Same application sources on both sides, Clang 23.1.0 or Arm GCC 16.2.0 with LLD 19.0.1. The comparison uses the working tree from December 27, 2026. Compiler versions, alignment and source changes affect the result. Negative margins indicate a build that would fail the default size check.
-
-| Build | Before | After | Saved | Margin before | Margin after |
-|---|---:|---:|---:|---:|---:|
-| Clang | 47,880 | 47,488 | 392 | 248 | 640 |
-| Clang with example settings | 48,248 | 47,860 | 388 | −120 | 268 |
-| GCC | 47,324 | 47,132 | 192 | 804 | 996 |
-| GCC with example settings | 47,676 | 47,488 | 188 | 452 | 640 |
-
-The Clang example now fits with 1,292 physical bytes remaining. Only 268 of those are available for ordinary development. Include this build in size reviews. The full-feature default alone understates the pressure by 372 bytes.
-
-After these measurements the power management was rewritten: Clang 47,236 bytes, 47,608 with the example settings; GCC 47,212 and 47,568. Its tables fill the space after the vectors to 319 of 320 bytes, so the pin table of `board.c` is back in the main region.
-
-Four Clang options were then added in `toolchain()` of `build.py`, on that same source. GCC builds do not change.
-
-| Build | Before | After | Saved | Margin before | Margin after |
-|---|---:|---:|---:|---:|---:|
-| Clang | 47,236 | 46,060 | 1,176 | 892 | 2,068 |
-| Clang with example settings | 47,608 | 46,420 | 1,188 | 520 | 1,708 |
-
-Closing the gaps to stock 2026.07.21 then added about 2 KB. More size options for both compilers, shared two- and three-byte replies and status replies built from field tables made room for it. Measured on December 28, 2026, with Clang 23.1.0, Arm GCC 16.2.0 and the GCC 13.2.1 of Ubuntu 24.04, which CI uses:
-
-| Build | Before | After | Margin after |
+| Default L7870 | Application | Physical flash free | Growth before CI limit |
 |---|---:|---:|---:|
-| Clang | 46,060 | 46,824 | 1,304 |
-| Clang with example settings | 46,420 | 47,212 | 916 |
-| GCC 16 | 47,212 | 47,000 | 1,128 |
-| GCC 16 with example settings | 47,568 | 47,352 | 776 |
-| GCC 13 | | 47,476 | 652 |
-| GCC 13 with example settings | | 47,828 | 300 |
+| Clang 23.1.8 | 49,916 B | 1,284 B | 260 B |
+| Arm GCC 16.2 | 49,732 B | 1,468 B | 444 B |
 
-GCC 13 with the example settings is the tightest build. Its images are several hundred bytes larger than those of GCC 16, so a size measured with a newer GCC does not show that CI will pass.
+### Stock FYT MainServer toolchain comparison
 
-A size review of every source file followed, on the source that also builds for L6315. Measured on December 28, 2026, with Clang 23.1.0 and Arm GCC 16.2.0:
+Use `python3 target/n32g031/build.py build/l7870-stock/default --platform L7870 --compiler gcc --max-size 50176` for the smallest tested build. Add `--tv-ir` for the tuner and write it into a separate directory. Both use the hardware DSP without the OpenFYT heartbeat. Both keep all other Full options and three-start amplifier protection.
 
-| Build | Before | After | Saved | Margin after |
+The measurements below are raw application bytes for NOR with the standard camera. Both compilers used LLD 23.1.8 except in the first row. The original size flags were the starting point for each independent experiment.
+
+| Experiment | Clang | Clang + TV | Arm GCC | Arm GCC + TV |
 |---|---:|---:|---:|---:|
-| Clang | 46,828 | 44,652 | 2,176 | 3,476 |
-| Clang with example settings | 47,216 | 45,044 | 2,172 | 3,084 |
-| Clang for L6315 | 45,752 | 43,740 | 2,012 | 4,388 |
-| GCC 16 | 47,012 | 43,912 | 3,100 | 4,216 |
-| GCC 16 with example settings | 47,364 | 44,268 | 3,096 | 3,860 |
-| GCC 16 for L6315 | 45,956 | 43,024 | 2,932 | 5,104 |
+| Clang 23.1.0 or GCC 16.2, LLD 22.1.8 | 49,916 | 50,144 | 49,772 | 49,904 |
+| Clang 23.1.8 or GCC 16.2 | 49,916 | 50,144 | 49,772 | 49,904 |
+| Safe identical code folding | 49,916 | 50,144 | 49,772 | 49,904 |
+| Application LTO | 51,820* | 52,016* | 49,944 | 50,088 |
+| LTO on core, power and audio only | 51,188 | 51,504* | 49,980 | 50,124 |
+| Clang machine outliner or GCC -Oz | 49,916 | 50,144 | 49,772 | 49,904 |
+| Selected GCC per-file flags | | | **49,732** | **49,860** |
 
-Seven inlining changes then saved another 292 bytes with Clang 23.1.0 and 60 with GCC 16.2.0: `input_changes`, `heard_in`, `power_mgr_cmd`, `send_audio_trace` and `speed_up` are allowed to merge into their callers, while `distance` and `alive` stay separate. In the emulator a millisecond awake takes 4,027 instead of 4,066 instructions with Clang, and asleep 1,218 instead of 1,259; GCC is 4,003 / 1,134 against 4,003 / 1,136.
+An asterisk marks a rejected link. The figure adds the reported overflow to 51,200 bytes. Clang application LTO kept the runtime helpers native because including them lost Arm ABI symbols. GCC used a relocatable LTO link before LLD. Both kept the image fields and integrity checks outside LTO. Safe folding saved no space. The selected GCC flags in `build.py` tune power, board and audio code only for stock L7870 with cycle limit three. They save 40 bytes by default and 44 bytes with TV IR.
 
-`-fno-tree-forwprop` is no longer in the GCC options. With it, removing `APART` from `cmd_hi` made GCC 16 produce a 37,752-byte image with the whole `F1`–`F6` dispatcher gone. Leaving the option out restores the dispatcher for 336 bytes with GCC 16: 44,188 bytes by default and 44,544 with the example settings, still well inside the 48,128 budget. `build.py` now runs `tests/commands_test.py` after every build. It sends one request for each of `F1` to `F6` in the machine model and requires the reply advertised by `F4 02`, so a missing dispatcher fails the build instead of shipping. The check fails on the 37,752-byte image.
-Removing the options that moved the LCD panel's supplies saved another 452 bytes with Clang 23.1.0 and GCC 16.2.0. With both changes the four builds above are 43,932, 44,324, 43,724 and 44,080 bytes.
+## Earlier TV-enabled baseline (2027-01-01)
 
-## Where the savings came from
+The measured L7870 snapshot includes TV infrared and rejects incomplete fixed-width commands. It includes the two-page settings log and the bounded audio delay before an erase. Use the CI budget output for the tag being released.
 
-1. The first 512 bytes contain 192 bytes of vectors and previously held 129 bytes of power tables. The linker now places selected immutable baud, frame sync, timer offset, source, pin and color tables there too. The region after the vectors then used 317 of 320 bytes including alignment. Relinking the original Clang objects alone reduced the image to 47,692 bytes, saving 188. GCC saved 192. Keep the overflow assertion. Check the map after toolchain upgrades because compiler-generated names can change.
-2. Compiling only Clang's `core.c` with `-fno-jump-tables` saved another 204 bytes. GCC already uses this option. Comparisons can change dispatch latency. Check busy UART traffic and control-loop timing on hardware before release.
-3. `-fno-jump-tables` for every Clang file, `-inline-threshold=-10`, `-disable-lsr` and `-consthoist-gep` saved another 1,176 bytes. The last three follow `-mllvm`: they are internal to Clang, so measure again after an upgrade. Without one of them the image is 46,644, 46,672 or 46,188 bytes in that order, and inline thresholds of −20, −15, −5 and 0 were all larger than −10. In the emulator a control tick awake takes 2,362 instructions instead of 2,395, and a millisecond asleep 1,092 instead of 1,039. The effect on standby current was not measured.
-4. `-split-spill-mode=size`, `-join-globalcopies`, `-disable-machine-licm` and `-sink-common-insts` for Clang save about 270 bytes. The GCC options in `toolchain()` were picked by measuring one at a time with GCC 13: `--param=max-crossjump-edges=1000` saves 168 with GCC 13. Measure again after an upgrade.
-5. Several status replies copied their fields one by one. `core_pack()` now copies them from tables of offsets and types. This saved about 200 bytes with Clang and 300 with GCC 16. The old and the new code gave the same bytes for 4,000 random states.
-6. The size review saved about 2,200 bytes with Clang and 3,100 with GCC 16:
-   - The Cortex-M0 reaches only the first 32 bytes, halfwords or words behind a pointer with a short instruction. The fields of `Core` are now sorted by size, small and busy ones first. Add new fields to the group of their size.
-   - Limits of settings are checked against tables of bytes. The power limits take two bytes for each field instead of four, which leaves 18 bytes free after the vectors.
-   - `board.c` reads a peripheral's registers through one base pointer. Shared helpers start a DMA channel, wait for a clock and stop all peripherals. A pin is one byte.
-   - The five `F6` requests that change settings share one trial copy and one check. The `F5` requests check their length in one table.
-   - Remainders and one division by 10,000 no longer call the division routine.
+| Application | Clang 23.1 | Arm GCC 16.2 | Limit |
+|---|---:|---:|---:|
+| Default | 49,856 B | 49,544 B | 50,688 B |
+| Remaining default space | 832 B | 1,144 B | |
+| DSP gate | 50,336 B | 50,048 B | 50,688 B |
+| DSP gate and amplifier cycle limit 3 | 50,644 B | 50,404 B | 50,688 B |
+| RAM including 1,536 B stack (default) | 6,832 B | 6,824 B | 8,160 B |
+| RAM including 1,536 B stack (combined) | 6,872 B | 6,864 B | 8,160 B |
 
-The fixed header still begins at offset 0x200, the integrity fields at 0x304 and reset code at 0x340. Clang's BSS is 5,144 bytes and retained state 28 bytes. The settings journal, trial rollback log and stock settings occupy separate pages and remain intact.
+The combined image keeps TV infrared, CAN, power management, macros and audio history. It leaves 556 B with Clang and 796 B with GCC in physical flash, including the 512 B reserved for migration. That leaves 44 B and 284 B respectively for growth within the release budget. The local linker was LLD 22.1.8. Both builds reserve 28 B of retained state in the separate 32 B KEEP area. Use a matching DSP host and check the legacy migration restriction above before installing.
 
-## Next consolidation work
+From the repository root, build this combination with either compiler by setting `--compiler` to `clang` or `gcc`.
 
-The Clang map attributes 24,914 bytes of linked code and constants to core, 7,030 to power management, 6,723 to board and 1,728 to audio. These figures exclude linker padding.
+```sh
+python3 target/n32g031/build.py build/l7870-full/clang --platform L7870 --compiler clang --profile full --dsp-gate --tv-ir
+```
 
-| Priority | Candidate | Experiment and acceptance criteria |
-|---|---|---|
-| 1 | Host command dispatch | Group cases that share length checks and response layouts. Compare every accepted and malformed packet, including silent rejection, side effects and byte order. Measure table bytes as well as code. |
-| 2 | Core tick and outputs | Use the disassembly to identify repeated operations. Extract one repeated sequence at a time and check stack high-water usage, GPIO ordering, wake latency and CAN reception. Keep volatile accesses in order. |
-| 3 | Toolchain | Recheck optimization choices on each supported compiler. An exploratory Clang build with inlining disabled grew by over 700 bytes. On the source before v0.5.0, compiling core, audio and power management as one file saved nothing on top of the options above. LTO could not be evaluated with LLVM 23 bitcode and LLD 19. Retest with matching versions and verify the early integrity code and fixed fields. |
+Snapshot fingerprint on top of `39326fef` is `349717964422f17e65b5ab9493cd35c69a51ea75b6f5ff088f954732d3986dca`. To reproduce the fingerprint, sort the repository-relative paths of the files directly under `target/n32g031/app`, plus `target/n32g031/{build,presets}.py` and `prototype/runtime/crc.{c,h}`. For each path concatenate its UTF-8 bytes, a zero byte and the binary SHA-256 digest of the contents. Hash the resulting stream with SHA-256.
 
-Removing host tests, Android code or documentation cannot shrink this image. The build already garbage-collects unused sections. Larger buffers in BSS cost RAM, and reducing them could lose frames. Avoid reclaiming log pages or raising the release budget to meet a size target.
+The 1,536 B stack floor is asserted in `target/n32g031/app/memory.ld` against `_stack = ORIGIN(RAM) + LENGTH(RAM)` (8 KiB SRAM minus the 32 B retained `KEEP` area). The CI guard computes the allocatable `.data` + `.bss` span below `_stack`, excludes `.noinit` in `KEEP`, checks the 1,536 B stack reservation against 8,160 B, and verifies the vector stack word against `_stack`.
+
+Build into a fresh directory under `build/` before quoting a size. Local images may predate the latest source changes. `--without` leaves optional parts out (roughly: `power` about 4 KB, `can` about 5.2 KB, `macros` about 0.4 KB, `audio-log` about 1.1 KB). The L7870 audio packaging script enforces the 50,688-byte limit for both TV IR variants. The separate CI measurements of example settings and individual options allow the full physical region.
+
+## What changed with the 50 KiB layout
+
+The previous layout gave the application at most 48 KiB (`0x08002000`–`0x0800DFFF`) with a 48,128-byte release budget and four pages each for the settings log (`0x0800E000`–`0x0800E7FF`) and trial log (`0x0800E800`–`0x0800EFFF`). The stock 2026.07.21 compatibility work needed the extra space, so the layout moved to:
+
+| Range | Content |
+|---|---|
+| `0x08002000`–`0x0800E7FF` | Application, 50 KiB (51,200 bytes) |
+| `0x0800E800`–`0x0800EBFF` | Settings log, 2 pages of 512 |
+| `0x0800EC00`–`0x0800EFFF` | Trial log, 2 pages of 512 |
+| `0x0800F000`–`0x0800FFFF` | Stock settings, never written |
+
+The 2+2 page logs reduce wear headroom compared with the old 4+4-page layout, and the larger application region overwrites the old OpenFYT logs at `0x0800E000`–`0x0800EFFF` on the first update. See the migration note in [the firmware changelog](../target/n32g031/CHANGELOG.md) and [storage.md](storage.md).
+
+## Historical measurements (earlier 48 KiB layout)
+
+These numbers were measured against the earlier 48,128 B budget and are kept as engineering history only; their margins are not comparable with the current 50 KiB budget.
+
+- Authoritative baseline at branch HEAD `40034a8` (AIP-037): 43,932 B `openfyt.bin`, 43,912 B `size` text, 5,156 B bss, 1,484 B RAM margin. Later 0.6.2 builds measured 47,604 B default, 47,964 B with amplifier cycling protection and 48,120 B with the DSP gate.
+- The early power-management and stock-gap closure passes, the four Clang size options in `toolchain()`, the two/three-byte reply sharing, and the status-table refactor reduced the image from the high 47 KB range to the mid-43 KB range; the stock 2026.07.21 compatibility work then added roughly 2 KB. The tactics remain valid: keep hot immutable tables in the 320-byte gap after the vectors and check the `.gap` assertion, use `-fno-jump-tables` for Clang's `core.c` (GCC already does), keep the Clang size options in `toolchain()`, and prefer shared reply helpers and table-driven packing.
 
 ## Reproduce from the repository root
 
@@ -106,17 +82,17 @@ Removing host tests, Android code or documentation cannot shrink this image. The
 for compiler in clang gcc; do
     python3 target/n32g031/build.py "build/size-$compiler" --compiler "$compiler"
     python3 target/n32g031/build.py "build/size-$compiler-settings" --compiler "$compiler" \
-        --settings target/n32g031/settings.example.json
+        --max-size 51200 --settings target/n32g031/settings.example.json
     arm-none-eabi-size -A "build/size-$compiler/openfyt.elf"
     arm-none-eabi-nm -S --size-sort -t d "build/size-$compiler/openfyt.elf" | tail -25
 done
 ```
 
-Inspect each `openfyt.map` for table placement. For a historical comparison only, use `--max-size 49152` in a scratch directory to measure an over-budget baseline. Keep the normal budget for release builds.
+Inspect each `openfyt.map` for table placement. Keep the normal budget for release builds. The former `--max-size 49152` historical comparison flag is below the current default and will usually fail the build now; use it only for a deliberately limited measurement.
 
 ## Budget enforcement
 
-`.github/workflows/check_flash_budget.py` reads the built `openfyt.bin` and `openfyt.elf` with Python 3 stdlib only and fails if the sealed image exceeds 48,128 B or if allocatable NOBITS (`size` bss) plus the 1,536 B minimum stack exceeds 8,176 B. It prints the actual margins and points to this document on failure.
+`.github/workflows/check_flash_budget.py` reads the built `openfyt.bin` and `openfyt.elf` with Python 3 stdlib only and fails if the sealed image exceeds 51,200 B (50 KiB app region `0x08002000`–`0x0800E7FF`), if the `.data`/`.bss` span plus the 1,536 B minimum stack exceeds the 8,160 B stack window, or if the vector stack pointer differs from `_stack`. It prints actual flash and RAM margins and points to this document on failure.
 
 Exact enforcement command, from the repository root:
 

@@ -326,7 +326,7 @@ public final class SerialLink {
     }
 
     private boolean sendNative(FytServiceClient.Port source, byte[] frame, int observed,
-                               java.util.function.BooleanSupplier valid, Runnable failed) {
+                               java.util.function.BooleanSupplier valid, Runnable failed, WriteReceipt receipt) {
         int[] data = NativeUart.request(frame);
         if (data == null) return false;
         try {
@@ -338,7 +338,9 @@ public final class SerialLink {
                 }
                 if (data.length == 5 && data[0] == 0xF7 && data[4] == 0xF2)
                     runOnControl(() -> expectDiag(source));
-                if (!source.write(data)) {
+                boolean submitted = source.write(data);
+                if (receipt != null) receipt.complete(submitted ? WriteReceipt.State.BINDER_SUBMITTED : WriteReceipt.State.FAILED);
+                if (!submitted) {
                     if (failed != null) ui.post(failed);
                     runOnControl(() -> { if (port == source) nativeOffline("FYT UART write failed"); });
                 }
@@ -596,15 +598,25 @@ public final class SerialLink {
     }
 
     public boolean send(byte[] framed, int expectedEpoch, java.util.function.BooleanSupplier valid, Runnable failed) {
-        if (!epoch.valid(expectedEpoch)) return false;
-        return send(framed, valid, failed);
+        return enqueue(framed, expectedEpoch, valid, failed, null);
     }
 
     boolean send(byte[] framed, java.util.function.BooleanSupplier valid, Runnable failed) {
-        if (suspended || closed) return false;
-        int observed = epoch.current();
+        return enqueue(framed, epoch.current(), valid, failed, null);
+    }
+
+    boolean sendTracked(byte[] frame, int observed, WriteReceipt receipt) {
+        boolean queued = enqueue(frame, observed, () -> receipt.status(epoch.current(),
+                android.os.SystemClock.elapsedRealtime()) == WriteReceipt.State.QUEUED, null, receipt);
+        if (!queued) receipt.complete(WriteReceipt.State.REJECTED);
+        return queued;
+    }
+
+    private boolean enqueue(byte[] framed, int observed, java.util.function.BooleanSupplier valid,
+                            Runnable failed, WriteReceipt receipt) {
+        if (suspended || closed || !epoch.valid(observed)) return false;
         FytServiceClient.Port source = port;
-        if (source != null && nativeReady) return sendNative(source, framed, observed, valid, failed);
+        if (source != null && nativeReady) return sendNative(source, framed, observed, valid, failed, receipt);
         UsbDeviceConnection c = conn;
         UsbEndpoint out = epOut;
         if (!running || c == null || out == null || !epoch.valid(observed)) return false;
@@ -619,6 +631,8 @@ public final class SerialLink {
                     } catch (RuntimeException detached) {
                         written = -1;
                     }
+                    if (receipt != null) receipt.complete(written == framed.length
+                            ? WriteReceipt.State.USB_TRANSFERRED : WriteReceipt.State.FAILED);
                     if (written != framed.length) {
                         if (failed != null) ui.post(failed);
                         recoverConnection(c, "USB-UART write failed");
@@ -660,6 +674,21 @@ public final class SerialLink {
                     recoverConnection(c, "USB-UART read failed");
                     break;
                 }
+                if (n < 0) {
+                    // Some Android bulkTransfer builds return negative for both timeout and
+                    // a detached/revoked device. Only tear down when the device is really gone.
+                    if (!usbDeviceActive(dev)) {
+                        recoverConnection(c, "USB-UART read failed");
+                        break;
+                    }
+                    try {
+                        Thread.sleep(150);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    continue;
+                }
                 if (n > 0) {
                     if (dev != null && dev.getVendorId() == 0x0403) {
                         int pkt = Math.max(64, in.getMaxPacketSize());
@@ -686,6 +715,22 @@ public final class SerialLink {
         }, "OpenFYT-Serial");
         reader.setDaemon(true);
         reader.start();
+    }
+
+    /** True only while the active adapter is still attached and permission remains granted. */
+    private boolean usbDeviceActive(UsbDevice dev) {
+        if (dev == null) return false;
+        try {
+            UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
+            if (mgr == null || !mgr.hasPermission(dev)) return false;
+            Map<String, UsbDevice> devices = mgr.getDeviceList();
+            if (devices == null) return false;
+            for (UsbDevice d : devices.values()) {
+                if (d != null && d.getDeviceId() == dev.getDeviceId()) return true;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
     }
 
     private synchronized void closeConnection() {

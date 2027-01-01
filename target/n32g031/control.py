@@ -1020,42 +1020,43 @@ def main(argv=None):
             skipped = 0
             want_dirs = ('mcu', 'rx') if args.inject else ('host', 'tx')
             prev_time = None
-            for line_no, line in enumerate(args.file.read_text(encoding='utf-8').splitlines(), 1):
-                line = line.strip()
-                if not line:
-                    continue
-                rec = json.loads(line)
-                rec_dir = rec.get('dir')
-                if rec_dir is None:
-                    if not args.allow_unknown_dir:
-                        raise ValueError('line %d: missing dir field (pass --allow-unknown-dir to allow)' % line_no)
-                elif str(rec_dir).lower() not in want_dirs:
-                    skipped += 1
-                    continue
-                raw_p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
-                if raw_p[:1] == b'\xe9' and len(raw_p) > 1:
-                    body = raw_p[1:]
-                elif raw_p and raw_p[0] in (0x2E, 0x5A, 0xA5, 0xAA, 0x55, 0xFD, 0x02):
-                    body = raw_p
-                else:
-                    continue
-                rec_time = rec.get('time')
-                if args.speed > 0 and prev_time is not None and isinstance(rec_time, (int, float)):
-                    dt = (rec_time - prev_time) / args.speed
-                    if dt > 0:
-                        target = link.now() + dt
-                        while link.now() < target:
-                            rem = max(1, int(round((target - link.now()) * 1000)))
-                            client.poll(b'', min(50, rem))
-                if isinstance(rec_time, (int, float)):
-                    prev_time = rec_time
-                if args.inject:
-                    client.ask(b'\xf5\x02\x00' + body, b'\xf5\x02', seconds=0.3)
-                else:
-                    client.poll(frame(b'\xe9' + body), 10)
-                sent += 1
-                if args.limit and sent >= args.limit:
-                    break
+            with args.file.open(encoding='utf-8') as rows:
+                for line_no, line in enumerate(rows, 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    rec = json.loads(line)
+                    rec_dir = rec.get('dir')
+                    if rec_dir is None:
+                        if not args.allow_unknown_dir:
+                            raise ValueError('line %d: missing dir field (pass --allow-unknown-dir to allow)' % line_no)
+                    elif str(rec_dir).lower() not in want_dirs:
+                        skipped += 1
+                        continue
+                    raw_p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
+                    if raw_p[:1] == b'\xe9' and len(raw_p) > 1:
+                        body = raw_p[1:]
+                    elif raw_p and raw_p[0] in (0x2E, 0x5A, 0xA5, 0xAA, 0x55, 0xFD, 0x02):
+                        body = raw_p
+                    else:
+                        continue
+                    rec_time = rec.get('time')
+                    if args.speed > 0 and prev_time is not None and isinstance(rec_time, (int, float)):
+                        dt = (rec_time - prev_time) / args.speed
+                        if dt > 0:
+                            target = link.now() + dt
+                            while link.now() < target:
+                                rem = max(1, int(round((target - link.now()) * 1000)))
+                                client.poll(b'', min(50, rem))
+                    if isinstance(rec_time, (int, float)):
+                        prev_time = rec_time
+                    if args.inject:
+                        client.ask(b'\xf5\x02\x00' + body, b'\xf5\x02', seconds=0.3)
+                    else:
+                        client.poll(frame(b'\xe9' + body), 10)
+                    sent += 1
+                    if args.limit and sent >= args.limit:
+                        break
             print(json.dumps({'replayed': sent, 'skipped': skipped}) if args.json
                   else 'replayed %d CAN frame(s) (%d skipped)' % (sent, skipped))
             return 0

@@ -6,6 +6,9 @@ enum { HEADER=4, WORDS=TRIAL_PAGE/4, NO_STORAGE=0x80 };
 
 static uint32_t word(uint32_t page, unsigned at) { return flash_read(page+at*4); }
 static bool own(uint32_t page) { return word(page,0)==TRIAL_MAGIC && word(page,2)==~word(page,1); }
+bool trial_old_layout(void) {
+    return own(STORE_BASE)|own(STORE_BASE+STORE_PAGE);
+}
 static bool blank_from(uint32_t page, unsigned at) {
     for(;at<WORDS;++at) if(word(page,at)!=BLANK) return false;
     return true;
@@ -18,6 +21,19 @@ static bool torn(uint32_t page) {
 static uint32_t page_at(unsigned index) { return TRIAL_BASE+index*TRIAL_PAGE; }
 
 void trial_init(Trial *t, uint32_t id) {
+    /* mcu-v0.6.x used these two areas as trial pages 0/1 and the new TRIAL_BASE as
+     * pages 2/3. A re-flash of the same image must not adopt the old spent history. */
+    if(trial_old_layout()) {
+        t->id=id; t->claimed=true;                /* Preserve paid RAM time if a flash operation fails. */
+        for(unsigned i=0;i<TRIAL_PAGES;++i) {
+            uint32_t page=page_at(i);
+            if(!blank_from(page,0) && !flash_erase(page)) return;
+        }
+        for(unsigned i=0;i<TRIAL_PAGES;++i) {
+            uint32_t page=STORE_BASE+i*STORE_PAGE;
+            if(own(page) && !flash_erase(page)) return;
+        }
+    }
     *t=(Trial){.id=id, .state=TRIAL_NEW};
     uint32_t best=0;
     for(unsigned i=0;i<TRIAL_PAGES;++i) {

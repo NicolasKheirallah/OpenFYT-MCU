@@ -3,6 +3,7 @@ package org.openfyt.companion;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /** One pass over ordered, profile-scoped v1 events. Pair by time, never by value. */
 final class DecoderAnalysis {
@@ -83,6 +84,18 @@ final class DecoderAnalysis {
         Sample(long time, int value) { this.time = time; this.value = value; }
     }
 
+    private static final class RawRef {
+        final Sample sample;
+        final long time;
+        final int index;
+        RawRef(Sample sample, int index) {
+            this.sample = sample;
+            this.time = sample.time;
+            this.index = index;
+        }
+        RawRef(long time, int index) { this.sample = null; this.time = time; this.index = index; }
+    }
+
     private final class Stats {
         final ArrayList<Sample> raw = new ArrayList<>(), direct = new ArrayList<>();
         int count, callbacks, equal, different, transitions;
@@ -91,28 +104,48 @@ final class DecoderAnalysis {
         boolean paired;
 
         void finish() {
-            int i = 0, prior = -1;
-            for (Sample cb : direct) {
-                while (i < raw.size() && raw.get(i).time < cb.time - WINDOW) i++;
-                if (i == raw.size()) break;
-                while (i + 1 < raw.size() && Math.abs(raw.get(i+1).time - cb.time)
-                        < Math.abs(raw.get(i).time - cb.time)) i++;
-                Sample f = raw.get(i);
-                if (f.time > cb.time + WINDOW) continue;
-                i++;
-                paired = true;
-                lastLag = (cb.time - f.time) / 1_000_000;
-                if (cb.value == f.value) {
-                    equal++;
-                    if (f.change != null && f.markerSeq == cb.markerSeq) {
-                        pairedChanges.add(f.change);
-                        guide.agree(f.change);
+            int prior = -1;
+            if (!raw.isEmpty() && !direct.isEmpty()) {
+                TreeSet<RawRef> unused = new TreeSet<>((a, b) -> {
+                    int byTime = Long.compare(a.time, b.time);
+                    return byTime != 0 ? byTime : Integer.compare(a.index, b.index);
+                });
+                for (int j = 0; j < raw.size(); j++) unused.add(new RawRef(raw.get(j), j));
+                for (Sample cb : direct) {
+                    RawRef after = unused.ceiling(new RawRef(cb.time, Integer.MIN_VALUE));
+                    RawRef floor = unused.floor(new RawRef(cb.time, Integer.MAX_VALUE));
+                    RawRef chosen = null;
+                    if (floor != null && floor.time == cb.time) {
+                        chosen = after;
+                    } else {
+                        RawRef before = null;
+                        if (floor != null && floor.time < cb.time) {
+                            before = unused.ceiling(new RawRef(floor.time, Integer.MIN_VALUE));
+                        }
+                        long beforeDistance = before == null ? Long.MAX_VALUE : cb.time - before.time;
+                        long afterDistance = after == null ? Long.MAX_VALUE : after.time - cb.time;
+                        if (before != null && beforeDistance <= afterDistance) chosen = before;
+                        else if (after != null) chosen = after;
                     }
-                    if (prior >= 0 && prior != f.value) transitions++;
-                    prior = f.value;
-                } else {
-                    different++;
-                    prior = -1;
+                    if (chosen == null) continue;
+                    long distance = Math.abs(cb.time - chosen.time);
+                    if (distance > WINDOW) continue;
+                    unused.remove(chosen);
+                    Sample f = chosen.sample;
+                    paired = true;
+                    lastLag = (cb.time - f.time) / 1_000_000;
+                    if (cb.value == f.value) {
+                        equal++;
+                        if (f.change != null && f.markerSeq == cb.markerSeq) {
+                            pairedChanges.add(f.change);
+                            guide.agree(f.change);
+                        }
+                        if (prior >= 0 && prior != f.value) transitions++;
+                        prior = f.value;
+                    } else {
+                        different++;
+                        prior = -1;
+                    }
                 }
             }
             raw.clear();

@@ -21,6 +21,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path
+from build import APP_LIMIT
 
 BLOCK = 256
 FAMILY = b'N32G031.Page0_5K.Flash64K.FYT.'
@@ -89,8 +90,15 @@ def cstr(data, offset, size):
     return chunk.decode('ascii', 'replace')
 
 
-def validate_update_bytes(data, limit=0xD000):
+def crc_of(image):
+    """CRC-32 of an image with the stored CRC word omitted."""
+    return zlib.crc32(image[CHECK_END:], zlib.crc32(image[:CHECK_END - 4]))
+
+
+def validate_update_bytes(data, limit=APP_LIMIT):
     """Validate an N32G031 Stm32ud.bin update image and return its block count."""
+    if not isinstance(limit, int) or limit <= 0 or limit > APP_LIMIT or limit % BLOCK:
+        raise BenchError('invalid application limit')
     if not data or (sum(data) & 0xFF) != 0xFF:
         raise BenchError('checksum mismatch (byte sum does not end in 0xFF)')
     image = data[:-1]
@@ -102,12 +110,12 @@ def validate_update_bytes(data, limit=0xD000):
     if not (0x20000000 < stack <= 0x20002000 and entry & 1 and 0x080020C0 <= entry < 0x08002000 + len(image)):
         raise BenchError('bad stack or entry address')
     has_magic = image[CHECK_AT:CHECK_AT + 4] == MAGIC
-    if has_magic or image[0x280:0x300].startswith(b'OpenFYT'):
-        if len(image) > 0xC000:
-            raise BenchError('OpenFYT image exceeds 48 KiB limit (%d bytes)' % len(image))
+    if has_magic or b'OpenFYT' in image[0x280:0x300]:
+        if len(image) > 0xC800:
+            raise BenchError('OpenFYT image exceeds 50 KiB limit (%d bytes)' % len(image))
         length = int.from_bytes(image[CHECK_AT + 4:CHECK_AT + 8], 'little')
         stored = int.from_bytes(image[CHECK_END - 4:CHECK_END], 'little')
-        calc = zlib.crc32(image[:CHECK_END - 4] + image[CHECK_END:])
+        calc = crc_of(image)
         if not has_magic or length != len(image) or stored != calc:
             raise BenchError('damaged OpenFYT image: length or CRC-32 mismatch')
     return (len(image) + BLOCK - 1) // BLOCK
@@ -118,9 +126,8 @@ def platform_of(version):
     return next((name for name in UPDATERS if '_%s_' % name in version), None)
 
 
-def read_update(path):
-    """Read an update file. From a mcuall6315.bin container, take the image for the N32G031."""
-    data = Path(path).read_bytes()
+def unpack_update(data):
+    """From a raw update or mcuall6315.bin container, return the N32G031 update bytes."""
     if data[0x100:0x104] != b'NEW\0':
         return data
     names = [cstr(data, 0x120 + 16 * i, 16) for i in range(min(int.from_bytes(data[0x110:0x114], 'little'), 32))]
@@ -137,6 +144,11 @@ def read_update(path):
                 raise BenchError('the updater could not match this container to an N32G031 board')
             return entry
     raise BenchError('no N32G031 image in this container')
+
+
+def read_update(path):
+    """Read an update file. From a mcuall6315.bin container, take the image for the N32G031."""
+    return unpack_update(Path(path).read_bytes())
 
 
 def family_variant(family):
@@ -187,7 +199,7 @@ def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=Fa
     image[0x240:0x280] = prod_b.ljust(64, b'\x00')
     image[0x280:0x300] = ver_b.ljust(128, b'\x00')
     image[CHECK_AT:CHECK_AT + 8] = MAGIC + len(image).to_bytes(4, 'little')
-    crc = zlib.crc32(image[:CHECK_END - 4] + image[CHECK_END:])
+    crc = crc_of(image)
     image[CHECK_END - 4:CHECK_END] = crc.to_bytes(4, 'little')
     stamped = bytes(image) + bytes([~sum(image) & 0xFF])
     validate_update_bytes(stamped)
@@ -203,7 +215,8 @@ def stamp_variant(openfyt_path, out_path, variant=None, match_stock=None, e60=Fa
 
 def inspect_update(path, usb_dir=None):
     """Validate a Stm32ud.bin or mcuall6315.bin file and optionally check a FAT32 USB root directory."""
-    whole, data = Path(path).read_bytes(), read_update(path)
+    whole = Path(path).read_bytes()
+    data = unpack_update(whole)
     block_count = validate_update_bytes(data)
     version = cstr(data, 0x280, 128)
     family = cstr(data, 0x200, 64)
@@ -335,27 +348,15 @@ def decode_can_payload(data):
     return {'kind': 'raw', 'ok': None, 'data': data}
 
 
-def _compute_ack_rtt(events):
-    """Compute min/median/max/p99 0xFF ACK RTT (ms) from timestamped (t_ms, dir, payload) events."""
-    rtts = []
-    pending_t = None
-    for t_ms, direction, payload in events:
-        if payload[:1] != b'\xe9' or len(payload) < 2:
-            continue
-        body = payload[1:]
-        if direction == 'mcu' and len(body) >= 4:
-            pending_t = t_ms
-        elif direction == 'host' and body == b'\xff' and pending_t is not None and t_ms >= pending_t:
-            rtts.append(t_ms - pending_t)
-            pending_t = None
+def _ack_rtt_summary(rtts):
     if not rtts:
         return None
-    rtts.sort()
-    n = len(rtts)
-    med = rtts[n // 2] if n % 2 else (rtts[n // 2 - 1] + rtts[n // 2]) / 2.0
-    p99 = rtts[min(n - 1, int(0.99 * n))]
-    return {'count': n, 'min': round(rtts[0], 2), 'median': round(med, 2),
-            'max': round(rtts[-1], 2), 'p99': round(p99, 2)}
+    ordered = sorted(rtts)
+    n = len(ordered)
+    med = ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2.0
+    p99 = ordered[min(n - 1, int(0.99 * n))]
+    return {'count': n, 'min': round(ordered[0], 2), 'median': round(med, 2),
+            'max': round(ordered[-1], 2), 'p99': round(p99, 2)}
 
 
 def inspect_capture(host_path=None, mcu_path=None, is_hex=False, jsonl_path=None):
@@ -365,18 +366,26 @@ def inspect_capture(host_path=None, mcu_path=None, is_hex=False, jsonl_path=None
     ack_rtt_ms = None
     if jsonl_path:
         import json as _json
-        events = []
-        for line in Path(jsonl_path).read_text(encoding='utf-8').splitlines():
-            if not line.strip():
-                continue
-            rec = _json.loads(line)
-            p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
-            d = rec.get('dir', 'mcu')
-            t_val = float(rec.get('time', 0.0))
-            t_ms = t_val * 1000.0 if t_val < 1e6 else t_val
-            events.append((t_ms, d, p))
-            (host_frames if d == 'host' else mcu_frames).append(p)
-        ack_rtt_ms = _compute_ack_rtt(events)
+        ack_pending = None
+        ack_rtts = []
+        with Path(jsonl_path).open(encoding='utf-8') as rows:
+            for line in rows:
+                if not line.strip():
+                    continue
+                rec = _json.loads(line)
+                p = bytes.fromhex(rec['hex']) if 'hex' in rec else bytes(rec.get('payload', []))
+                d = rec.get('dir', 'mcu')
+                t_val = float(rec.get('time', 0.0))
+                t_ms = t_val * 1000.0 if t_val < 1e6 else t_val
+                (host_frames if d == 'host' else mcu_frames).append(p)
+                if p[:1] == b'\xe9' and len(p) > 1:
+                    body = p[1:]
+                    if d == 'mcu' and len(body) >= 4:
+                        ack_pending = t_ms
+                    elif d == 'host' and body == b'\xff' and ack_pending is not None and t_ms >= ack_pending:
+                        ack_rtts.append(t_ms - ack_pending)
+                        ack_pending = None
+        ack_rtt_ms = _ack_rtt_summary(ack_rtts)
     if host_path:
         host_frames, host_tail = frames(_read_stream(host_path, is_hex))
     if mcu_path:
@@ -385,14 +394,30 @@ def inspect_capture(host_path=None, mcu_path=None, is_hex=False, jsonl_path=None
     saw_up = any(p in (b'\x01\xaa\x60', b'\x01\xaa\x56') for p in host_frames)
     saw_init = any(p == b'\x01\x00\x00' for p in host_frames)
     saw_handover = any(p == b'\xeb\x00\x01' for p in host_frames)
-    ec_blocks = [int.from_bytes(p[1:3], 'big') for p in host_frames if p[:1] == b'\xec' and len(p) >= 5]
 
-    can_rx_blocks = [p[1:] for p in mcu_frames if p[:1] == b'\xe9' and len(p) > 1]
-    can_tx_blocks = [p[1:] for p in host_frames if p[:1] == b'\xe9' and len(p) > 1]
-    can_rx_ok = can_rx_bad = can_tx_acks = can_stuck_repeats = 0
+    ec_block_count = 0
+    can_rx_blocks = can_tx_blocks = can_rx_ok = can_rx_bad = 0
+    can_tx_acks = can_stuck_repeats = 0
+    can_bauds, can_protocols = [], []
+    for p in host_frames:
+        if p[:1] == b'\xec' and len(p) >= 5:
+            ec_block_count += 1
+        if p[:1] == b'\xe9' and len(p) > 1:
+            can_tx_blocks += 1
+            if p[1:] == b'\xff':
+                can_tx_acks += 1
+        if p[:1] == b'\x67' and len(p) >= 4:
+            can_bauds.append(int.from_bytes(p[1:4], 'big'))
+        if p[:1] == b'\x61' and len(p) >= 3:
+            can_protocols.append(p[1:3].hex())
+
     prev_rx = None
     repeat_run = 0
-    for blk in can_rx_blocks:
+    for p in mcu_frames:
+        if p[:1] != b'\xe9' or len(p) <= 1:
+            continue
+        can_rx_blocks += 1
+        blk = p[1:]
         info = decode_can_payload(blk)
         if info and info['ok'] is True:
             can_rx_ok += 1
@@ -404,11 +429,6 @@ def inspect_capture(host_path=None, mcu_path=None, is_hex=False, jsonl_path=None
                 can_stuck_repeats += 1
         else:
             prev_rx, repeat_run = blk, 1
-    for blk in can_tx_blocks:
-        if blk == b'\xff':
-            can_tx_acks += 1
-    can_bauds = [int.from_bytes(p[1:4], 'big') for p in host_frames if p[:1] == b'\x67' and len(p) >= 4]
-    can_protocols = [p[1:3].hex() for p in host_frames if p[:1] == b'\x61' and len(p) >= 3]
 
     mcu_versions = []
     ea_statuses = []
@@ -432,13 +452,13 @@ def inspect_capture(host_path=None, mcu_path=None, is_hex=False, jsonl_path=None
         'saw_init': saw_init,
         'trial_prereq_ok': saw_up and saw_init,
         'saw_handover': saw_handover,
-        'ec_block_count': len(ec_blocks),
+        'ec_block_count': ec_block_count,
         'mcu_versions': mcu_versions,
         'ea_statuses': ea_statuses,
         'update_succeeded': 0xF005 in ea_statuses,
         'trial_confirmed': trial_confirmed,
-        'can_rx_blocks': len(can_rx_blocks),
-        'can_tx_blocks': len(can_tx_blocks),
+        'can_rx_blocks': can_rx_blocks,
+        'can_tx_blocks': can_tx_blocks,
         'can_rx_ok': can_rx_ok,
         'can_rx_bad': can_rx_bad,
         'can_tx_acks': can_tx_acks,
@@ -467,7 +487,7 @@ def inspect_dump(dump1_path, dump2_path=None):
         identical = (d1 == d2)
     size_ok = len(d1) == 65536
     bl_ok, bl_sp, bl_pc = _vec_ok(d1, 0x0000, 0x08000000, 0x08002000)
-    app_ok, app_sp, app_pc = _vec_ok(d1, 0x2000, 0x080020C0, 0x0800E000)
+    app_ok, app_sp, app_pc = _vec_ok(d1, 0x2000, 0x080020C0, 0x0800E800)
     family = cstr(d1, 0x2200, 64) if len(d1) >= 0x2240 else ''
     version = cstr(d1, 0x2280, 128) if len(d1) >= 0x2300 else ''
     family_ok = len(d1) >= 0x2200 + len(FAMILY) and d1[0x2200:0x2200 + len(FAMILY)] == FAMILY

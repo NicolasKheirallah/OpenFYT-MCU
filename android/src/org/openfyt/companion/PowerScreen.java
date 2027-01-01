@@ -240,13 +240,12 @@ final class PowerScreen {
                     + " mV   ·   Raw " + s.calibration.raw + " ADC";
         detail.setText(info);
         detail.setVisibility(info.isEmpty() ? 8 : 0);
-        notice.setText(s.notice
-                + (s.ready() && !s.stationary(now) ? "  ·  "
-                                        + (s.moving ? "Moving"
-                                                        : s.canConfirm(now)
-                                                        ? "Speed unknown · Isolated bench only"
-                                                        : "Waiting for vehicle status")
-                                                   : ""));
+        String proofNote = "";
+        if (s.ready() && !s.stationary(now))
+            proofNote = "  ·  " + (s.moving ? "Moving" : "Waiting for vehicle status");
+        else if (s.ready() && s.canConfirm(now) && !s.vehicle)
+            proofNote = "  ·  Speed unknown · Isolated bench only";
+        notice.setText(s.notice + proofNote);
         notice.setTextColor(s.notice.startsWith("Verified") ? CHANNEL_GREEN : WARNING);
         updateActions(now);
     }
@@ -365,7 +364,20 @@ final class PowerScreen {
                 "0 = default or disabled  ·  " + Math.max(1, Policy.MIN[i]) + "–" + max, 0, max, 1,
                 s.draft.get(i), v -> i == 3 ? MODES[v] : String.valueOf(v), v -> change(i, v));
         if (max > 255) {
-            row.root.getChildAt(0).setOnClickListener(v -> {
+            View exact = row.root.getChildAt(0);
+            exact.setMinimumHeight(dp(48));
+            exact.setFocusable(true);
+            exact.setClickable(true);
+            final String prefix = "Enter " + LABEL[i] + " exactly. Current value ";
+            exact.setContentDescription(prefix + row.valueBadge.getText());
+            row.valueBadge.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    exact.setContentDescription(prefix + row.valueBadge.getText());
+                }
+                @Override public void afterTextChanged(android.text.Editable s) {}
+            });
+            exact.setOnClickListener(v -> {
                 if (s.draft == null) return;
                 Policy original = s.base;
                 EditText input = meter("Enter value");
@@ -560,8 +572,8 @@ final class PowerScreen {
         if (chart.getParent() instanceof ViewGroup) ((ViewGroup) chart.getParent()).removeView(chart);
         chart.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(156)));
         add(chart);
-        note("Android session · Latest 7,200 readings. Gaps mean no samples. Amber ignition change, dark "
-             + "blue crank, red low supply.");
+        note("Android session · Latest 7,200 readings. Gaps mean no samples. Amber diamond ignition "
+             + "change, dark blue square crank, red triangle low supply.");
     }
     EditText meter(String hint) {
         EditText e = new EditText(ctx);

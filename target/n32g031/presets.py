@@ -236,13 +236,28 @@ def groups(text):
 
 
 def runs(chosen):
-    """What app/preset.c reads: offset (two bytes, low first), count, then that many bytes."""
+    """What app/preset.c reads: offset, a count, then literal bytes; bit 7 fills with zero."""
     out = bytearray()
     for name, data in chosen.items():
         start, size = LAYOUT[name]
         assert len(data) == size, name
         for a, b in ((0, CALIBRATION[0]), (CALIBRATION[1], size)) if name == 'power' else ((0, size),):
-            out += (start + a).to_bytes(2, 'little') + bytes([b - a]) + data[a:b]
+            at=a
+            while at<b:
+                if data[at]:
+                    end=at+1
+                    while end<b and end-at<127 and (data[end] or end+3>=b or data[end:end+4]!=bytes(4)):
+                        end+=1
+                    out += (start+at).to_bytes(2,'little') + bytes([end-at]) + data[at:end]
+                else:
+                    end=at+1
+                    while end<b and not data[end] and end-at<127:
+                        end+=1
+                    if end-at>=4:
+                        out += (start+at).to_bytes(2,'little') + bytes([0x80|(end-at)])
+                    else:
+                        out += (start+at).to_bytes(2,'little') + bytes([end-at]) + data[at:end]
+                at=end
     return bytes(out)
 
 

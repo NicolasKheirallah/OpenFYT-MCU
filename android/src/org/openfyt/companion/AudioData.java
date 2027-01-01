@@ -486,6 +486,7 @@ final class AudioData {
         int m = d.muteReason, f = d.audioFlags;
         if ((f & 1) != 0) s.add("The user mute is on.");
         if ((f & 2) != 0) s.add("Waiting for Android after a start or an ignition return.");
+        if ((f & 8) != 0) s.add("The host asked for silence (01 00 A1/A2). A source change clears it, sends 01 00 00 05 and uses nominal PA13 mute timers of 1.91 s on DVD or 0.91 s on other sources (OpenFYT tick scheduling can land about 50–100 ms later). A0 releases it; E7 clears host silence but holds PA13 for about 1 s.");
         if ((m & 2) != 0) s.add("Android asked for a short mute.");
         if ((m & 4) != 0) s.add("The supply dipped, as when cranking.");
         if ((m & 8) != 0) s.add((d.muteMore & 4) != 0 ? "The mute after reverse still runs." : "Reverse is engaged and set to mute.");
@@ -507,6 +508,53 @@ final class AudioData {
         if (s.isEmpty()) s.add("The controller has nothing muted and the amplifier output is on. "
                 + "Check the Android volume, the source, the wiring and the amplifier.");
         return s;
+    }
+
+    /** Desired host-silence state captured before the audio line test. */
+    static boolean restoreHostSilence(DiagSnapshot before, DiagSnapshot current) {
+        return before != null && (before.audioFlags & 8) != 0;
+    }
+
+    static byte[] restorePa13Frame(DiagSnapshot before, DiagSnapshot current) {
+        if (before == null || current == null) return null;
+        if (before.source >= 0 && current.source >= 0 && before.source != current.source) return null;
+        boolean desired = restoreHostSilence(before, current);
+        boolean actual = (current.audioFlags & 8) != 0;
+        if (desired == actual) return null;
+        // A0 cuts an active PA13 deadline. Let source, temporary and power timers finish instead.
+        if (current.pa13RemainingMs > 0 && current.pa13Cause != 3) return null;
+        if (current.pa13RemainingMs > 0 && !desired && actual) return null;
+        return OpenFytProtocol.frame(new byte[]{1, 0, (byte) (desired ? 0xA2 : 0xA0)});
+    }
+
+    /** Frames that restore the pre-test amplifier, PA13-mute and user-mute state. */
+    static byte[][] restoreFrames(DiagSnapshot before, DiagSnapshot current) {
+        if (before == null) return new byte[0][];
+        byte[] pa13 = restorePa13Frame(before, current);
+        return pa13 == null
+                ? new byte[][]{
+                        OpenFytProtocol.cmdUserMute(before.userMuted()),
+                        OpenFytProtocol.cmdAmp(before.ampRequested())
+                }
+                : new byte[][]{
+                        OpenFytProtocol.cmdUserMute(before.userMuted()),
+                        pa13,
+                        OpenFytProtocol.cmdAmp(before.ampRequested())
+                };
+    }
+
+    /** F2 verifies all restorable outputs. A source change intentionally owns the PA13 timer. */
+    static boolean restoreVerified(DiagSnapshot before, DiagSnapshot current) {
+        if (before == null || current == null || !current.extendedAudio) return false;
+        if (before.userMuted() != current.userMuted() || before.ampRequested() != current.ampRequested()) {
+            return false;
+        }
+        boolean sourceChanged = before.source >= 0 && current.source >= 0 && before.source != current.source;
+        if (!sourceChanged) {
+            boolean desired = restoreHostSilence(before, current);
+            if (desired != ((current.audioFlags & 8) != 0)) return false;
+        }
+        return true;
     }
 
     static String backup(int[] policy, int[] options) {

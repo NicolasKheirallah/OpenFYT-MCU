@@ -4,7 +4,7 @@ Feed received bytes in and send returned bytes out. The caller owns the link, so
 module cannot reach hardware by itself. The unit's own updater speaks the same protocol
 and takes the same Stm32ud.bin file.
 """
-from build import CHECK_AT, CHECK_END, MAGIC, crc_of
+from build import APP_LIMIT, CHECK_AT, CHECK_END, MAGIC, crc_of
 
 BLOCK = 256
 HEADER_BLOCK = 2                 # The one the bootloader inspects before it erases anything.
@@ -44,16 +44,18 @@ def check_openfyt(image):
     magic = image[CHECK_AT:CHECK_AT + 4] == MAGIC
     if not magic and b'OpenFYT' not in image[0x280:0x300]:
         return                                   # Either mark alone calls for the check.
-    if len(image) > 0xC000:
-        raise UpdateError('OpenFYT image exceeds 48 KiB limit (would overlap settings)')
+    if len(image) > 0xC800:
+        raise UpdateError('OpenFYT image exceeds 50 KiB limit (would overlap settings)')
     length = int.from_bytes(image[CHECK_AT + 4:CHECK_AT + 8], 'little')
     stored = int.from_bytes(image[CHECK_END - 4:CHECK_END], 'little')
     if not magic or length != len(image) or stored != crc_of(image):
         raise UpdateError('damaged OpenFYT image: its length or CRC-32 does not match. Build or copy it again')
 
 
-def blocks_of(update_file, limit=0xD000):
+def blocks_of(update_file, limit=APP_LIMIT):
     """Check an update file and return its application blocks."""
+    if not isinstance(limit, int) or limit <= 0 or limit > APP_LIMIT or limit % BLOCK:
+        raise UpdateError('invalid application limit')
     if sum(update_file) & 0xFF != 0xFF:
         raise UpdateError('checksum mismatch')
     image = update_file[:-1]
@@ -104,6 +106,8 @@ class Updater:
         elif status == 0xF006:                       # Header accepted.
             self.state = 'writing'
             return self._block(0)
+        elif status == 0xF007:
+            return b''                              # Last block verified; F005 is still required.
         elif status < 0xF000 and self.state == 'writing':
             # Progress names the wanted block. Repeats mean that the last one was lost.
             if status < len(self.blocks):

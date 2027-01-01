@@ -10,6 +10,7 @@ import zipfile
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -41,6 +42,16 @@ def test_inspect_update_and_usb(tmp):
     code, out, _ = run_cli('inspect-update', str(good))
     assert code == 0, out
     assert 'NOR_53_L7870_N32P48F64_E60' in out and 'WARNING:' not in out
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def counted_read_bytes(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    with mock.patch.object(Path, 'read_bytes', counted_read_bytes):
+        code, out, _ = run_cli('inspect-update', str(good))
+    assert code == 0 and reads == [good], (reads, out)
 
     # 3G tag produces a warning, still exits 0 when _L7870_ is present.
     tag3g = tmp / 'stock_3g.bin'
@@ -129,6 +140,15 @@ def test_inspect_capture(tmp):
     code, out, _ = run_cli('inspect-capture', '--host', str(ch), '--mcu', str(cm))
     assert code == 0 and 'crc_ok=3 bad=1' in out and 'acks=1' in out and 'stuck_repeats=1' in out, out
     assert '38400' in out and '1234' in out, out
+
+    jsonl = tmp / 'stream.jsonl'
+    jsonl.write_text(
+        '{"time":1.0,"dir":"mcu","hex":"e92e20020101db"}\n'
+        '{"time":1.015,"dir":"host","hex":"e9ff"}\n',
+        encoding='utf-8')
+    with mock.patch.object(Path, 'read_text', side_effect=AssertionError('JSONL must stream')):
+        report = bench.inspect_capture(jsonl_path=jsonl)
+    assert len(report['host_frames']) == 1 and len(report['mcu_frames']) == 1, report
 
 
 def test_inspect_dump(tmp):
@@ -289,7 +309,7 @@ def test_version(tmp):
     git('init', '-q')
     git('add', '-A')
     git('commit', '-qm', 'one')
-    tail = ' SHTU_53_L7870_N32P48F64_3G_E60_V:0.6.1_OpenFYT'
+    tail = ' SHTU_53_L7870_N32P48F64_3G_E60_V:0.7.0_OpenFYT'
     assert version() == version() == '2026.12.27 10:00:00' + tail, version()
     (repo / 'README').write_text('not firmware')
     git('add', '-A')

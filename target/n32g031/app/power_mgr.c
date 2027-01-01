@@ -1,3 +1,4 @@
+#include "call_policy.h"
 #include "power_mgr.h"
 #include "core_internal.h"
 #include <stddef.h>
@@ -32,7 +33,7 @@ PAIRED(rap_s); PAIRED(fast_sleep_m); PAIRED(low_shut_mv); PAIRED(low_rec_mv); PA
 #undef PAIRED
 static bool calibrated(const PowerPolicy *p) { return p->cal_flags&PWR_CAL_VALID; }
 /* Both voltage limits are set together, and only with a calibration. */
-static bool has_mv_limits(const PowerPolicy *p) { return calibrated(p) && PAIR(p,low_shut_mv); }
+STOCK_GCC_INLINE(static) bool has_mv_limits(const PowerPolicy *p) { return calibrated(p) && PAIR(p,low_shut_mv); }
 
 void power_policy_default(PowerPolicy *p) { *p=(PowerPolicy){0}; }
 bool power_policy_is_stock(const PowerPolicy *p) {
@@ -70,10 +71,12 @@ void power_policy_profile(PowerPolicy *p, uint8_t profile) {
     for(unsigned i=0;i<sizeof *p;++i) if(i<SET || i>keep) ((uint8_t *)p)[i]=i<SET ? presets[profile-1][i] : 0;
 }
 /* An edited preset is no longer that preset. Nothing but a preset name is no setting at all. */
-static void relabel(PowerPolicy *p) {
+APART static void relabel(PowerPolicy *p) {
     if(p->profile>=PWR_PROF_CUSTOM) return;
+    if(!FEATURE_POWER_PROFILES && p->profile) { p->profile=PWR_PROF_CUSTOM; return; }
     PowerPolicy as_named=*p;
-    power_policy_profile(&as_named,p->profile);
+    if(FEATURE_POWER_PROFILES) power_policy_profile(&as_named,p->profile);
+    else power_policy_default(&as_named);
     if(!p->profile) as_named.version=p->version;
     for(unsigned i=0;i<sizeof *p;++i)
         if(((const uint8_t *)p)[i]!=((const uint8_t *)&as_named)[i]) { p->profile=PWR_PROF_CUSTOM; return; }
@@ -195,11 +198,11 @@ static bool low_ends_run(const Core *c) {
     return c->pm.low_batt_latched || (c->low && !high_not_low(c) && power_cfg(c)->flags&PWR_FLAG_LOW_BATT_DEEP);
 }
 /* Too many starts in a short time: the battery needs what is left of it for the engine. */
-static bool crank_weak(const Core *c) {
+CLANG_INLINE static bool crank_weak(const Core *c) {
     uint8_t most=power_cfg(c)->crank_max_retries;
     return most && c->pm.crank_win_cnt>most && age(c,c->pm.crank_win_at)<T_CRANK_WINDOW;
 }
-static void crank_end(Core *c) {
+STOCK_CLANG_INLINE(static) void crank_end(Core *c) {
     PowerState *pm=&c->pm;
     uint32_t ms=age(c,pm->crank_start_at);
     pm->crank_active=false;
@@ -321,7 +324,7 @@ void power_set_ready(Core *c) {
     power_host_phase(c);
 }
 void power_clear_ready(Core *c) {
-    c->ready_intent=false;
+    c->ready_intent=false; c->gate=false;
     power_host_phase(c);
 }
 /* Everything that belongs to a running host ends here, before a power cut and before sleep. */
@@ -331,6 +334,15 @@ static void rest(Core *c) {
     power_clear_ready(c);
     c->camera_ticks=0; c->camera_power_off=false;
     c->panel_host=c->cam_host=c->camera=c->crank_mute_logged=c->host_back=false;
+    c->acc_deferred=false; c->cam_evt=c->reverse_left=0;
+    c->gate=false; c->mute_timer=0; c->mute_armed=false;
+    c->host_silent=c->touch_c2c=false; c->touch_delay=0; c->touch_ir=0;
+    c->ir_head=c->ir_tail=c->handshake=0; c->host_hold_s=c->paused_hold_s=0;
+#if OPENFYT_TV_IR
+    c->tv_ir_delay=0;
+#endif
+    c->dvd_paused=c->dvd_playing=c->e4_cc=false; c->e4_idle=0;
+    c->ind=(Indicator){0}; c->ind_recheck=0;
     c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
     c->muted=true; c->user_muted=c->mute_kept=c->lagging=c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
     /* The source and standby come back with the panel. */
@@ -381,7 +393,7 @@ static uint32_t adapted_minutes(const Core *c, uint32_t minutes) {
     return c->temp_seen && c->soc_temp>=75 && minutes>10 ? 10 : minutes;
 }
 /* How long this sleep lasts and what will have ended it. */
-static void plan_sleep(Core *c) {
+STOCK_INLINE(APART static) void plan_sleep(Core *c) {
     const PowerPolicy *pp=power_cfg(c);
     PowerState *pm=&c->pm;
     uint16_t set_m=PAIR(pp,fast_sleep_m);
@@ -411,6 +423,7 @@ static void power_off(Core *c) {
 /* The host is off or suspended. `off` also takes its supply away at once. */
 static void fall_asleep(Core *c, uint8_t reason, bool off) {
     rest(c); c->panel_on=c->panel_ending=false; c->bus_ack_due=false;
+    c->sleep_r6=c->sleep_lo=0;
     enter(c,PWR_SLEEP);
     c->out.camera=c->out.panel=c->out.acc_out=c->out.fan=PIN_RELEASED;
     c->out.avdd0=c->out.avdd1=PIN_RELEASED;
@@ -422,15 +435,43 @@ static void fall_asleep(Core *c, uint8_t reason, bool off) {
 }
 static void run(Core *c) {
     c->panel_wait=c->power==PWR_HOST && c->started ? T_PANEL_AGAIN : T_PANEL;
+    /* The wake preamble precedes the regular report rotation. */
+    if(!PLATFORM_L6315 && c->power==PWR_WAKE && c->acc) {
+        ev(c,0x17,0);
+        report_acc(c);
+        report_acc(c);
+        off_report(c);
+    }
     enter(c,PWR_RUN); c->alive_since=c->off_since=c->panel_at=c->now; c->alive=c->host_back=false; c->reboot=false;
     c->pm.ready_prompts=0; c->pm.ready_prompt_at=0;
-    c->out.power_key=PIN_RELEASED; c->second_at=c->now;
+    c->out.power_key=PIN_RELEASED;
+    /* A silent-host retry resumes the existing report rotation. The first
+     * indicator scan is already counted when the host key is released. */
+    if(!PLATFORM_L6315 && c->cycles) c->ind.report_timer=1;
+    else c->second_at=c->now;
+    /* The retained host's first report falls 600 ms after key release. */
+    if(!PLATFORM_L6315 && c->wait==T_KEY_COLD) c->second_at-=400;
+    c->ind.phase=c->tick_ms;
 }
-/* The host resumes on a low pulse on its power key. */
-static void resume(Core *c, uint16_t lead) {
+/* Lead before the key phase. A fully powered-down host starts with
+ * PB15 high and skips the low pulse used for retained suspend. */
+enum { T_KEY_DEEP=100 };
+STOCK_GCC_APART(static) void resume(Core *c, uint16_t lead) {
+    /* Ignition during negotiation cycles the host for five seconds.
+     * After completed suspend PB14 and PB15 instead fall together. */
+    if(PLATFORM_L6315 && lead==T_KEY_WARM) {
+        c->started=false;
+        cut(c,T_SUPPLY_CUT);
+        return;
+    }
     c->started=true;
     c->out.power_key=PIN_HIGH; enter(c,PWR_WAKE); c->wait=lead;
     c->pm.wake_key_low=c->pm.wake_host_on=false;
+    if(PLATFORM_L6315 && c->acc && lead==T_KEY_COLD) {
+        c->out.supply=c->out.power_key=PIN_LOW;
+        c->wait=1100;
+        c->pm.wake_key_low=true;
+    }
 }
 /* Shared battery and loop protection for both serial inputs. Asked once for each burst of traffic. */
 static bool parked_wake_allowed(Core *c) {
@@ -469,14 +510,16 @@ static bool wake_authorize(Core *c, uint8_t source) {
 static bool woken(Core *c, uint16_t lead) {
     PowerState *pm=&c->pm;
     bool parked=!c->acc;
-    bool host=parked && c->in.host_wake && c->power==PWR_SLEEP && suspends(c);
+    /* The parking cap and wake-loop cutoff leave the MCU in PWR_SLEEP
+     * with PB14 low. Ignore a pending PA10 edge on the cutoff tick. */
+    bool host=parked && c->in.host_wake && c->out.supply==PIN_HIGH && c->power==PWR_SLEEP && suspends(c);
     if(parked && !host && !(c->in.bus_wake && (can_cfg(c)->flags&CAN_FLAG_WAKE_EXTI))) return false;
     if(!wake_authorize(c,host ? WAKE_HOST_SERIAL : parked ? WAKE_CAN_VALID : WAKE_IGNITION)) return false;
     if(parked) {
         if(host && ++pm->host_wakes>10) {
-            pm->sleep_end=SHUT_WAKE_LOOP;
-            power_off(c);
-            went_down(c,EVT_DEEP,SHUT_WAKE_LOOP);
+            /* Stock's 11th wake attempt cuts PB14 and remains in the sleep loop. */
+            c->out.supply=c->out.host_power=c->out.power_key=PIN_LOW;
+            pm->sleep_ms=UINT32_MAX; pm->sleep_end=SHUT_WAKE_LOOP;
             log_event(c,EVT_WAKE_REFUSED,SHUT_WAKE_LOOP);
             return false;
         }
@@ -495,7 +538,7 @@ static bool woken(Core *c, uint16_t lead) {
     }
     bus_rearm(c);
     c->out.antenna=c->out.amp=PIN_LOW;
-    resume(c,lead);
+    resume(c,!PLATFORM_L6315 && c->out.supply==PIN_LOW ? T_KEY_DEEP : lead);
     log_event(c,EVT_WAKE,pm->last_wake_reason);
     return true;
 }
@@ -507,7 +550,11 @@ static void ask_suspend(Core *c) {
     pm->rap_closing=false;
     c->out.unmute=PIN_LOW; silence(c,QUIET_POWER);
     c->out.panel=PIN_LOW; c->panel_on=false; power_clear_ready(c); c->heartbeat=NONE;
-    c->out.acc_out=PIN_LOW; ev0(c,0); ev(c,0x89,0x53);
+    c->out.acc_out=PIN_LOW;
+    /* Final panel and ignition reports precede the suspend request. */
+    ev0(c,0); off_report(c);
+    for(unsigned i=0;i<2;++i) ev0(c,0x32);
+    off_report(c); ev0(c,0); ev(c,0x89,0x53);
     core_amp_off_hold(c); antenna(c,false);                        /* No longer updated from here. */
     enter(c,PWR_ASK); pm->ask_at=c->learn_at=c->now; c->learning=false;
     if((c->low && !high_not_low(c)) || pm->low_batt_latched) pm->shut_reason=SHUT_LOW_BATT;
@@ -522,19 +569,21 @@ static uint32_t suspend_left(const Core *c) {
     if(pm->lim.suspend_ms) return left_of(c,pm->ask_at,pm->lim.suspend_ms);
     return left_of(c,c->since,c->power==PWR_ASK ? T_ASK_LIMIT : T_CONFIRM_LIMIT);
 }
-static void running(Core *c) {
+APART static void running(Core *c) {
     PowerState *pm=&c->pm;
     if(!c->started && age(c,c->since)>=T_FIRST) {
         c->started=true; c->out.power_key=PIN_HIGH; ev0(c,0x61);
+        if(!c->acc) { ev(c,0xD1,c->in.supply); ev0(c,0x22); ev0(c,0x32); }
+        else { report_acc(c); off_report(c); }
     }
     if(c->heartbeat!=NONE && age(c,c->heartbeat_at)>=c->heartbeat*1000u+T_BEAT) { c->heartbeat=NONE; ask_reboot(c); }
     if(c->reboot && age(c,c->reboot_at)>=amp_hold(c,T_SHUTDOWN)) {
         if(!c->notice_at) {
-            panel_refresh(c);
+            shutdown_panel(c);
             if(!c->panel_keep && !c->panel_due) { c->panel_on=false; c->out.panel=PIN_LOW; }
             c->notice_at=(c->now+play_pause(c))|1u;
         }
-        if((int32_t)(c->now-c->notice_at)>=0) { ev0(c,0); cut(c,T_SUPPLY_CUT); }
+        if((int32_t)(c->now-c->notice_at)>=0) { shutdown_notice(c); cut(c,T_SUPPLY_CUT); }
         return;
     }
     if(c->acc) {
@@ -546,7 +595,10 @@ static void running(Core *c) {
         /* After an ignition return, sound waits for the host's next sign of life and for the panel. */
         if(c->resuming && c->host_back && settled(c) && !c->panel_ending) { c->muted=c->resuming=false; lag(c); }
         if(c->resuming && age(c,c->alive_since)>=T_ALIVE) unmute(c);
-        if(!c->alive && !c->low && age(c,c->alive_since)>=T_ALIVE && c->cycles<CYCLE_LIMIT && !c->steady) {
+        /* After an explicit power cycle stock allows ten seconds for
+         * the first reply. Later retries repeat every 13.7 s including boot. */
+        unsigned timeout=c->cycles ? 6900u : c->wait==T_SUPPLY_CUT ? 10000u : T_ALIVE;
+        if(!c->host_hold_s && !c->alive && !c->low && age(c,c->alive_since)>=timeout && c->cycles<CYCLE_LIMIT) {
             ++c->cycles; log_event(c,EVT_HOST_RESTART,c->cycles); cut(c,T_SUPPLY_CUT);
         }
         /* Opt-in bounded prompt while Android has not announced 01 00 00 (arg 0: prompt, not a restart). */
@@ -559,12 +611,12 @@ static void running(Core *c) {
     }
     uint32_t limit=c->off_limit<c->pm.event_limit ? c->off_limit : c->pm.event_limit;
     if(age(c,c->off_since)>=T_OFF_NOTICE && !power_rap_keep_on(c) && !c->pm.off_noticed) {
-        c->pm.off_noticed=true; antenna(c,false); ev0(c,0);
+        c->pm.off_noticed=true; antenna(c,false); shutdown_notice(c);
     }
     if(age(c,c->off_since)>=limit || low_ends_run(c)) ask_suspend(c);
 }
 /* The host has been asked to suspend: waiting for it to agree, then to finish. */
-static void suspending(Core *c) {
+STOCK_GCC_INLINE(CLANG_INLINE_OR_APART static) void suspending(Core *c) {
     bool asked=c->power==PWR_ASK;
     if(c->acc && !(c->low && c->pm.low_batt_latched)) {
         if(asked) { event(c,0xFC,0xCF,1); ev(c,0x89,0x54); }
@@ -595,18 +647,33 @@ void power_step(Core *c) {
             fall_asleep(c,pm->shut_reason,!c->acc && (power_cfg(c)->sleep_mode==SLEEP_MODE_IMMEDIATE || pm->low_batt_latched));
         break;
     case PWR_SLEEP:
+        /* Let PB3 stay low through the suspend settling interval
+         * even if ignition came back while the host was going down. */
+        if(c->acc && age(c,c->since)<350) break;
         if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) {
             power_off(c);
             went_down(c,EVT_DEEP,pm->sleep_end);
         }
         break;
-    case PWR_DEEP: (void)woken(c,100); break;
+    case PWR_DEEP:
+        /* Stock 26C4 holds the rails down for a second after full off. */
+        if(pm->sleep_end!=SHUT_IMMEDIATE || age(c,c->since)>=1000) (void)woken(c,T_KEY_DEEP);
+        break;
     case PWR_WAKE:
-        if(!pm->wake_key_low && age(c,c->since)>=c->wait && c->out.supply==PIN_HIGH) {
-            c->out.power_key=PIN_LOW; pm->wake_key_low=true;
-        }
-        if(!pm->wake_host_on && age(c,c->since)>=c->wait+100u) {
-            c->out.host_power=c->out.supply=PIN_HIGH; pm->wake_host_on=true;
+        /* July 2026 L7870 NOR, after PB14 cutoff. PB15 stays high from
+         * resume through boot. Only a retained host needs a key pulse. */
+        if(!PLATFORM_L6315 && c->wait==T_KEY_DEEP) {
+            uint32_t elapsed=age(c,c->since);
+            if(elapsed>=200u) c->out.host_power=PIN_HIGH;
+            if(elapsed>=202u) c->out.supply=PIN_HIGH;
+        } else {
+            if(PLATFORM_L6315 && c->wait==1100 && age(c,c->since)>=1000) c->out.power_key=PIN_HIGH;
+            if(!pm->wake_key_low && age(c,c->since)>=c->wait && c->out.supply==PIN_HIGH) {
+                c->out.power_key=PIN_LOW; pm->wake_key_low=true;
+            }
+            if(!pm->wake_host_on && age(c,c->since)>=c->wait+100u) {
+                c->out.host_power=c->out.supply=PIN_HIGH; pm->wake_host_on=true;
+            }
         }
         if(age(c,c->since)>=c->wait+(uint32_t)T_KEY_LOW) { run(c); c->out.power_key=PIN_HIGH; }
         break;
@@ -724,8 +791,8 @@ static bool commit(Core *c, PowerPolicy *trial, bool *changed) {
 static uint8_t *put_caps(uint8_t *to) {
     to=head(to,0);
     *to++=PWR_POLICY_VER; *to++=sizeof(PowerPolicy);
-    to=core_be32(to,PWR_CAP_RAP|PWR_CAP_PROFILES|PWR_CAP_CALIBRATION|PWR_CAP_SLEEP_ADC|PWR_CAP_WAKE_GUARD|PWR_CAP_CRANK_STATS|
-        PWR_CAP_ADAPTIVE|PWR_CAP_HISTORY);
+    to=core_be32(to,PWR_CAP_RAP|(FEATURE_POWER_PROFILES ? PWR_CAP_PROFILES : 0)|PWR_CAP_CALIBRATION|PWR_CAP_SLEEP_ADC|PWR_CAP_WAKE_GUARD|PWR_CAP_CRANK_STATS|
+        PWR_CAP_ADAPTIVE|(FEATURE_POWER_HISTORY ? PWR_CAP_HISTORY : 0));
     return done(to,PWR_PROF_MAX,PWR_HIST_MAX);
 }
 static uint8_t *put_policy(const Core *c, uint8_t *to) {
@@ -787,7 +854,8 @@ APART static int change(Core *c, const uint8_t *p, unsigned n, uint8_t *out, boo
         if(profile>PWR_PROF_MAX) return -F6_ERR_RANGE;
         /* STOCK takes the calibration too, so not while driving. */
         if(!profile && moving && calibrated(&trial)) return -F6_ERR_MOVING;
-        power_policy_profile(&trial,profile);
+        if(FEATURE_POWER_PROFILES) power_policy_profile(&trial,profile);
+        else power_policy_default(&trial);
         out[1]=profile;
     }
     }
@@ -809,12 +877,15 @@ static uint8_t *put_status(const Core *c, uint8_t *to) {
 static uint8_t *put_supply(const Core *c, uint8_t *to) {
     const PowerState *pm=&c->pm;
     const PowerPolicy *pp=&c->set.power_cfg;
-    const uint8_t readings[]={pm->adc_filt,pm->adc_min,pm->adc_max,pm->crank_min_adc};
+    enum { FIRST=offsetof(PowerState,adc_filt), COUNT=4 };
+    _Static_assert(offsetof(PowerState,adc_min)==FIRST+1 && offsetof(PowerState,adc_max)==FIRST+2 &&
+                   offsetof(PowerState,crank_min_adc)==FIRST+3,"F6 supply reading order");
+    const uint8_t *readings=(const uint8_t *)pm+FIRST;
     to=head(to,5);
     *to++=c->in.supply;
-    for(unsigned i=0;i<sizeof readings;++i) *to++=readings[i];
+    for(unsigned i=0;i<COUNT;++i) *to++=readings[i];
     /* No minimum yet: reported as 0 mV. */
-    for(unsigned i=0;i<sizeof readings;++i) to=core_be16(to,i&1 && readings[i]==NONE ? 0 : power_adc_to_mv(pp,readings[i]));
+    for(unsigned i=0;i<COUNT;++i) to=core_be16(to,i&1 && readings[i]==NONE ? 0 : power_adc_to_mv(pp,readings[i]));
     to=done(to,(uint8_t)pm->trend,calibrated(pp));
     *to++=pm->adc_fault;
     return core_be16(core_be16(to,pm->adc_fault_cnt),pm->low_batt_events);
@@ -855,12 +926,18 @@ static uint8_t *put_calibration(const Core *c, uint8_t *to) {
     const PowerPolicy *pp=&c->set.power_cfg;
     to=head(to,9);
     *to++=calibrated(pp);
-    to=core_be16(to,PAIR(pp,cal_scale)); to=core_be16(to,PAIR(pp,cal_off));
-    to=core_be16(to,PAIR(pp,low_shut_mv)); to=core_be16(to,PAIR(pp,low_rec_mv));
+    /* F6 09 sends the calibration block before the limits, high byte first.
+     * Toggle bit 2 to swap four-byte blocks and bit 0 to swap byte order. */
+    enum { FIRST=offsetof(PowerPolicy,low_shut_mv_lo) };
+    _Static_assert(offsetof(PowerPolicy,low_rec_mv_lo)==FIRST+2 &&
+                   offsetof(PowerPolicy,cal_scale_lo)==FIRST+4 &&
+                   offsetof(PowerPolicy,cal_off_lo)==FIRST+6,"F6 calibration order");
+    const uint8_t *fields=(const uint8_t *)pp+FIRST;
+    for(unsigned i=0;i<8;++i) *to++=fields[i^5u];
     *to++=c->in.supply;
     return core_be16(to,power_adc_to_mv(pp,c->in.supply));
 }
-static uint8_t *put_timers(const Core *c, uint8_t *to) {
+STOCK_GCC_INLINE(static) uint8_t *put_timers(const Core *c, uint8_t *to) {
     const PowerState *pm=&c->pm;
     bool off=c->power==PWR_RUN && !c->acc, asked=c->power>=PWR_ASK && c->power<=PWR_SUSPEND, asleep=c->power==PWR_SLEEP;
     uint32_t most_s=c->set.power_cfg.max_park_h*3600u, crank=pm->crank_active ? age(c,pm->crank_start_at) : 0;
@@ -882,7 +959,7 @@ unsigned power_command_f6(Core *c, const uint8_t *p, unsigned n, uint8_t *out, b
     static const uint8_t lengths[]={1,1,3,1+sizeof(PowerPolicy),1,1,1,1,2,1,0,1,1};
     uint8_t *to=out;
     if(!n) return 0;
-    if(p[0]>=sizeof lengths) to=refuse(to,p[0],F6_ERR_RANGE);
+    if(p[0]>=sizeof lengths || (!FEATURE_POWER_PROFILES && p[0]==8)) to=refuse(to,p[0],F6_ERR_RANGE);
     else if(lengths[p[0]] && n!=lengths[p[0]]) to=refuse(to,p[0],F6_ERR_LEN);
     else switch(p[0]) {
     case 0: to=put_caps(to); break;
@@ -890,7 +967,7 @@ unsigned power_command_f6(Core *c, const uint8_t *p, unsigned n, uint8_t *out, b
     case 4: to=put_status(c,to); break;
     case 5: to=put_supply(c,to); break;
     case 6: to=put_statistics(c,to); break;
-    case 7: to=put_history(c,to); break;
+    case 7: to=FEATURE_POWER_HISTORY ? put_history(c,to) : refuse(to,7,F6_ERR_RANGE); break;
     case 9: to=put_calibration(c,to); break;
     case 12: to=put_timers(c,to); break;
     default: {

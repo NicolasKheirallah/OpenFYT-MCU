@@ -155,7 +155,7 @@ FIRST = dict(policy={'fan_on_c': 65, 'fan_off_c': 55, 'flags': ['crank_mute', 'r
              macros=[{'key': 3, 'trigger': 'long', 'action': 'mute'}])
 SECOND = dict(policy={'low_off': 105, 'low_on': 112})      # One section, and one that clashes with a wide margin.
 EMPTY, OK, FAILED, IMPORTED, PRESET = 0, 1, 2, 4, 5
-OWN = slice(0xE000, 0xE800)
+OWN = slice(0xE800, 0xEC00)
 WORKERS = 4
 CAL = struct.pack('<HhB', 23000, 100, 1)
 
@@ -181,7 +181,7 @@ def flash_with(image, settings=None):
     flash = bytearray(standalone(image))
     if settings is not None:
         body = struct.pack('<II', 1 << 16 | len(settings), 7) + bytes(settings)
-        flash[0xE000:0xE000 + len(body) + 8] = struct.pack('<I', 0x31535946) + body + struct.pack('<I', zlib.crc32(body))
+        flash[0xE800:0xE800 + len(body) + 8] = struct.pack('<I', 0x31535946) + body + struct.pack('<I', zlib.crc32(body))
     return bytes(flash)
 
 
@@ -214,7 +214,7 @@ def storage(m):
 def newest(m):
     """The settings in the newest record, filled up with zeros."""
     best = None
-    for page in range(0xE000, 0xE800, 512):
+    for page in range(0xE800, 0xEC00, 512):
         magic, head, sequence = struct.unpack_from('<III', m.flash, page)
         size = head & 0xFFFF
         if magic == 0x31535946 and zlib.crc32(bytes(m.flash[page + 4:page + 12 + size])) == struct.unpack_from('<I', m.flash, page + 12 + size)[0]:
@@ -228,9 +228,10 @@ def expected(sections, before):
     out, data = bytearray(before), presets.runs(presets.groups(text(**sections)))
     at = 0
     while at < len(data):
-        to, count = struct.unpack_from('<HB', data, at)
-        out[to:to + count] = data[at + 3:at + 3 + count]
-        at += 3 + count
+        to, encoded = struct.unpack_from('<HB', data, at)
+        count, literal = encoded & 0x7F, not encoded & 0x80
+        out[to:to + count] = data[at + 3:at + 3 + count] if literal else bytes(count)
+        at += 3 + count * literal
     out[MARK:SIZE] = struct.pack('<I', zlib.crc32(data))
     return bytes(out)
 
@@ -258,8 +259,13 @@ def applied(images):
     restart(m)
     assert storage(m) == OK and state(m) == got and bytes(m.flash)[OWN] == writes, 'applied or saved again'
     # A change on the unit is saved with the mark, so it stays.
+    # Gated edits commit on the fifth second boundary after the request.
+    since_boot = m.now - m.resets[-1][0]
+    deadline = (int(since_boot // 1000) + 5) * 1000
     assert ask(m, 0xF1, 4, *bytes(4), 70, 60, *bytes(6), 255, 255, 255, *bytes(9))[2] == 0
-    m.run(4000)
+    m.run(int(deadline - (m.now - m.resets[-1][0])) - 1)
+    assert bytes(m.flash)[OWN] == writes, 'saved before the fifth boundary'
+    m.run(21)  # Allow the model to finish programming the record.
     assert newest(m) == bytes(in_use())
     return 'applied once, over stored settings'
 
@@ -295,7 +301,7 @@ def fresh_unit(images):
     m = ready(machine(flash_with(images['none'])))
     blank = bytes(m.flash)[OWN]
     m.run(4000)
-    assert storage(m) == EMPTY and bytes(m.flash)[OWN] == blank == b'\xff' * 0x800
+    assert storage(m) == EMPTY and bytes(m.flash)[OWN] == blank == b'\xff' * 0x400
     return 'blank unit'
 
 
@@ -361,8 +367,11 @@ def cuts(images):
         except PowerCut:
             assert after < total, 'the save took more operations'
         m.cut_after = None
-        # The model still does the write at which the power goes, so the last one completes the record.
-        assert newest(m) == (want if after >= total - 1 else before), 'a mix'
+        # A cut rolls back the interrupted word, including the final commit marker.
+        committed = after == total
+        assert m.flash_ops == start + min(after + 1, total)
+        assert m.flash[0xEA00:0xEA04] == (struct.pack('<I', 0x31535946) if committed else b'\xff' * 4)
+        assert newest(m) == (want if committed else before), 'a mix'
         m.power_on()
         m.run(1500)
         assert newest(m) == want, 'not applied again'
@@ -399,7 +408,9 @@ def command_line(out):
     bad.write_text(text(policy={'fan_on': 1}))
 
     def run(name, *arguments):
-        return subprocess.run([sys.executable, ROOT / 'build.py', out / name, *arguments], capture_output=True, text=True)
+        return subprocess.run([sys.executable, ROOT / 'build.py', out / name,
+                               '--max-size', str(builder.APP_LIMIT), *arguments],
+                              capture_output=True, text=True)
     with ThreadPoolExecutor() as pool:
         fine, wrong, missing, trimmed, example = pool.map(lambda a: run(*a), (
             ('a', '--settings', good), ('b', '--settings', bad), ('c', '--settings', out / 'none.json'),
@@ -424,7 +435,8 @@ def image(out):
                'broken': ('PRESET=204,0,24,' + ','.join(map(str, damaged)), 'PRESET_ID=1,2,3,4')}
     with ThreadPoolExecutor() as pool:
         command = pool.submit(command_line, out / 'command')
-        images = dict(zip(choices, pool.map(lambda name: builder.build(out / name, choices[name]), choices)))
+        images = dict(zip(choices, pool.map(
+            lambda name: builder.build(out / name, choices[name], max_size=builder.APP_LIMIT), choices)))
         print(command.result(), flush=True)
     print('built-in settings take %d bytes here' % (len(images['first']) - len(images['none'])))
     from rig import forked

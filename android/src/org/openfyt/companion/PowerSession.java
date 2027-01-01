@@ -59,15 +59,30 @@ final class PowerSession {
         return ready() && at[s] > 0 && now - at[s] < (s == 4 || s == 12 ? 3500 : 12000);
     }
     boolean stationary(long now) { return canConfirm(now); }
-    boolean canConfirm(long now) {
-        if (moving || vehicleAt <= 0 || now - vehicleAt >= 3500)
+    /** True only with a genuine stationary vehicle proof (not the isolated-bench fallback). */
+    boolean vehicleStationary(long now) {
+        if (moving || vehicleAt <= 0 || now < vehicleAt || now - vehicleAt >= 3500 || !vehicle)
             return false;
-        if (!vehicle)
-            return true;   // Isolated bench confirmation when no vehicle proof exists.
-        if (f5Valid && !f5Moving && now - f5At < 3500)
+        boolean f5Fresh = f5Valid && !f5Moving && f5At > 0 && now >= f5At && now - f5At < 3500;
+        if (f5Fresh) return true;
+        return f1Valid && !f1Moving && f1At > 0 && now >= f1At && now - f1At < 3500
+                && fresh(4, now) && fresh(12, now)
+                && live != null && live.acc && !live.door;
+    }
+    boolean canConfirm(long now) {
+        if (moving || vehicleAt <= 0 || now < vehicleAt || now - vehicleAt >= 3500)
+            return false;
+        boolean f5Fresh = f5Valid && !f5Moving && f5At > 0 && now >= f5At && now - f5At < 3500;
+        boolean f5StatusFresh = !f5Moving && f5At > 0 && now >= f5At && now - f5At < 3500;
+        if (!vehicle) {
+            // Isolated bench: a fresh non-moving F5 status without a valid speed report allows
+            // operator-declared bench confirmation. With no F5 at all there is no bench proof.
+            return f5StatusFresh || (f5At == 0 && f1At == 0 && !moving);
+        }
+        if (f5Fresh)
             return true;
         // CAN-less builds: F1 06 stationary injection plus fresh F6 04 (acc/door) and F6 0C.
-        return f1Valid && !f1Moving && now - f1At < 3500
+        return f1Valid && !f1Moving && f1At > 0 && now >= f1At && now - f1At < 3500
                 && fresh(4, now) && fresh(12, now)
                 && live != null && live.acc && !live.door;
     }
@@ -85,13 +100,23 @@ final class PowerSession {
     }
     /** Recomputes the stationary proof whenever F5 00, F1 06, F6 04 or F6 0C arrives. */
     void refreshVehicle(long now) {
-        moving = (f5Moving && now - f5At < 3500) || (f1Moving && now - f1At < 3500);
-        boolean f5 = f5Valid && !f5Moving && now - f5At < 3500;
-        boolean lean = f1Valid && !f1Moving && now - f1At < 3500
+        boolean f5Fresh = f5At > 0 && now >= f5At && now - f5At < 3500;
+        boolean f1Fresh = f1At > 0 && now >= f1At && now - f1At < 3500;
+        moving = (f5Moving && f5Fresh) || (f1Moving && f1Fresh);
+        boolean f5 = f5Valid && f5Fresh && !f5Moving;
+        boolean lean = f1Valid && f1Fresh && !f1Moving
                 && fresh(4, now) && fresh(12, now)
                 && live != null && live.acc && !live.door;
-        vehicle = f5 || lean;
-        vehicleAt = f5 ? f5At : lean ? f1At : (vehicle ? 0 : vehicleAt);
+        vehicle = !moving && (f5 || lean);
+        if (vehicleAt > 0 && now < vehicleAt) vehicleAt = 0;   // clock moved backwards
+        if (f5)
+            vehicleAt = f5At;
+        else if (lean)
+            vehicleAt = f1At;
+        else if (!moving && f5Fresh)
+            vehicleAt = f5At;   // fresh non-moving F5 status with no valid speed proof: bench only
+        else if (f5At > 0 || f1At > 0)
+            vehicleAt = 0;      // proof existed and was lost or expired
     }
     void link(boolean on) {
         boolean interrupted = busy();
@@ -148,7 +173,7 @@ final class PowerSession {
         int id = ++token;
         boolean guarded = phase == Phase.ARM || phase == Phase.WRITE;
         boolean bench = isolatedBench;
-        long until = guarded ? Math.min(deadline, vehicleAt + 3500) : deadline;
+        long until = guarded ? Math.min(deadline, Math.max(vehicleAt, 0) + 3500) : deadline;
         if (!port.send(q.frame, () -> id == token && clock.getAsLong() < until
                                 && (!guarded || (!moving && vehicle != bench)), () -> {
                 if (token == id)
@@ -224,6 +249,13 @@ final class PowerSession {
         if (send(r.request(), now))
             due[r.id] = now + period;
         return true;
+    }
+    /** Requests one fresh read immediately for a safety interlock; never clobbers a pending exchange. */
+    boolean refresh(Read r, long now) {
+        if (!connected || missing || busy() || pending != null || caps == null || !caps.supported())
+            return false;
+        due[r.id] = 0;
+        return poll(r, now, 0);
     }
     void receive(byte[] frame, long now, long date) {
         if (pending == null)

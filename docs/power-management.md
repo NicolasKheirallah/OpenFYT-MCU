@@ -188,12 +188,12 @@ Each of these halves `fast_sleep_m`, down to 2 minutes: a supply within 5 readin
 
 ## 6. Persistent Settings Migration
 
-`store.c` uses a 4-page wear-leveled flash log (`0x0800E000`–`0x0800E7FF`, 512 B/page, 496 B max payload):
+`store.c` uses a 2-page wear-leveled flash log (`0x0800E800`–`0x0800EBFF`, 512 B/page, 496 B max payload); the 2-page trial log is at `0x0800EC00`–`0x0800EFFF` and the stock settings area at `0x0800F000`–`0x0800FFFF` is never written:
 - Record size tiers: `228 B` (core+policy), `260 B` (+macros), `348 B` (+CAN), `372 B` (+audio), **`408 B` (+PowerPolicy)**, `412 B` once settings built into an image were applied.
 - **Upgrade**: Older 228/260/348/372 B records load cleanly; `power_cfg` is zero-filled (`PWR_PROF_STOCK`).
-- **Downgrade**: When `power_cfg` is all-zero (`STOCK`), `store_save()` truncates it and writes a 228–372 B record readable by older builds. The newest short record is also retained on a separate page before long records overwrite it.
+- **Downgrade**: When `power_cfg` is all-zero (`STOCK`), `store_save()` truncates it and writes a 228–372 B record readable by older builds. The newest short record is also retained on the other page before a long record overwrites it, unless both pages already hold records.
 - **Corruption**: Invalid CRC records are ignored. If a stored value is not allowed, only the part it is in returns to its defaults: first the limits that must agree with other settings (`low_hyst_adc` and the mV limits), then the power policy, policy, macros, CAN options or sound options. Two bad parts reset all of these. Learned steering and panel keys are always kept.
-- **Page survey cache**: `store.c` keeps a module-level `Pages` cache (`state[]`, `sequence[]`) filled once by `pages_get()`/`survey()` and reused by `store_blank()`, `store_load()` and `store_save()`, instead of re-checking magic, size and CRC-32 of every page on each call. `store_load()` works on a copy so rejected records are marked `PAGE_OTHER` only there; `store_save()` skips the current best record and any kept short record, updates the target's state/sequence on success, and invalidates the cache if a flash erase or program fails. `store_invalidate()` lets test harnesses that write settings flash directly force a fresh survey.
+- **Page survey cache**: `store.c` keeps a module-level `Pages` cache (`state[]`, `sequence[]`) filled once by `pages_get()`/`survey()` and reused by `store_blank()`, `store_load()` and `store_save()`, instead of re-checking magic, size and CRC-32 of every page on each call. `store_load()` works on a copy so rejected records are marked `PAGE_OTHER` only there; `store_save()` skips the current best record and any kept short record (falling back to the kept short page only when two pages leave no free target), updates the target's state/sequence on success, and invalidates the cache if a flash erase or program fails. `store_invalidate()` lets test harnesses that write settings flash directly force a fresh survey.
 
 ---
 

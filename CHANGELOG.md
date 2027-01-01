@@ -7,7 +7,26 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ## Repository & Documentation
 
-### Unreleased
+### [0.7.0] - 2027-01-01
+
+- Improved L7870 ignition reports, audio mute sequencing, host restart, silent-host recovery and deep sleep. The [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) records the remaining stock differences and flash limits.
+- Reduced flash use in the default L7870 firmware without disabling features. Clang reaches the 50,176-byte CI limit exactly. GCC leaves 180 bytes free.
+
+**MCU firmware 0.7.0** adds experimental support for FYT L6315 on the Nations N32G031. See [OpenFYT vs. stock L6315](docs/l6315-comparison.md) for the benefits, measured behavior and remaining hardware checks.
+
+- Fixed missed long presses on FYT L6315 with all 24 steering keys assigned at the default emulator budget. The full NOR E60 application shrank from 50,576 to 50,548 bytes. See the [firmware test results](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01).
+
+- Added 24-function steering-key learning, one-time stock settings import and ignition restart handling for experimental FYT L6315 N32G031 builds. The [compatibility guide](docs/user-guide.md#l6315-head-units-fyt-uis7862) now distinguishes FYT from Topway TS10 and documents ignition timing, fan behavior and remaining gaps. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) for test coverage.
+
+- **Performance and build work:** Companion hex rendering now uses one allocation-light formatter; update staging and release parsing keep one verified byte snapshot; Python capture/update tools stream JSONL, avoid a second update-file read and calculate CRC-32 without a joined copy. `source_time()` is cached per process. Release packaging reuses content-addressed firmware objects, Android packaging reuses pure-Java classes, and CI checks the flash-budget success marker instead of parsing the same ELF twice. The cache-using and uncached default images compare byte-for-byte, and all 24 release assets pass the existing verifier.
+
+- L7870 now defaults to stock FYT MainServer with hardware DSP audio and amplifier cycling protection. TV infrared is opt-in with `--tv-ir`. Both configurations leave at least 1 KiB of flash free under the new CI limit. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) and [compiler benchmarks](docs/flash-budget.md#stock-fyt-mainserver-toolchain-comparison).
+
+- The MCU shares reply serialization, preserves mute ordering through a pin table and skips identical settings records. Physical UART, erase, PA14 and infrared timing still require board measurements.
+
+- **Flash layout change:** application region is now `0x08002000`–`0x0800E7FF` (50 KiB; app/update limit `0xC800` = 51,200 bytes); OpenFYT settings log is 2 pages at `0x0800E800`–`0x0800EBFF`; trial log is 2 pages at `0x0800EC00`–`0x0800EFFF`; stock settings remain at `0x0800F000`–`0x0800FFFF` and are never written. Firmware, Python and Android validators reject every application larger than `0xC800`, including non-OpenFYT images. Normal release builds stay within `0xC600` (50,688 bytes) so the surviving legacy settings page at `0x0800E600` can be recovered; larger explicit settings/DSP/cycling builds are labeled and blocked for known 4+4-layout installed versions. Trial pages and legacy markers are migrated one-shot with bounded retry.
+
+- Expanded stock 2026.07.21 compatibility with focused regressions across MCU and Companion: source-dependent host key translation (142-record table), `01 AA 63`/`01 AA 90` ready-gate recovery, stock state handlers, raw key modes, `0x67`, the unvalidated six-byte clock, PF6/PF7 state reports, persistent panel `97`, host-silence/source transitions, silent-host retry and the sleep counters. Documentation now separates verified wire behavior from internal stock-state shadowing and leaves hardware-only timing explicitly unverified.
 
 - Traced the [0x3FC prefix word](docs/decoder-firmware.md#prefix-tail-counter) to a 24-bit byte countdown in three paired releases. The generic inspector checks both 64-byte step calls and the conditional fallback for an all-ones word. It leaves the actual length unset.
 
@@ -56,8 +75,12 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 - Traced the [CAN decoder firmware selection path](docs/decoder-firmware.md). The companion now distinguishes the profile’s updater family from FYT’s reported ID and decoder version.
 
 - Added the [WK2 decoder matrix](docs/wk2-decoder.md) and [FYT protocol notes](docs/fyt-decoder.md). They list the frame layouts, differences between LiJun builds and checks that still need a vehicle.
-- Added read-only module 7 diagnostics, capture comparison and motion calibration to [Companion 0.7.0 development builds](android/CHANGELOG.md#fyt-decoder-and-wk2-diagnostics). The MCU protocol is unchanged.
+- Added read-only module 7 diagnostics, capture comparison and motion calibration to [Companion 0.7.0](android/CHANGELOG.md#fyt-decoder-and-wk2-diagnostics). The MCU protocol is unchanged.
 - Updated the [Android release checks](android/README.md#signed-updates) to reject standard debug keys and verify the APK signer and embedded update key in a test build.
+
+### [0.6.2] - 2026-12-31
+- **MCU firmware 0.6.2:** Added the optional MainServer DSP readiness gate (`--dsp-gate`), F2 DSP state diagnostics and feature bit `24`, GM61/158 heartbeat telemetry modes, and FYT temperature/fan commands. Hardened amplifier sequencing, DSP route reconciliation and expiry, supply/ADC fault shutdown and host re-arm, and optional amplifier cycling build flags. Full firmware details are in the [N32G031 changelog](target/n32g031/CHANGELOG.md#mcu-v062---2026-12-31).
+- **Audio tooling and documentation:** `control.py audio-test` checks for a moving vehicle from `F5 00` unless `--bench` is used, retired gain fields are backup-only in `audio-config`, and pin-role wording now distinguishes vendor-software labels from board measurements.
 
 ### [0.6.0] - 2026-12-29
 - **Release packaging and signed CI publishing (`.github/scripts/package-mcu.sh`, `.github/workflows/test.yml`, [CONTRIBUTING.md](CONTRIBUTING.md)):** CI now packages all 16 MCU firmware variants (`L7870` and `L6315` × `NOR`, `SHTU`, `YIN`, `AYI` × `standard` and `E60`) alongside the Android Companion APK and publishes signed component releases on tags.

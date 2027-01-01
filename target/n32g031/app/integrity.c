@@ -3,7 +3,7 @@
 /* Defined in image.c and filled in by build.py: magic, length of the image in bytes, and
  * the CRC-32 of every byte of it except the CRC itself. The magic is for the host tools. */
 extern const volatile uint32_t image_check[3];
-enum { APPLICATION=0x08002000, LIMIT=0xC000, SHORTEST=0x340 };
+enum { APPLICATION=0x08002000, LIMIT=0xC800, SHORTEST=0x340 };
 
 #define STEP (crc=crc>>8^table[(uint8_t)crc])
 static uint32_t over(const uint32_t *table, uint32_t crc, const uint32_t *word, const uint32_t *end) {

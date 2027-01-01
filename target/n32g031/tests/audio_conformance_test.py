@@ -289,9 +289,11 @@ def conformance(image_bytes):
         return replies(b''.join(bytes([item[2]]) for item in m.log if item[1] == 'tx'))
 
     frames = ask((0xF4, 0x02))
-    feat = next((d[2:6] for d in frames if len(d) >= 6 and d[:2] == b'\xf4\x02'), None)
+    feat = next((d[2:] for d in frames if len(d) >= 6 and d[:2] == b'\xf4\x02'), None)
     assert feat is not None, 'no F4 02 reply'
-    mask = int.from_bytes(feat, 'big')
+    mask = int.from_bytes(feat[:4], 'big')
+    tag = feat[4:].rpartition(b'+F')
+    excluded = int(tag[2], 16) if tag[1] and len(tag[2]) == 5 and all(c in b'0123456789ABCDEF' for c in tag[2]) else 0
     # Bit 24 is the optional DSP gate, compiled in only with build.py --dsp-gate.
     assert (mask & ~(1 << 24)) in variant_masks().values(), 'unexpected feature mask 0x%08X' % mask
     assert not mask & (1 << 6), 'retired bit 6 set'
@@ -307,8 +309,11 @@ def conformance(image_bytes):
 
     if mask & (1 << 22):
         d9 = next((d for d in ask((0xF4, 0x09)) if d[:2] == b'\xf4\x09'), None)
-        assert d9 is not None, 'missing F4 09 reply'
-        assert len(d9) == F4_09_HEADER + 6 * d9[9] and len(d9) <= F4_09_MAX, 'bad F4 09 length %d' % len(d9)
+        if excluded & (1 << 11):
+            assert d9 is None, 'unexpected audio timeline'
+        else:
+            assert d9 is not None, 'missing F4 09 reply'
+            assert len(d9) == F4_09_HEADER + 6 * d9[9] and len(d9) <= F4_09_MAX, 'bad F4 09 length %d' % len(d9)
         da = next((d for d in ask((0xF4, 0x0A)) if d[:2] == b'\xf4\x0a'), None)
         assert da is not None and len(da) == F4_0A_SIZE, 'F4 0A must be %d bytes' % F4_0A_SIZE
     return 'F2=%d F3=%d mask=0x%08X audio-log=%s' % (len(d2), len(d3), mask, bool(mask & (1 << 22)))

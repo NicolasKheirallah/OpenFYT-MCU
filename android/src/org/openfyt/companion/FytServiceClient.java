@@ -49,7 +49,7 @@ public final class FytServiceClient implements ServiceConnection {
     private final Listener listener;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<Runnable> cleanup = new ArrayList<>();
-    private boolean bound;
+    private volatile boolean bound;
     private volatile int generation;
     private volatile IBinder mainModule;
     private volatile boolean receivedMcuVersion;
@@ -88,7 +88,6 @@ public final class FytServiceClient implements ServiceConnection {
         ui.removeCallbacks(reopen);
         invalidate();
         rebindActive = false;
-        rebindAttempts = 0;
         rebindGeneration++;
         if (bound) {
             try {
@@ -122,30 +121,54 @@ public final class FytServiceClient implements ServiceConnection {
     }
 
     /**
-     * Route B safe flash trigger. Re-validates the Stm32ud.bin file before sending
-     * main-module command 27 with fixed args {3, 0, 0} and the canonical file path.
+     * Route B safe flash trigger. Revalidates a single source snapshot, stages a unique read-only
+     * copy, and sends main-module command 27 with fixed args {3, 0, 0} and that copy's path.
      * Never sends unsafe sub-commands 0, 1, 2, 4, or 5.
      */
     public String flashMcuRouteB(File stm32udFile) {
-        UpdateValidator.Result check = UpdateValidator.validateFile(stm32udFile);
-        if (!check.valid) {
-            return "Refused: " + check.error;
-        }
+        return flashMcuRouteB(stm32udFile, null, null);
+    }
+
+    /**
+     * Verify again just before dispatch. The vendor accepts a path only and may open it later.
+     */
+    public String flashMcuRouteB(File stm32udFile, File signatureFile, String expectedSha256) {
         IBinder m = mainModule;
         if (m == null || !m.isBinderAlive()) {
             return "Refused: FYT main module is not connected";
         }
+        UpdaterRules.PreparedFlash prepared = UpdaterRules.prepareForFlash(stm32udFile, signatureFile, expectedSha256,
+                ReleaseKey.RSA, ReleaseKey.ALLOW_UNSIGNED_FLASH);
+        if (!prepared.ready()) {
+            return prepared.error;
+        }
+        Staging.SealedCopy sealed;
+        try {
+            sealed = Staging.stageDispatch(context, prepared);
+        } catch (java.io.IOException e) {
+            return "Failed: Route B staging failed: " + e.getMessage();
+        }
+        String version = sealed.prepared.validation.version;
         Parcel p = Parcel.obtain();
         try {
             p.writeInterfaceToken(MOD);
             p.writeInt(CMD_MCU_UPDATE);
             p.writeIntArray(ROUTE_B_ARGS);
             p.writeFloatArray(null);
-            p.writeStringArray(new String[]{stm32udFile.getAbsolutePath()});
+            p.writeStringArray(new String[]{sealed.file.getAbsolutePath()});
+            if (m != mainModule || !m.isBinderAlive()) return "Refused: FYT service changed during staging";
+            try {
+                String error = UpdaterRules.verifyStagedBytes(prepared,
+                        UpdaterRules.readExact(sealed.file, UpdateValidator.LIMIT + 1));
+                if (error != null) return "Refused: " + error;
+            } catch (java.io.IOException | RuntimeException e) {
+                return "Refused: cannot recheck Route B file: " + e.getMessage();
+            }
             if (!m.transact(1, p, null, IBinder.FLAG_ONEWAY)) {
                 return "Failed: Binder transact returned false. Reboot Android before retrying.";
             }
-            return "OK: Sent Route B update (cmd 27, sub 3) for " + check.version;
+            return "QUEUED: Route B update; completion unverified (cmd 27, sub 3) for " + version
+                    + " [" + sealed.sha256.substring(0, 12) + "]";
         } catch (RemoteException e) {
             return "Failed: " + e.getMessage() + ". Reboot Android before retrying.";
         } finally {
@@ -167,7 +190,6 @@ public final class FytServiceClient implements ServiceConnection {
     public void onServiceConnected(ComponentName name, IBinder kit) {
         if (!bound) return;
         invalidate();
-        rebindAttempts = 0;
         int g = generation;
         postStatus("Connected to com.syu.ms · subscribing", true);
         IO.execute(() -> {
@@ -178,13 +200,19 @@ public final class FytServiceClient implements ServiceConnection {
                 ui.post(() -> {
                     if (g == generation) {
                         mainModule = m;
+                        // A stable subscription resets the bounded rebind budget.
+                        rebindAttempts = 0;
                         listener.onFytStatus(canOk
                                 ? "Connected to FYT main + CAN module (Route B ready)"
                                 : "Connected to FYT main module (Route B ready)", true);
                     }
                 });
             } catch (Exception e) {
-                postStatus("FYT service bind error: " + e.getMessage(), false);
+                String detail = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                ui.post(() -> {
+                    if (g != generation) return;
+                    closeAndRebind("FYT service bind error: " + detail);
+                });
             }
         });
     }
