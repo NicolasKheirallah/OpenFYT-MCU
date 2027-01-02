@@ -42,6 +42,9 @@ public final class OpenFytProtocol {
         "A5 5A (Rev Hiworld)", "STX..ETX (02..03)", "BinCAN-FD"
     };
     public static final String[] CAN_UART_MODES = { "8N1", "8E1", "8O1", "8N2" };
+    /** Largest CanConfig times that can_head_valid() of target/n32g031/app/core.c accepts: seconds and tenths. */
+    static final int CAN_SILENT_MAX_S = 255, CAN_STUCK_MAX_DS = 200;
+
     /** CanConfig flags (F5 03 and F5 04), as in target/n32g031/app/core.h. */
     static final int CAN_FLAG_PA14_LOW_SLEEP = 1, CAN_FLAG_AUTO_BAUD = 2, CAN_FLAG_LIVENESS_REINIT = 4,
             CAN_FLAG_PDC_BEEP = 8, CAN_FLAG_WAKE_EXTI = 16, CAN_FLAG_STUCK_KEY = 32, CAN_FLAGS_ALL = 63;

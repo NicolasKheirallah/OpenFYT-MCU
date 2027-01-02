@@ -341,7 +341,7 @@ public final class BlackboxScreen {
         if ("LOW_VOLT".equals(name)) return M3Components.formatSupplyVolts(arg) + " cutoff";
         if ("SLEEP".equals(name)) return "Entered sleep";
         if ("WAKE".equals(name)) return "Woke from sleep";
-        if ("HOST_RESTART".equals(name)) return "Power-cycle #" + arg;
+        if ("HOST_RESTART".equals(name)) return arg == 0 ? "Prompt sent, no restart" : "Power-cycle #" + arg;
         if ("FAN_ON".equals(name) || "FAN_OFF".equals(name)) return arg + " °C SoC";
         if ("BOOTLOADER".equals(name)) {
             if (arg == 0) return "Host request (EB 00 01)";

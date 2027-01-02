@@ -323,7 +323,7 @@ public final class CanBusScreen {
 
         sSilentS = new M3Components.SliderRow(ctx, "Liveness Watchdog Timeout",
                 "Log EVT_BUS_LOST if active CAN-box goes silent while ACC is on (0 = off)",
-                0, 120, 5, 0,
+                0, OpenFytProtocol.CAN_SILENT_MAX_S, 5, 0,
                 v -> v == 0 ? "Off" : (v + " s"),
                 v -> {});
         cfgCard.addView(sSilentS.root);
@@ -331,7 +331,7 @@ public final class CanBusScreen {
 
         sStuckKeyDs = new M3Components.SliderRow(ctx, "Stuck CAN SWC Key Timeout",
                 "Auto-release held CAN SWC key after this duration when guard is enabled (0 = 5.0 s default)",
-                0, 100, 5, 0,
+                0, OpenFytProtocol.CAN_STUCK_MAX_DS, 5, 0,
                 v -> v == 0 ? "Default (5.0 s)" : String.format(Locale.US, "%.1f s", v / 10f),
                 v -> {});
         cfgCard.addView(sStuckKeyDs.root);
@@ -1332,8 +1332,8 @@ public final class CanBusScreen {
         sProfile.setValue(Math.min(12, h.profile), false);
         sUartMode.setValue(Math.min(3, h.uartMode), false);
         sAutoAck.setValue(Math.min(200, h.autoAckMs), false);
-        sSilentS.setValue(Math.min(120, h.silentS), false);
-        sStuckKeyDs.setValue(Math.min(100, h.stuckKeyDs), false);
+        sSilentS.setValue(Math.min(OpenFytProtocol.CAN_SILENT_MAX_S, h.silentS), false);
+        sStuckKeyDs.setValue(Math.min(OpenFytProtocol.CAN_STUCK_MAX_DS, h.stuckKeyDs), false);
         showFlags(h.flags);
     }
 

@@ -15,7 +15,7 @@ final class Power {
             "Maintenance arm missing or expired", "Vehicle moving", "Calibration required"};
     static String reason(boolean wake, int code) {
         String[] names = wake
-                ? new String[] {"None", "Power on", "Ignition", "Valid CAN", "Watchdog", "Unexpected wake"}
+                ? new String[] {"None", "Power on", "Ignition", "Valid CAN", "Watchdog", "Android serial"}
                 : new String[] {"None", "ACC timeout", "Driver door", "Immediate", "Fast sleep expired",
                           "Parking limit", "Low battery", "Android timeout", "Host request", "Wake loop",
                           "Fault"};

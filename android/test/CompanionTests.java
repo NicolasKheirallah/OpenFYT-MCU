@@ -1883,6 +1883,7 @@ public final class CompanionTests {
         assert firmwareEnum(power, "IPM_").size() == Power.STATES.length;
         assert Power.reason(false, firmwareEnum(power, "SHUT_").size()).startsWith("Unknown");
         assert !Power.reason(false, firmwareEnum(power, "SHUT_").size() - 1).startsWith("Unknown");
+        assert Power.reason(true, 5).equals("Android serial") && firmwareEnum(power, "WAKE_").get(5).equals("HOST_SERIAL");
         assert Power.reason(true, firmwareEnum(power, "WAKE_").size()).startsWith("Unknown");
         assert !Power.reason(true, firmwareEnum(power, "WAKE_").size() - 1).startsWith("Unknown");
     }
@@ -1920,6 +1921,7 @@ public final class CompanionTests {
                     : AudioData.limit(AudioData.AMP_TIMING_OPTIONS[i])) : i;
         }
         if (header == null || core == null || audio == null) return;
+        assert core.contains("cc[5]<=" + OpenFytProtocol.CAN_STUCK_MAX_DS) && !core.contains("cc[4]<=");
         java.util.Map<String, Integer> names = new java.util.HashMap<>();
         for (java.util.Map.Entry<Integer, String> e : firmwareEnum(header, "SUPPLY_").entrySet())
             names.put("SUPPLY_" + e.getValue(), e.getKey());
