@@ -41,7 +41,7 @@ PROFILES = {
     'diagnostics': ('tv-ir', 'dvd-keys', 'rgb-effects'),
     'minimal': FEATURES,
 }
-RELEASE = '0.7.0'        # The version number in every image. The date before it tells builds apart.
+RELEASE = '0.7.1'        # The version number in every image. The date before it tells builds apart.
 # The head units this builds for, and what their original version text has after the controller.
 PLATFORMS = {'L7870': '_3G', 'L6315': ''}
 CONTAINER = 'mcuall6315.bin'

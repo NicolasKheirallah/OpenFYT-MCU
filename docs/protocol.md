@@ -129,7 +129,7 @@ Values reported via `F1 06` expire after 5 s without refresh:
 
 ### `F1 7D`: Optional MainServer DSP readiness gate
 
-Firmware with the DSP gate enabled (including profiles by default) handles this request; the default build answers with the normal `F1` refusal. It advertises feature bit `24` in `F4 02` and never changes persistent policy, user mute, reverse state or host silence.
+Firmware with the DSP gate enabled (`--dsp-gate`) handles this request. Every other build, also one from a named profile, answers with the normal `F1` refusal. It advertises feature bit `24` in `F4 02` and never changes persistent policy, user mute, reverse state or host silence.
 
 **Request:** `F1 7D <op> <source>` (`3` argument bytes).
 

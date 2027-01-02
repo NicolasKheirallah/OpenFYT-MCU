@@ -1,5 +1,8 @@
 # N32G031 unsigned division and DMA retention
 
+Historical measurements from 2027-01-01, during 0.7.0 development. Sizes, margins, build flags and line numbers
+describe those sources only. See the [current sizes](flash-budget.md#current-sizes).
+
 The reference pair uses the dirty working tree at 39326fef1d7b8df0d13115b3202ded30aca15afb
 captured for the final division-only rerun in build/division-check. Both sides include the indexed byte copy.
 Only app/start.S and app/lib.c differ in the firmware pair. Other concurrent

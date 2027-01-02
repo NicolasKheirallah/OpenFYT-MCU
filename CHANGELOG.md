@@ -7,6 +7,12 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ## Repository & Documentation
 
+### [0.7.1] - 2027-01-02
+
+- **MCU firmware 0.7.1** is about 1,000 bytes smaller and about 2% faster at idle, with the same features. The DSP gate and TV infrared now fit together with both compilers. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v071---2027-01-02).
+- CI runs image builds and emulator tests in four parallel jobs, longest tests first. No check was removed. The job `virtual` is now `virtual (images)` and `virtual (1)` to `virtual (3)`.
+- Measured the current sizes and option savings again, and dated the older tables. Corrected the `--without` savings, the audio packaging limit and the DSP gate note in the protocol.
+
 ### [0.7.0] - 2027-01-02
 
 - Aligned L7870 camera reports and timed mute with the host scan. Both default builds now match stock on amplifier wake and all three cold starts. CI now caps the default image at 50,688 bytes instead of 50,176, and it fits. The DSP gate and TV infrared are off by default on every platform. Builds with either one give a size warning instead of a CI failure. See the [firmware results](target/n32g031/CHANGELOG.md#l7870-report-and-wake-timing).
