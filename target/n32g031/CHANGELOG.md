@@ -2,7 +2,9 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
-## Unreleased
+## [mcu-v0.7.0] - 2027-01-02
+
+Comparisons with "the first 0.7.0 build" refer to commit 3567b75 of 2027-01-01, which was tagged but never published as a release.
 
 ### Optional DSP gate and TV infrared
 
@@ -13,28 +15,26 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 ### Main loop speed
 
 - The amplifier and mute pins are now driven before the audio log is written, not after. In emulation the mean time from deciding the outputs to driving them fell from 1,561 to 737 instructions with Clang and from 1,665 to 799 with GCC. The log entries and their times are unchanged.
-- Each tick reads the inputs in place, packs log bytes on a shorter path and drains the CAN ring with fewer memory accesses. Compared with 0.7.0, idle work is about 3% lower with Clang and 5% lower with GCC. With CAN at 115,200 baud it is about 6% and 5% lower. The longest loop after ignition-off is 8% longer with Clang. Peak stack is at most 8 bytes higher in the profiled cases.
+- Each tick reads the inputs in place, packs log bytes on a shorter path and drains the CAN ring with fewer memory accesses. Compared with the first 0.7.0 build, idle work is about 3% lower with Clang and 5% lower with GCC. With CAN at 115,200 baud it is about 6% and 5% lower. The longest loop after ignition-off is 8% longer with Clang. Peak stack is at most 8 bytes higher in the profiled cases.
 - Added a board check that the pins move before the record on every tick, and a check of every packed field kind at its limits. Measurements and limits are in the [runtime profile](../../docs/runtime-profile.md#pins-before-the-audio-log). Tested in emulation only.
 
 ### L7870 report and wake timing
 
 - Kept the immediate panel snapshot and moved camera release reports to the next ten 100 ms scans. Camera activation repeats and timed PA13 mute now follow the same scan. Allowed one additional 10 ms scan before cold supply startup.
 - Verified all 228 periodic frames on retained amplifier wake. PB13 rose after 6,222 ms with both compilers, compared with 6,194 ms on stock. All three cold starts match stock.
-- Report timing follows stock more closely. In emulation, 263 of 285 scenarios match 2026.07.21 stock with either compiler. The 0.7.0 report code matched 222. Another 21 differ only in the count or order of periodic reports. The last one keeps the protective shutdown when the host never answers.
-- Two scenarios that 0.7.0 matched now differ in periodic reports: waking from deep off, and a 530 ms supply dip with the amplifier on. Reports also still differ after a missed heartbeat, and after some host restarts and ignition changes during mute or wake.
+- Report timing follows stock more closely. In emulation, 263 of 285 scenarios match 2026.07.21 stock with either compiler. The report code of the first 0.7.0 build matched 222. Another 21 differ only in the count or order of periodic reports. The last one keeps the protective shutdown when the host never answers.
+- Two scenarios that the first 0.7.0 build matched now differ in periodic reports: waking from deep off, and a 530 ms supply dip with the amplifier on. Reports also still differ after a missed heartbeat, and after some host restarts and ignition changes during mute or wake.
 - The 7E ignition-off delay keeps its full length when the ignition drops during a host restart. Added a test for it.
 - Shortened the routine that builds the header of each host frame. Its output is identical to the old routine in 1,568,712 host test cases, and its stack use is unchanged.
 - Reordered same-size fields of `Core` so that the most used ones need shorter instructions. Nothing was added or removed, and RAM use is unchanged.
 - Fixed a host build error in `trial.c` with the Clang version used by CI.
-- The default image is 50,488 bytes with Clang and 50,380 with GCC, under the 50,688-byte build limit, which is now also the CI cap. The combined `--dsp-gate --tv-ir` image fits with GCC but is 68 bytes over the slot with Clang. Other sizes are in the [flash budget](../../docs/flash-budget.md#report-timing-trim-2027-01-02).
-- L6315 keeps the 0.7.0 report schedule after an ignition or supply loss.
+- The default image is 50,432 bytes with Clang and 50,336 with GCC, under the 50,688-byte build limit, which is now also the CI cap. The combined `--dsp-gate --tv-ir` image fits with GCC but not with Clang. Sizes before the trial fix below, which saved 44 to 56 bytes, are in the [flash budget](../../docs/flash-budget.md#report-timing-trim-2027-01-02).
+- L6315 keeps the report schedule of the first 0.7.0 build after an ignition or supply loss.
 - The host, emulator, update and recovery tests pass with both compilers. Tested in emulation only.
 
 ### Trial host confirmation
 
-- A trial prompt (`01 00 00 21`) is sent on every trial tick that requests one while the image is unproven. The 0.7.0 check skipped prompts while the host was ready or had been heard recently, including after the host answered a prompt, so one session could not collect the two answers the trial needs. All 28 trial-image scenarios pass again in emulation with Clang. The 263 of 285 stock comparison above was measured with the old prompt suppression and was not re-measured after this change.
-
-## [mcu-v0.7.0] - 2027-01-01
+- A trial prompt (`01 00 00 21`) is sent on every trial tick that requests one while the image is unproven. The first 0.7.0 build skipped prompts while the host was ready or had been heard recently, including after the host answered a prompt, so one session could not collect the two answers the trial needs. All 28 trial-image scenarios pass again in emulation with Clang. The 263 of 285 stock comparison above was measured with the old prompt suppression and was not re-measured after this change.
 
 ### FYT L7870 stock compatibility
 
@@ -45,14 +45,18 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 
 ### L7870 regression results
 
+These results are for the first 0.7.0 build. [L7870 report and wake timing](#l7870-report-and-wake-timing) has the final ones.
+
 - Added [controller regressions](tests/core_test.c) and [paired stock probes](tests/stock_parity_test.py). All 11 native suites passed. Each build passed 36 paired checks, 22 recovery checks covering 62 interrupted settings writes, and 12 bootloader recovery cases. Testing used emulation only.
 - Compared 285 scenarios per build against saved 2026.07.21 stock traces. Audio frame sequences matched in every run. All 139 previous matches held. Clang matched 163 scenarios and GCC matched 164 under the existing tolerances.
 - Periodic report counts or ordering alone differed in 117 Clang and 119 GCC scenarios. Amplifier wake timing differed on both builds. Three Clang cold starts also exceeded the fan timing tolerance. Each build retained one accepted protective shutdown difference.
 
 ### Default L7870 flash usage
 
+These sizes are for the first 0.7.0 build, when CI capped the image at 50,176 bytes. The final default image is 50,432 bytes with Clang and 50,336 with GCC, under a 50,688-byte cap.
+
 - Tuned compiler options and inlining, moved the active bus baud rate closer to the start of `Core`, simplified event transmission and shortened the byte-copy loop. The feature set and static RAM usage are unchanged.
-- Clang 23.1.8 reduced the image from 50,652 to 50,176 bytes, saving 476 bytes. GCC 16.2.0 reduced it from 50,596 to 49,996 bytes, saving 600 bytes. That leaves 0 and 180 bytes respectively under the [default CI limit](../../.github/workflows/test.yml), or 512 and 692 bytes under the 50,688-byte migration limit.
+- Clang 23.1.8 reduced the image from 50,652 to 50,176 bytes, saving 476 bytes. GCC 16.2.0 reduced it from 50,596 to 49,996 bytes, saving 600 bytes. That leaves 0 and 180 bytes respectively under the CI limit at the time, or 512 and 692 bytes under the 50,688-byte migration limit.
 - Both compilers passed the command and audio checks and all seven focused image tests. Each compiler's emulator trace matched its pre-change trace byte for byte, including serial traffic, pin transitions, flash erases and resets.
 
 ### L7870 emulator validation of proposed fixes
@@ -70,7 +74,7 @@ See [OpenFYT vs. stock L6315](../../docs/l6315-comparison.md) for the two NOR E6
 
 - Fixed long holds registering as short presses on release with all 24 slots populated. The controller reuses the previous match only for identical six-channel readings and invalidates it on settings writes. Debounce, repeat and hold timers still run every tick.
 - The [stock comparison test](tests/l6315_parity_test.py) now uses the default 6,000 instructions/ms and checks timestamps, duplicate events and release behavior. OpenFYT emitted the two hold events at 2,038 and 5,038 ms. The November 2022 stock image took 2,064 and 5,074 ms. The March 2025 image took 2,064 and 5,064 ms. All three passed the 24-key, pending-suspend and completed-suspend checks. Migration passed from both stock versions. Native coverage includes moving between keys, a near tie and clearing a held key.
-- Shared the fixed action and mode table, simplified settings import and tuned Clang inlining for L6315. The full NOR E60 image uses 50,548 bytes, down 28 bytes from the previous 50,576-byte build. That leaves 140 bytes below the 50,688-byte migration-safe limit. No features were disabled. The match cache uses six bytes in RAM.
+- Shared the fixed action and mode table, simplified settings import and tuned Clang inlining for L6315. This took the full NOR E60 image from 50,576 to 50,548 bytes without disabling features. With TV infrared now off by default and later trims, the L6315 image is 50,172 bytes with Clang, 516 bytes below the 50,688-byte migration-safe limit. The match cache uses six bytes in RAM.
 
 - Passed the L6315 build flag to the controller core. Under normal conditions the MCU now confirms ignition loss and drops PC14 after about 600 ms. PC13 goes dark about 500 ms later, including with `0C 0F 01` enabled. PC15 starts low on cold boot. Wake retains the existing fan-on behavior.
 - L6315 ignores `32`, `06 23` through `06 26` and `C6` without changing settings. The 2022 stock image gave no reply to these commands. Its internal writes remain unconfirmed.
@@ -84,8 +88,8 @@ See [OpenFYT vs. stock L6315](../../docs/l6315-comparison.md) for the two NOR E6
 - Added an optional `OPENFYT_OBJECT_CACHE` object cache for repeated firmware builds. The key includes compiler identity, flags, defines, source bytes and every firmware/runtime header; variant-specific version fields go only to `image.c`, and the platform definition is shared by all translation units because it affects the settings layout. Cached and uncached feature builds are byte-identical. `.github/scripts/package-mcu.sh` now uses the cache for all 16 platform/branch/camera archives.
 - `source_time()` no longer repeats Git/source-stat work inside one process, and CRC-32 checks no longer join two image slices. `bench.py inspect-update` reads the input once. CAN JSONL inspection and replay iterate lines instead of copying the full file into memory.
 - Stock L7870 builds with a three-start limit now prefer Arm GCC 16.2.0 when available. Clang remains the fallback. Use `--compiler` or `OPENFYT_COMPILER` to override the selection.
-- Shared CAN validation and decoding, sorted linker sections by alignment to reduce padding, and tuned GCC flags for power, board and audio code. With LLD 23.1.8, the NOR standard-camera GCC image uses 49,732 bytes by default and 49,860 bytes with TV IR, leaving 1,468 and 1,340 bytes free respectively.
-- CI caps both stock configurations at 50,176 bytes with GCC and Clang. The 1 KiB margin includes the 512-byte legacy settings page. See the [compiler benchmarks](../../docs/flash-budget.md#stock-fyt-mainserver-toolchain-comparison).
+- Shared CAN validation and decoding, sorted linker sections by alignment to reduce padding, and tuned GCC flags for power, board and audio code. With LLD 23.1.8, this step brought the NOR standard-camera GCC image to 49,732 bytes by default and 49,860 bytes with TV IR. Both have grown since.
+- CI caps the default image at 50,688 bytes with GCC and Clang, which keeps the 512-byte legacy settings page intact. An earlier cap of 50,176 bytes was dropped before release. See the [compiler benchmarks](../../docs/flash-budget.md#stock-fyt-mainserver-toolchain-comparison).
 - All 28 host tests passed. Both GCC images passed seven board simulations each, including sleep and wake, UART and high-speed CAN reception. The command tests check the feature mask, TV IR setting and absence of the optional DSP heartbeat on stock builds.
 - Shared the frame checksum loop, compacted source-key translation and PWM updates, and kept mute assertions before amplifier transitions and releases after them. Timestamp offsets now follow the compiled layout.
 - Skip programming identical current settings after an exact word comparison. Foreign and fallback records still follow migration and recovery rules.

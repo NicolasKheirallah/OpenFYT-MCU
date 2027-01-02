@@ -4,7 +4,7 @@ The [storage map](storage.md) gives the application 51,200 bytes (50 KiB) at `0x
 
 ## Default L7870 build
 
-CI caps the default application at 50,688 bytes on both Clang and Arm GCC, the same as the build default. This leaves the 512 bytes reserved for settings migration. Up to 0.7.0 the cap was 50,176 bytes. The default allows three amplifier starts per minute with 30 seconds of additional backoff. The MainServer DSP heartbeat and TV tuner encoder require explicit `--dsp-gate` and `--tv-ir` flags respectively, on every platform.
+CI caps the default application at 50,688 bytes on both Clang and Arm GCC, the same as the build default. This leaves the 512 bytes reserved for settings migration. During 0.7.0 development the cap was 50,176 bytes. The default allows three amplifier starts per minute with 30 seconds of additional backoff. The MainServer DSP heartbeat and TV tuner encoder require explicit `--dsp-gate` and `--tv-ir` flags respectively, on every platform.
 
 Builds with either flag are optional. `build.py` warns when one is over 50,688 bytes, because it then overwrites the old settings page. When one does not fit the 51,200-byte slot, `build.py` writes no image, prints a warning and exits with status 3. CI shows both warnings and carries on. Any other build still fails at its limit.
 
@@ -33,7 +33,7 @@ An asterisk marks a rejected link. The figure adds the reported overflow to 51,2
 
 ## Report timing trim (2027-01-02)
 
-The stock-compatible report timing first overflowed the slot. Rules that served one or two comparison scenarios each were removed, and every build now uses the size flags measured on the default profile. Sizes come from Clang 23.1.8 and GCC 16.2. CI uses an older Arm GCC, which was not measured.
+The stock-compatible report timing first overflowed the slot. Rules that served one or two comparison scenarios each were removed, and every build now uses the size flags measured on the default profile. Sizes come from Clang 23.1.8 and GCC 16.2. They predate the trial prompt fix of the same day, which saved another 44 to 56 B in the builds CI measures: the 0.7.0 default is 50,432 B with Clang and 50,336 B with GCC.
 
 | Application | Clang | Arm GCC | Limit |
 |---|---:|---:|---:|

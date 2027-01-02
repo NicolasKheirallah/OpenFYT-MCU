@@ -38,7 +38,7 @@ The comparison is with stock build `2026.07.21`, run side by side with OpenFYT i
 - Sound enable, mute, amplifier, antenna, handbrake report, audio source and standby
 - Illumination, reverse camera, LCD panel supply, button lights, fan, buzzer
 - Steering keys (18 keys, learning, press, repeat and long press; key 0 always mode 2, keys 1–17 accept any mode byte 0–255, named modes 0–6), panel keys, rotary knob, infrared codes, screen position sent as infrared
-- Host-key translation for the host-UART 142-record stock table (34 group-00 + 108 key-group records), PF6/PF7 indicator debounce and hazard reports, `0x0D` clock, `0x67` RAM-only baud, persistent panel schedule `97`; the TV/tuner PA11 encoder is included by default
+- Host-key translation for the host-UART 142-record stock table (34 group-00 + 108 key-group records), PF6/PF7 indicator debounce and hazard reports, `0x0D` clock, `0x67` RAM-only baud, persistent panel schedule `97`; the TV/tuner PA11 encoder needs a `--tv-ir` build
 - CAN-box data both ways, and updates through the resident bootloader
 
 Small [deliberate differences](specifications/head-unit.md#deliberate-differences) apply. For example, a host that never answers with the ignition off is switched off.
@@ -47,7 +47,7 @@ Small [deliberate differences](specifications/head-unit.md#deliberate-difference
 
 The implemented stock behavior includes the 142-record host-key table, its verified source-dependent outputs, key modes, clock, RAM-only `0x67` writes, PF6/PF7 indicator inputs, panel `97`, stock reset/state handlers, trial retry and the 50 KiB layout. The model checks distinguish verified behavior from stock state that is only shadowed internally.
 
-Remaining differences are documented in [docs/comparison.md](docs/comparison.md). They include the stock sleep branches not measured on hardware, touch-infrared edge cases, amplifier timing spread, the first IR leading edge, short `C6` zero-fill and the OpenFYT extensions. The migration-safe image includes the TV/tuner PA11 encoder. The stock command coverage is not a hardware compatibility guarantee.
+Remaining differences are documented in [docs/comparison.md](docs/comparison.md). They include the stock sleep branches not measured on hardware, touch-infrared edge cases, amplifier timing spread, the first IR leading edge, short `C6` zero-fill and the OpenFYT extensions. The default image leaves out the TV/tuner PA11 encoder. The stock command coverage is not a hardware compatibility guarantee.
 
 ### Added by OpenFYT
 

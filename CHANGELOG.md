@@ -7,26 +7,23 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ## Repository & Documentation
 
-### Unreleased
+### [0.7.0] - 2027-01-02
 
-- Aligned L7870 camera reports and timed mute with the host scan. Both default builds now match stock on amplifier wake and all three cold starts. CI now caps the default image at 50,688 bytes instead of 50,176, and it fits. The DSP gate and TV infrared are off by default on every platform. Builds with either one give a size warning instead of a CI failure. See the [firmware results](target/n32g031/CHANGELOG.md#unreleased).
+- Aligned L7870 camera reports and timed mute with the host scan. Both default builds now match stock on amplifier wake and all three cold starts. CI now caps the default image at 50,688 bytes instead of 50,176, and it fits. The DSP gate and TV infrared are off by default on every platform. Builds with either one give a size warning instead of a CI failure. See the [firmware results](target/n32g031/CHANGELOG.md#l7870-report-and-wake-timing).
 - CI now measures Arm GCC builds with GCC 16.2.0 instead of Ubuntu's 13.2, whose default image was 356 bytes over the limit. Release files are still built with Clang.
-- Fixed trial-mode host confirmation: the firmware sends the `01 00 00 21` prompt on each 5 s trial tick again, so a host that answers prompts can confirm a new image and the CI trial-image suite passes. See the [firmware changelog](target/n32g031/CHANGELOG.md#trial-host-confirmation) and [firmware results](target/n32g031/CHANGELOG.md#unreleased).
-
-### [0.7.0] - 2027-01-01
-
-- Improved L7870 ignition reports, audio mute sequencing, host restart, silent-host recovery and deep sleep. The [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) records the remaining stock differences and flash limits.
-- Reduced flash use in the default L7870 firmware without disabling features. Clang reaches the 50,176-byte CI limit exactly. GCC leaves 180 bytes free.
+- Fixed trial-mode host confirmation: the firmware sends the `01 00 00 21` prompt on each 5 s trial tick again, so a host that answers prompts can confirm a new image and the CI trial-image suite passes. See the [firmware changelog](target/n32g031/CHANGELOG.md#trial-host-confirmation).
+- Improved L7870 ignition reports, audio mute sequencing, host restart, silent-host recovery and deep sleep. The [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-02) records the remaining stock differences and flash limits.
+- Reduced flash use in the default L7870 firmware without disabling features. The final default image is 50,432 bytes with Clang and 50,336 with GCC, under the 50,688-byte limit.
 
 **MCU firmware 0.7.0** adds experimental support for FYT L6315 on the Nations N32G031. See [OpenFYT vs. stock L6315](docs/l6315-comparison.md) for the benefits, measured behavior and remaining hardware checks.
 
-- Fixed missed long presses on FYT L6315 with all 24 steering keys assigned at the default emulator budget. The full NOR E60 application shrank from 50,576 to 50,548 bytes. See the [firmware test results](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01).
+- Fixed missed long presses on FYT L6315 with all 24 steering keys assigned at the default emulator budget. The fix and related trims took the full NOR E60 application from 50,576 to 50,548 bytes. Leaving TV infrared out by default and later trims bring the L6315 image to 50,172 bytes with Clang. See the [firmware test results](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-02).
 
-- Added 24-function steering-key learning, one-time stock settings import and ignition restart handling for experimental FYT L6315 N32G031 builds. The [compatibility guide](docs/user-guide.md#l6315-head-units-fyt-uis7862) now distinguishes FYT from Topway TS10 and documents ignition timing, fan behavior and remaining gaps. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) for test coverage.
+- Added 24-function steering-key learning, one-time stock settings import and ignition restart handling for experimental FYT L6315 N32G031 builds. The [compatibility guide](docs/user-guide.md#l6315-head-units-fyt-uis7862) now distinguishes FYT from Topway TS10 and documents ignition timing, fan behavior and remaining gaps. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-02) for test coverage.
 
 - **Performance and build work:** Companion hex rendering now uses one allocation-light formatter; update staging and release parsing keep one verified byte snapshot; Python capture/update tools stream JSONL, avoid a second update-file read and calculate CRC-32 without a joined copy. `source_time()` is cached per process. Release packaging reuses content-addressed firmware objects, Android packaging reuses pure-Java classes, and CI checks the flash-budget success marker instead of parsing the same ELF twice. The cache-using and uncached default images compare byte-for-byte, and all 24 release assets pass the existing verifier.
 
-- L7870 now defaults to stock FYT MainServer with hardware DSP audio and amplifier cycling protection. TV infrared is opt-in with `--tv-ir`. Both configurations leave at least 1 KiB of flash free under the new CI limit. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) and [compiler benchmarks](docs/flash-budget.md#stock-fyt-mainserver-toolchain-comparison).
+- L7870 now defaults to stock FYT MainServer with hardware DSP audio and amplifier cycling protection. TV infrared is opt-in with `--tv-ir`. The default image keeps the 512 bytes needed for settings migration free. The TV infrared image built with Clang does not. See the [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-02) and [compiler benchmarks](docs/flash-budget.md#stock-fyt-mainserver-toolchain-comparison).
 
 - The MCU shares reply serialization, preserves mute ordering through a pin table and skips identical settings records. Physical UART, erase, PA14 and infrared timing still require board measurements.
 
