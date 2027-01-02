@@ -113,8 +113,8 @@ def toolchain(compiler):
     library = subprocess.run([*command, '-print-libgcc-file-name'], check=True, capture_output=True,
                              text=True).stdout.strip()
     # Without this flag GCC may turn the loop inside memcpy in lib.c into a call to memcpy.
-    # The others only save flash, about 2 KB. They were picked for GCC 13, which CI uses and which needs
-    # the most room: measure again there after an upgrade.
+    # The others only save flash, about 2 KB. They were first picked for GCC 13. CI now uses
+    # GCC 16.2.0: measure again after an upgrade.
     return command, '-Os', ['-fno-lto', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
                             '-fno-tree-loop-distribute-patterns', '-fno-inline-functions-called-once',
                             '-fipa-pta', '-fno-jump-tables', '-fno-if-conversion',

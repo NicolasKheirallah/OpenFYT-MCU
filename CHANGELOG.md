@@ -10,6 +10,7 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 ### Unreleased
 
 - Aligned L7870 camera reports and timed mute with the host scan. Both default builds now match stock on amplifier wake and all three cold starts. CI now caps the default image at 50,688 bytes instead of 50,176, and it fits. The DSP gate and TV infrared are off by default on every platform. Builds with either one give a size warning instead of a CI failure. See the [firmware results](target/n32g031/CHANGELOG.md#unreleased).
+- CI now measures Arm GCC builds with GCC 16.2.0 instead of Ubuntu's 13.2, whose default image was 356 bytes over the limit. Release files are still built with Clang.
 
 ### [0.7.0] - 2027-01-01
 

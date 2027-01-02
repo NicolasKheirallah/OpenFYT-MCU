@@ -46,6 +46,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CC: clang
+      # build.py prefers GCC 16.2.0 for the default L7870 image. Release files and tests stay on Clang here.
+      # Steps that measure GCC pass --compiler gcc.
+      OPENFYT_COMPILER: clang
     steps:
       - run: echo "OPENFYT_OBJECT_CACHE=$RUNNER_TEMP/openfyt-object-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -53,7 +56,7 @@ jobs:
         with:
           python-version: "3.13"
       # Ubuntu's own Clang is older and makes an image over the size limit.
-      - name: Install Clang 23 and GCC for Arm
+      - name: Install Clang 23
         run: |
           keyring="$RUNNER_TEMP/llvm-snapshot.gpg"
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$keyring"
@@ -67,8 +70,29 @@ jobs:
           # APT installs come from the rolling LLVM 23 snapshot and Ubuntu archives.
           # The repository key is verified, but package versions are not pinned by hash.
           sudo apt-get update
-          sudo apt-get install -y clang-23 lld-23 gcc-arm-none-eabi
+          sudo apt-get install -y clang-23 lld-23
           echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+      # Ubuntu's GCC 13 makes the default image 664 bytes larger than GCC 16.2 and over the size limit.
+      # Arm publishes no 16.2 build, so this installs Homebrew's. The homebrew-core commit fixes the version
+      # and the checksum of every package.
+      - name: Install GCC 16.2.0 for Arm
+        env:
+          HOMEBREW_CORE_COMMIT: e79cd5b6aa8c9c749df944b754a3469c62a88471
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          core="$("$brew" --repository)/Library/Taps/homebrew/homebrew-core"
+          git init -q "$core"
+          git -C "$core" fetch -q --depth 1 https://github.com/Homebrew/homebrew-core "$HOMEBREW_CORE_COMMIT"
+          git -C "$core" checkout -q --force --detach FETCH_HEAD
+          "$brew" install --force-bottle arm-none-eabi-gcc
+          bin="$("$brew" --prefix)/opt/arm-none-eabi-gcc/bin"
+          version="$("$bin/arm-none-eabi-gcc" -dumpfullversion)"
+          [[ $version == 16.2.0 ]] || { echo "Expected Arm GCC 16.2.0, got $version" >&2; exit 1; }
+          echo "$bin" >> "$GITHUB_PATH"
       - run: python -m pip install -r prototype/virtual/requirements.txt
       - name: Record installed toolchain versions
         run: |
