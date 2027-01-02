@@ -40,11 +40,15 @@ def standalone(app, settings=b''):
     return bytes(flash)
 
 
-def installed(stock, app):
-    """Flash contents after an update: resident bootloader and settings kept, app replaced."""
+def installed(stock, app, confirmed=False):
+    """Flash contents after an update: resident bootloader and settings kept, app replaced.
+    A confirmed image has passed its trial. Until then it also sends prompts that stock does not."""
     flash = bytearray(bytes(stock).ljust(0x10000, b'\xff'))
     flash[APP:APP_END] = app.ljust(APP_END - APP, b'\xff')
     flash[0x1E00:0x1E04] = b'\x04\0\0\0'
+    if confirmed:                                # Trial record: magic, image id, its complement, sequence, CONF.
+        image = struct.unpack_from('<I', app, 0x30C)[0]
+        struct.pack_into('<5I', flash, 0xEC00, 0x314C5254, image, image ^ 0xFFFFFFFF, 1, 0x434F4E46)
     return bytes(flash)
 
 
@@ -69,6 +73,15 @@ def read_hex(path):
                 raise ValueError('data outside flash')
             flash[at:at + count] = raw[4:4 + count]
     return bytes(flash)
+
+
+def symbol(elf, name):
+    """Value and size of a symbol in an ELF file. The value of a function has bit 0 set."""
+    from elftools.elf.elffile import ELFFile
+    with open(elf, 'rb') as stream:
+        found = ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name(name)
+    assert found, 'no symbol ' + name
+    return found[0]['st_value'], found[0]['st_size']
 
 
 def run_to_save(m):

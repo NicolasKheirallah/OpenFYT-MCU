@@ -1,5 +1,8 @@
 # N32G031 flash and adapter receive measurements
 
+Historical measurements from 2027-01-01, during 0.7.0 development. Sizes, margins, build flags and line numbers
+describe those sources only. See the [current sizes](flash-budget.md#current-sizes).
+
 The evidence archive records the modified checkout at 39326fef1d7b8df0d13115b3202ded30aca15afb.
 The initial pair uses the source captured at 11:53 CET, 1 January 2027, with
 SOURCE_DATE_EPOCH=1798767051, Homebrew Clang 23.1.8 and Arm GCC 16.2.0.

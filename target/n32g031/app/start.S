@@ -133,31 +133,25 @@ memcpy:
 .size memcpy, .-memcpy
 .thumb_set __aeabi_memcpy, memcpy
 
+/* The clear entry only swaps its arguments and falls into the fill. Same loop as above. */
 .section .text.memset,"ax",%progbits
 .p2align 1
-.global memset
-.type memset, %function
-.thumb_func
-memset:
-    mov r3, r0
-1:  subs r2, #1
-    bcc 2f
-    strb r1, [r3]
-    adds r3, #1
-    b 1b
-2:  bx lr
-.size memset, .-memset
-
-.section .text.memclr,"ax",%progbits
-.p2align 1
-.global __aeabi_memclr, __aeabi_memclr4
+.global memset, __aeabi_memclr, __aeabi_memclr4
 .type __aeabi_memclr, %function
+.type memset, %function
 .thumb_func
 __aeabi_memclr:
     mov r2, r1
     movs r1, #0
-    b memset
 .size __aeabi_memclr, .-__aeabi_memclr
+.thumb_func
+memset:
+    b 2f
+1:  strb r1, [r0, r2]
+2:  subs r2, #1
+    bcs 1b
+    bx lr
+.size memset, .-memset
 .thumb_set __aeabi_memclr4, __aeabi_memclr
 
 /* Reflected CRC-32 of one little-endian settings word. Input bit i

@@ -8,16 +8,28 @@ CI caps the default application at 50,688 bytes on both Clang and Arm GCC, the s
 
 Builds with either flag are optional. `build.py` warns when one is over 50,688 bytes, because it then overwrites the old settings page. When one does not fit the 51,200-byte slot, `build.py` writes no image, prints a warning and exits with status 3. CI shows both warnings and carries on. Any other build still fails at its limit.
 
-| Default L7870 | Application | Physical flash free | Growth before CI limit |
-|---|---:|---:|---:|
-| Clang 23.1.8 | 49,916 B | 1,284 B | 260 B |
-| Arm GCC 16.2 | 49,732 B | 1,468 B | 444 B |
+### Current sizes
+
+Sizes of 0.7.1, measured on 2027-01-02 with Clang 23.1.8 and GCC 16.2.0, the versions that CI uses. Every other size table in this file is a dated measurement of older sources. The named profiles are in [firmware profiles](firmware-profiles.md).
+
+| Application | Clang | Arm GCC | Limit | 0.7.0, Clang / GCC |
+|---|---:|---:|---:|---:|
+| Default | 49,472 B | 49,320 B | 50,688 B | 50,432 / 50,336 |
+| Example settings | 49,680 B | 49,500 B | 51,200 B | 50,640 / 50,512 |
+| DSP gate | 49,996 B | 50,056 B | 51,200 B | 50,984 / 51,004 |
+| No amplifier cycle limit | 49,148 B | 49,104 B | 50,688 B | 50,140 / 50,092 |
+| L6315 | 49,212 B | 49,032 B | 50,688 B | 50,172 / 50,068 |
+| TV infrared | 49,776 B | 49,644 B | 51,200 B | 50,732 / 50,656 |
+| DSP gate and TV infrared | 50,244 B | 50,164 B | 51,200 B | 51,212* / 51,112 |
+| L6315, DSP gate, TV infrared and three amplifier starts per minute | 50,348 B | 50,244 B | 51,200 B | 51,304* / 51,264* |
+
+The default leaves 1,216 B with Clang and 1,368 B with GCC below the cap. Every build in this table now links and stays under 50,688 B, so none of them overwrites the old settings page. An asterisk marks a 0.7.0 image that did not link: the figure adds the overflow reported by the linker to 51,200 B.
 
 ### Stock FYT MainServer toolchain comparison
 
-Use `python3 target/n32g031/build.py build/l7870-stock/default --platform L7870 --compiler gcc --max-size 50176` for the smallest tested build. Add `--tv-ir` for the tuner and write it into a separate directory. Both use the hardware DSP without the OpenFYT heartbeat. Both keep all other Full options and three-start amplifier protection.
+Use `python3 target/n32g031/build.py build/l7870-stock/default --platform L7870 --compiler gcc` for the smallest tested build. Add `--tv-ir` for the tuner and write it into a separate directory. Both use the hardware DSP without the OpenFYT heartbeat. Both keep all other Full options and three-start amplifier protection.
 
-The measurements below are raw application bytes for NOR with the standard camera. Both compilers used LLD 23.1.8 except in the first row. The original size flags were the starting point for each independent experiment.
+The measurements below were made on 2027-01-01, during 0.7.0 development, when the CI cap was 50,176 bytes. They are raw application bytes for NOR with the standard camera. Both compilers used LLD 23.1.8 except in the first row. The original size flags were the starting point for each independent experiment.
 
 | Experiment | Clang | Clang + TV | Arm GCC | Arm GCC + TV |
 |---|---:|---:|---:|---:|
@@ -29,7 +41,7 @@ The measurements below are raw application bytes for NOR with the standard camer
 | Clang machine outliner or GCC -Oz | 49,916 | 50,144 | 49,772 | 49,904 |
 | Selected GCC per-file flags | | | **49,732** | **49,860** |
 
-An asterisk marks a rejected link. The figure adds the reported overflow to 51,200 bytes. Clang application LTO kept the runtime helpers native because including them lost Arm ABI symbols. GCC used a relocatable LTO link before LLD. Both kept the image fields and integrity checks outside LTO. Safe folding saved no space. The selected GCC flags in `build.py` tune power, board and audio code only for stock L7870 with cycle limit three. They save 40 bytes by default and 44 bytes with TV IR.
+An asterisk marks a rejected link. The figure adds the reported overflow to 51,200 bytes. Clang application LTO kept the runtime helpers native because including them lost Arm ABI symbols. GCC used a relocatable LTO link before LLD. Both kept the image fields and integrity checks outside LTO. Safe folding saved no space. The selected GCC flags tuned power, board and audio code only for stock L7870 with cycle limit three. They saved 40 bytes by default and 44 bytes with TV IR. Every build uses per-file flags now.
 
 ## Report timing trim (2027-01-02)
 
@@ -46,7 +58,7 @@ The stock-compatible report timing first overflowed the slot. Rules that served 
 | DSP gate and TV infrared | 51,268 B, does not link | 51,156 B | 51,200 B |
 | L6315, DSP gate and TV infrared | 51,360 B, does not link | 51,308 B, does not link | 51,200 B |
 
-The default leaves 200 B with Clang and 308 B with GCC. CI uses the same 50,688 B cap. TV infrared is 100 B and 12 B over it, and the DSP gate 352 B and 360 B, so both give a warning. L6315 no longer includes TV infrared by default, which saves 252 B and 280 B. Sizes of images that do not link add the overflow reported by the linker to 51,200 B. The L6315 combination did not link in 0.7.0 either: it was 248 B over with Clang and 80 B with GCC.
+The default left 200 B with Clang and 308 B with GCC. TV infrared was 100 B and 12 B over the cap, and the DSP gate 352 B and 360 B. L6315 no longer includes TV infrared by default, which saves 252 B and 280 B. Sizes of images that do not link add the overflow reported by the linker to 51,200 B. The L6315 combination did not link in 0.7.0 either: it was 248 B over with Clang and 80 B with GCC.
 
 These figures include two later savings. A shorter frame header routine saves 20 to 24 B with Clang and 12 B with GCC. Reordering same-size fields of `Core` puts the most used ones within reach of short Thumb-1 loads and saves about 40 to 120 B more, depending on the build. RAM use is unchanged. Moving the two TV infrared state bytes into an alignment gap was rejected: it saved 28 B with Clang but added 60 B with GCC in the TV infrared build.
 
@@ -75,7 +87,7 @@ Snapshot fingerprint on top of `39326fef` is `349717964422f17e65b5ab9493cd35c69a
 
 The 1,536 B stack floor is asserted in `target/n32g031/app/memory.ld` against `_stack = ORIGIN(RAM) + LENGTH(RAM)` (8 KiB SRAM minus the 32 B retained `KEEP` area). The CI guard computes the allocatable `.data` + `.bss` span below `_stack`, excludes `.noinit` in `KEEP`, checks the 1,536 B stack reservation against 8,160 B, and verifies the vector stack word against `_stack`.
 
-Build into a fresh directory under `build/` before quoting a size. Local images may predate the latest source changes. `--without` leaves optional parts out (roughly: `power` about 4 KB, `can` about 5.2 KB, `macros` about 0.4 KB, `audio-log` about 1.1 KB). The L7870 audio packaging script enforces the 50,688-byte limit for both TV IR variants. The separate CI measurements of example settings and individual options allow the full physical region.
+Build into a fresh directory under `build/` before quoting a size. Local images may predate the latest source changes. `--without` leaves optional parts out ([measured savings](firmware-profiles.md#individual-savings)). The L7870 audio packaging script builds with the DSP gate, so both TV IR variants may use the full physical region with a warning, and one that does not fit is skipped. The CI measurements of example settings, of builds without cycling protection and of each exclusion with the DSP gate also allow the full region.
 
 ## What changed with the 50 KiB layout
 
@@ -121,7 +133,7 @@ Exact enforcement command, from the repository root:
 python3 .github/workflows/check_flash_budget.py <build>/n32g031/openfyt.bin <build>/n32g031/openfyt.elf
 ```
 
-With `-DOPENFYT_EMULATE=ON`, `cmake --build` runs the check on the generated N32G031 image and `ctest -R n32g031-budget` reruns it:
+With `-DOPENFYT_EMULATE=ON`, `cmake --build` runs the check on the generated N32G031 image. `ctest -R n32g031-budget` only confirms that it passed:
 
 ```sh
 cmake -S . -B /tmp/audio-impl-ci -G Ninja -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python3)"

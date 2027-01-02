@@ -5,11 +5,10 @@ A lost or late key release makes the host repeat the key, so volume runs to its 
 import sys
 from pathlib import Path
 
-from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
 
-from rig import USART2, Machine, heard, ready, standalone
+from rig import USART2, Machine, heard, ready, standalone, symbol
 
 BYTE_MS = 10 / 38.4
 
@@ -475,9 +474,7 @@ def test_refused_wake_is_not_kept(app):
 
 def test_cost_of_bad_input(app, elf):
     """No input may cost much more than ordinary frames. At 115200 baud a byte lasts 87 us, or 4,166 cycles."""
-    with open(elf, 'rb') as stream:
-        table = ELFFile(stream).get_section_by_name('.symtab')
-        core, receive = (table.get_symbol_by_name(n)[0]['st_value'] for n in ('core', 'core_bus'))
+    core, receive = (symbol(elf, name)[0] for name in ('core', 'core_bus'))
     m = ready(Machine(standalone(app)))
     uc, stop, count = m.uc, 0x08002000, [0]
     uc.hook_add(UC_HOOK_CODE, lambda *a: count.__setitem__(0, count[0] + 1))

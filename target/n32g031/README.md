@@ -53,13 +53,13 @@ python3 build.py ../../build/firmware-small --without power,macros
 python3 build.py ../../build/firmware-smallest --without all
 ```
 
-| Part | What goes | Frees |
+| Part | What goes | Frees, [measured](../../docs/firmware-profiles.md#individual-savings) |
 |---|---|---|
-| `power` | Power management: `F6`, profiles, retained power, calibration, wake guard, history | About 4 KB |
-| `can` | CAN extension: `F5`, adapter profiles, rules, filters, automatic ACK, tap, speed search | About 5.2 KB |
-| `macros` | Key macros: `F4 06` and `07` | About 0.4 KB |
-| `audio-log` | Sound timeline and counters: `F4 09` and `0A`. The sound options stay | About 1.1 KB |
-| `tv-ir` | TV/tuner key encoder only. Touch and fixed IR commands stay | About 0.2 KB |
+| `power` | Power management: `F6`, profiles, retained power, calibration, wake guard, history | About 3.7 KB |
+| `can` | CAN extension: `F5`, adapter profiles, rules, filters, automatic ACK, tap, speed search | About 3.9 KB |
+| `macros` | Key macros: `F4 06` and `07` | About 0.3 KB |
+| `audio-log` | Sound timeline and counters: `F4 09` and `0A`. The sound options stay | About 1.0 KB |
+| `tv-ir` | TV/tuner key encoder only. Touch and fixed IR commands stay | 0.1 to 0.3 KB |
 
 Without a part, the firmware behaves as if that part's settings were all zero, which is how the original behaves. The ordinary CAN-box link, power sequence and sound do not depend on any of them. For the four native feature groups, requests for a missing part get no answer and its bit in `F4 02` is clear. TV IR has no feature bit. Its mode acknowledgement stays available in both builds. Settings stored for it stay in flash, so a later build that has the part uses them again.
 

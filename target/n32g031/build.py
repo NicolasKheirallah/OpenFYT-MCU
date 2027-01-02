@@ -41,7 +41,7 @@ PROFILES = {
     'diagnostics': ('tv-ir', 'dvd-keys', 'rgb-effects'),
     'minimal': FEATURES,
 }
-RELEASE = '0.7.0'        # The version number in every image. The date before it tells builds apart.
+RELEASE = '0.7.1'        # The version number in every image. The date before it tells builds apart.
 # The head units this builds for, and what their original version text has after the controller.
 PLATFORMS = {'L7870': '_3G', 'L6315': ''}
 CONTAINER = 'mcuall6315.bin'
@@ -123,6 +123,96 @@ def toolchain(compiler):
                             '-fno-tree-ccp', '-fno-code-hoisting', '-fno-tree-tail-merge', '-fno-schedule-insns2',
                             '-fno-tree-slsr', '-fno-tree-loop-im', '--param=max-crossjump-edges=1000',
                             '--param=max-completely-peeled-insns=0'], [library]
+
+
+# Compiler options of single C files, added to the common ones from toolchain(). They only save flash and were measured
+# on whole images with Clang 23.1.8 and GCC 16.2: measure every kind of build again after a change. A file that is not
+# listed has none. Each line applies to builds that are everything in its key:
+#   L7870, L6315  the platform
+#   stock, other  stock_cycle() or not: the DSP gate, L6315 and other amplifier limits are "other"
+#   dsp, tv       built with the DSP gate, with TV infrared
+# An option here replaces the common one. No two lines for the same build disagree, except the L6315 inline limits.
+TUNING = {
+    'clang': {                          # Each of these follows -mllvm.
+        # Compact dispatchers that share short tails instead of duplicating them during block placement.
+        # Machine LICM stays on in core and power_mgr: without it receiving CAN takes longer.
+        'core': {
+            '': '-inline-threshold=-25 -tail-merge-size=2 -tail-merge-threshold=1000 -disable-tail-duplicate '
+                '-disable-block-placement -disable-constant-hoisting -disable-machine-cse -disable-machine-licm=false '
+                '-enable-load-pre=false -enable-gvn-hoist -hoist-common-insts -enable-ipra '
+                '-phi-node-folding-threshold=0 -two-entry-phi-node-folding-threshold=1 -bonus-inst-threshold=0',
+            'L6315': '-inline-threshold=-15',
+            'L7870 other': '-simplifycfg-hoist-cond-stores=false -available-load-scan-limit=2'},
+        'power_mgr': {
+            '': '-inline-threshold=0 -disable-tail-duplicate -disable-constant-hoisting -disable-machine-cse '
+                '-disable-machine-licm=false -enable-load-pre=false -enable-gvn-hoist -sink-common-insts=false '
+                '-join-globalcopies=false -enable-ipra -phi-node-folding-threshold=0 '
+                '-two-entry-phi-node-folding-threshold=2',
+            'other': '-simplifycfg-hoist-cond-stores=false -bonus-inst-threshold=3 -jump-threading-threshold=8'},
+        # Keep MMIO addresses local to their users on Thumb-1.
+        'board': {
+            '': '-inline-threshold=0 -consthoist-gep=false -disable-lsr=false -disable-block-placement '
+                '-enable-load-pre=false -enable-gvn-hoist -sink-common-insts=false -bonus-inst-threshold=0 -enable-ipra'},
+        'audio': {
+            '': '-split-spill-mode=default -disable-block-placement -enable-load-pre=false -enable-gvn-hoist '
+                '-two-entry-phi-node-folding-threshold=0 -jump-threading-threshold=1'},
+        'import': {
+            '': '-inline-threshold=0 -disable-constant-hoisting -disable-machine-cse',
+            'L6315': '-inline-threshold=55'},               # Keeps the NOR E60 scanner within the migration-safe slot.
+        'store': {
+            '': '-inline-threshold=40 -consthoist-gep=false',
+            'stock': '-disable-lsr=false',
+            'dsp': '-disable-lsr=false'},
+        'trial': {
+            '': '-inline-threshold=40 -disable-machine-sink -sink-common-insts=false'},
+    },
+    'gcc': {
+        'core': {
+            '': '-fipa-cp -fcode-hoisting -ftree-loop-optimize -ftree-ccp -fschedule-insns2 -fno-tree-forwprop '
+                '-fno-sched-pressure -fno-bit-tests -fno-ipa-pta -fno-ipa-pure-const',
+            'stock': '-fno-forward-propagate',
+            'other': '-fira-region=all -fno-gcse-lm',
+            'L6315': '-fno-forward-propagate',
+            'L7870 other': '-ftree-tail-merge -fno-tree-cselim',
+            'dsp': '-fno-forward-propagate -fno-tree-copy-prop -fno-tree-fre -fno-ipa-sra -fno-shrink-wrap',
+            'dsp tv': '-fno-tree-dce',
+            'L6315 dsp': '-fno-tree-sink -fno-early-inlining -fno-tree-dse -fno-tree-reassoc'},
+        'power_mgr': {
+            '': '-fcode-hoisting -ftree-ccp -fno-tree-forwprop -fno-forward-propagate -fno-tree-reassoc '
+                '-fno-cse-follow-jumps',
+            'other': '-frename-registers'},
+        'board': {
+            '': '-ftree-loop-optimize -fno-tree-forwprop -fno-tree-sink -fno-tree-ter -fno-expensive-optimizations '
+                '-fno-ipa-modref --param=uninlined-function-insns=0',
+            'stock': '-fcode-hoisting',
+            'other': '-ftree-loop-im -frename-registers -fno-sched-pressure',
+            'dsp': '-fno-tree-fre'},
+        'audio': {
+            '': '-fcode-hoisting -fif-conversion -fno-tree-forwprop -fno-forward-propagate -fno-tree-fre',
+            'other': '-ftree-ccp -freorder-blocks'},
+        'import': {
+            '': '-ftree-loop-optimize -freorder-blocks -fno-tree-fre',
+            'stock': '-finline-functions-called-once',
+            'dsp': '-finline-functions-called-once'},
+        'store': {
+            '': '-freorder-blocks',
+            'other': '-fno-tree-coalesce-vars',
+            'dsp': '-fno-expensive-optimizations'},
+        'trial': {
+            '': '-finline-functions-called-once -fif-conversion -freorder-blocks -fno-tree-pre -fno-tree-ter'},
+        'image': {
+            '': '-fno-toplevel-reorder'},                   # The bootloader expects its fields in source order.
+    },
+}
+
+
+def tuning(compiler, stem, define):
+    """The options that TUNING gives this source file in a build with these defines."""
+    kind = {'L6315' if 'PLATFORM_L6315=1' in define else 'L7870', 'stock' if stock_cycle(define) else 'other'}
+    kind |= {name for name, on in (('dsp', 'OPENFYT_DSP_GATE=1' in define), ('tv', 'OPENFYT_TV_IR=0' not in define)) if on}
+    options = [option for key, line in TUNING[compiler].get(stem, {}).items() if kind.issuperset(key.split())
+               for option in line.split()]
+    return [item for option in options for item in ('-mllvm', option)] if compiler == 'clang' else options
 
 
 def flatten(elf):
@@ -320,161 +410,9 @@ def build(out, define=None, compiler=None, max_size=BUDGET):
         target = out / (source.stem + '.o')
         flags = [] if source.suffix == '.S' else [
             '-std=c17', '-Wall', '-Wextra', '-Werror', '-Wshadow', '-ffreestanding', '-fno-builtin', '-fshort-enums', level, *extra,
-            '-ffunction-sections', '-fdata-sections', *('-D' + item for item in source_defines(source, define))]
-        # Keep the large dispatchers compact without disabling small power helpers.
-        if compiler == 'clang' and source.stem in ('core', 'power_mgr', 'board', 'import', 'store', 'trial'):
-            thresholds = {'core': -20, 'store': 40, 'trial': 40}
-            if 'PLATFORM_L6315=1' in define:
-                # Keep the NOR E60 scanner within the migration-safe slot.
-                thresholds['import'] = 55
-                if source.stem == 'core':
-                    flags += ['-mllvm', '-enable-gvn-hoist', '-mllvm', '-disable-constant-hoisting']
-            flags += ['-mllvm', '-inline-threshold=' + str(thresholds.get(source.stem, 0))]
-        # Share short dispatcher tails instead of duplicating them during block placement.
-        if compiler == 'clang' and source.stem == 'core':
-            for opt in ('-tail-merge-size=2', '-tail-merge-threshold=1000', '-disable-tail-duplicate', '-disable-block-placement'):
-                flags += ['-mllvm', opt]
-        if compiler == 'clang' and source.stem == 'power_mgr':
-            flags += ['-mllvm', '-sink-common-insts=false', '-mllvm', '-disable-tail-duplicate']
-        if compiler == 'clang' and source.stem == 'board':
-            flags += ['-mllvm', '-disable-lsr=false']
-        if compiler == 'clang' and stock_cycle(define):
-            # Keep MMIO addresses local to their users on Thumb-1.
-            if source.stem == 'board':
-                flags += ['-mllvm', '-consthoist-gep=false']
-            if source.stem in ('core', 'power_mgr'):
-                flags += ['-mllvm', '-disable-constant-hoisting', '-mllvm', '-disable-machine-cse']
-            if source.stem == 'import':
-                flags += ['-mllvm', '-disable-machine-cse']
-            if source.stem == 'store':
-                flags += ['-mllvm', '-disable-lsr=false']
-        if compiler == 'clang' and source.stem in ('power_mgr', 'audio'):
-            flags += ['-mllvm', '-enable-gvn-hoist']
-        if compiler == 'gcc' and source.stem in ('core', 'power_mgr', 'audio'):
-            flags.append('-fno-tree-forwprop')
-        # Stock L7870 with amplifier cycling, measured with both TV IR settings.
-        if compiler == 'gcc' and stock_cycle(define):
-            flags += {
-                'power_mgr': ['-fno-guess-branch-probability', '-fno-tree-reassoc'],
-                'board': ['-fno-ipa-modref', '-fno-thread-jumps'],
-                'core': ['-fno-forward-propagate'],
-                'import': ['-finline-functions-called-once'],
-                'trial': ['-fno-tree-ter'],
-                'audio': ['-fno-tree-fre'],
-            }.get(source.stem, [])
-        # Keep the optional DSP interlock within the physical slot on Arm GCC.
-        if compiler == 'gcc' and 'OPENFYT_DSP_GATE=1' in define:
-            # Use the stock L7870 power-manager size flags for gated wake sequencing too.
-            if source.stem == 'power_mgr' and 'PLATFORM_L6315=1' not in define:
-                flags += ['-fno-guess-branch-probability', '-fno-tree-reassoc']
-            elif source.stem == 'board':
-                flags += ['-fno-thread-jumps', '-fno-tree-forwprop']
-            elif source.stem == 'core':
-                flags += ['-fno-tree-sink', '-fno-early-inlining', '-fno-tree-dse', '-fno-tree-copy-prop',
-                          '-fno-forward-propagate', '-fno-tree-fre', '-fno-ipa-sra', '-fno-shrink-wrap',
-                          '-fno-tree-reassoc']
-            elif source.stem in ('import', 'trial'):
-                flags.append('-finline-functions-called-once')
-        if compiler == 'gcc' and source.stem == 'image':
-            flags.append('-fno-toplevel-reorder')     # The bootloader expects its fields in source order.
-        # Non-stock builds include the DSP interlock and L6315. Keep their
-        # size passes local so stock L7870 retains its measured code generation.
-        if compiler == 'gcc' and not stock_cycle(define):
-            flags += {
-                'core': ['-ftree-tail-merge'],
-                'import': ['-ftree-loop-optimize'],
-                'trial': ['-fno-tree-ter'],
-                'power_mgr': ['-fno-tree-reassoc', '-ftree-ccp'],
-                'board': ['-fno-ipa-modref', '-fno-expensive-optimizations'],
-                'audio': ['-fno-tree-fre', '-ftree-ccp'],
-                'store': ['-fno-tree-coalesce-vars']
-            }.get(source.stem, [])
-        if compiler == 'clang' and not stock_cycle(define):
-            for option in {
-                'core': ['-disable-constant-hoisting', '-enable-load-pre=false', '-disable-machine-cse'],
-                'power_mgr': ['-disable-constant-hoisting'],
-                'audio': ['-split-spill-mode=default'],
-                'board': ['-consthoist-gep=false'],
-                'trial': ['-join-globalcopies=false'],
-            }.get(source.stem, []):
-                flags += ['-mllvm',option]
-        # The full gated TV build has the tightest physical limit. Keep
-        # these choices off the migration and ordinary cycling paths.
-        if 'OPENFYT_DSP_GATE=1' in define:
-            if compiler == 'gcc':
-                if source.stem == 'core' and 'OPENFYT_TV_IR=0' not in define:
-                    flags += ['-ftree-loop-optimize', '-fno-tree-dce']
-                flags += {
-                    'audio': ['-fno-forward-propagate'],
-                    'power_mgr': ['-fno-forward-propagate'],
-                    'trial': ['-fno-tree-pre'],
-                    'import': ['-fno-tree-fre'],
-                    'board': ['-fno-tree-fre'],
-                    'store': ['-fno-expensive-optimizations'],
-                }.get(source.stem, [])
-            elif compiler == 'clang':
-                for option in {
-                    'core': ['-hoist-common-insts=true', '-enable-gvn-hoist'],
-                    'board': ['-disable-block-placement'],
-                    'import': ['-disable-machine-cse'],
-                    'store': ['-disable-lsr=false'],
-                }.get(source.stem, []):
-                    flags += ['-mllvm', option]
-        # The Thumb-1 layout and call policy measured on the default L7870 profile. Every build uses it.
-        flags.append('-DOPENFYT_STOCK_SIZE=1')
-        if compiler == 'clang':
-            for option in {
-                'core': ['-enable-load-pre=false', '-enable-gvn-hoist', '-hoist-common-insts',
-                         '-disable-machine-licm=false', '-inline-threshold=-25', '-enable-ipra',
-                         '-phi-node-folding-threshold=0', '-bonus-inst-threshold=0',
-                         '-two-entry-phi-node-folding-threshold=1'],
-                'power_mgr': ['-enable-load-pre=false', '-join-globalcopies=false',
-                              '-inline-threshold=0', '-enable-ipra', '-phi-node-folding-threshold=0',
-                              '-two-entry-phi-node-folding-threshold=2', '-disable-machine-licm=false'],
-                'board': ['-disable-block-placement', '-enable-load-pre=false', '-enable-gvn-hoist', '-sink-common-insts=false',
-                          '-bonus-inst-threshold=0', '-enable-ipra'],
-                'audio': ['-split-spill-mode=default', '-disable-block-placement', '-enable-load-pre=false',
-                          '-two-entry-phi-node-folding-threshold=0', '-jump-threading-threshold=1'],
-                'import': ['-disable-constant-hoisting'],
-                'store': ['-consthoist-gep=false'],
-                'trial': ['-disable-machine-sink', '-sink-common-insts=false'],
-            }.get(source.stem, []):
-                flags += ['-mllvm', option]
-        else:
-            flags += {
-                'core': ['-fipa-cp', '-fcode-hoisting', '-ftree-loop-optimize', '-ftree-ccp', '-fschedule-insns2',
-                         '-fno-sched-pressure', '-fno-bit-tests', '-fno-ipa-pta', '-fno-ipa-pure-const'],
-                'power_mgr': ['-fno-cse-follow-jumps', '-fcode-hoisting', '-fguess-branch-probability', '-ftree-ccp',
-                              '-fno-forward-propagate'],
-                'board': ['-fno-tree-forwprop', '-ftree-loop-optimize', '-fno-tree-sink', '-fno-expensive-optimizations',
-                          '-fcode-hoisting', '-fthread-jumps', '-fno-tree-ter', '--param=uninlined-function-insns=0'],
-                'audio': ['-fcode-hoisting', '-fif-conversion', '-fno-forward-propagate'],
-                'import': ['-ftree-loop-optimize', '-freorder-blocks', '-fno-tree-fre'],
-                'store': ['-freorder-blocks'],
-                'trial': ['-finline-functions-called-once', '-fif-conversion', '-fno-tree-pre', '-freorder-blocks'],
-            }.get(source.stem, [])
-        # DSP interlock and L6315 builds, measured after the shared settings above.
-        if not stock_cycle(define):
-            if compiler == 'clang':
-                for option in {
-                    'core': ['-inline-threshold=-15'] if 'PLATFORM_L6315=1' in define else
-                            ['-simplifycfg-hoist-cond-stores=false', '-available-load-scan-limit=2'],
-                    'power_mgr': ['-disable-machine-cse', '-simplifycfg-hoist-cond-stores=false',
-                                  '-bonus-inst-threshold=3', '-jump-threading-threshold=8'],
-                    'import': ['-disable-machine-cse'],
-                    'trial': ['-join-globalcopies'],
-                }.get(source.stem, []):
-                    flags += ['-mllvm', option]
-            else:
-                flags += {
-                    'core': ['-fno-forward-propagate', '-fno-tree-tail-merge', '-fira-region=all', '-fno-gcse-lm']
-                            if 'PLATFORM_L6315=1' in define else
-                            ['-ftree-sink', '-fearly-inlining', '-fira-region=all', '-ftree-reassoc', '-ftree-dse',
-                             '-fno-gcse-lm', '-fno-tree-cselim'],
-                    'power_mgr': ['-frename-registers'],
-                    'audio': ['-freorder-blocks'],
-                    'board': ['-fno-code-hoisting', '-frename-registers', '-fno-sched-pressure', '-ftree-loop-im'],
-                }.get(source.stem, [])
+            '-ffunction-sections', '-fdata-sections', *tuning(compiler, source.stem, define),
+            # The Thumb-1 layout and call policy measured on the default L7870 profile. Every build uses it.
+            '-DOPENFYT_STOCK_SIZE=1', *('-D' + item for item in source_defines(source, define))]
         compile_object(command, flags, source, target)
         objects.append(target)
     elf = out / 'openfyt.elf'

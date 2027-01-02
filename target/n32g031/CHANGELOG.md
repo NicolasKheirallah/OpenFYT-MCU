@@ -2,6 +2,36 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
+## [mcu-v0.7.1] - 2027-01-02
+
+Smaller and slightly faster than 0.7.0, with the same commands, settings format and features. Comparisons are with 0.7.0 including its trial prompt fix (commit 8fd44f7).
+
+### Size and speed
+
+- The default image is 49,472 bytes with Clang and 49,320 with GCC, 960 and 1,016 bytes less. Every build in the [size table](../../docs/flash-budget.md#current-sizes) is now under 50,688 bytes. That includes the DSP gate and TV infrared together, which did not fit with Clang before.
+- Idle work is about 2% lower with both compilers, and CAN, host and input traffic also cost less. Idle stack is 8 bytes lower with Clang and unchanged with GCC. RAM use did not grow. The longest single tick with GCC is 23 instructions longer, under 1%.
+- The savings come from shared code for flash erase and write, settings and trial records, CAN rules, key tables, limit checks and startup values. The supply check before every flash operation, the order of writes within a record and the order of pin changes are the same.
+- Each flash operation feeds the watchdog one time fewer. The removed feed came directly before another one.
+
+### Trial period
+
+The trial itself is unchanged from 8fd44f7. These are new tests and measurements, all in emulation.
+
+- Added trial tests for a host that a tool polls every 2 or 5 seconds, and for a host that needs 100 seconds on the second try after a hand-over. All three fail on the firmware before 8fd44f7.
+- On the second try Android has 120 seconds. It was accepted when it came up within 112 seconds, and not at 114. The first try still allows 300 seconds.
+- Until an image is confirmed it sends `01 00 00 21` every 5 seconds of trial time while the host is powered and running. After a host restart the first prompt leaves about 0.8 s after host power returns, about 1.2 s before stock sends anything. The answer to a prompt can also end an `AA 71` mute on PB6 early, while PA13 stays muted. A confirmed image sends no trial prompts.
+- The stock comparison and the paired stock probes now start from a confirmed image. Before its confirmation an image also sends trial prompts, which failed the host restart probe since 8fd44f7.
+
+### Build and tools
+
+- Compiler options for each source file are in one table in `build.py`. The change gives byte-identical images.
+- `bench.py`, `update.py` and the tests share one frame parser and one symbol reader. Some error messages have new wording.
+
+### Checks
+
+- In emulation 263 of 285 scenarios match 2026.07.21 stock once the image is confirmed, 21 differ only in periodic reports and one keeps the protective shutdown, as in 0.7.0. Clang and GCC give the same counts. During the trial period more scenarios differ in periodic reports because of the trial prompts: with 8fd44f7, 157 match and 127 differ only in periodic reports.
+- The host, emulator, update, recovery and trial tests pass with both compilers. Tested in emulation only.
+
 ## [mcu-v0.7.0] - 2027-01-02
 
 Comparisons with "the first 0.7.0 build" refer to commit 3567b75 of 2027-01-01, which was tagged but never published as a release.
@@ -34,7 +64,8 @@ Comparisons with "the first 0.7.0 build" refer to commit 3567b75 of 2027-01-01, 
 
 ### Trial host confirmation
 
-- A trial prompt (`01 00 00 21`) is sent on every trial tick that requests one while the image is unproven. The first 0.7.0 build skipped prompts while the host was ready or had been heard recently, including after the host answered a prompt, so one session could not collect the two answers the trial needs. All 28 trial-image scenarios pass again in emulation with Clang. The 263 of 285 stock comparison above was measured with the old prompt suppression and was not re-measured after this change.
+- A trial prompt (`01 00 00 21`) is sent on every trial tick that requests one while the image is unproven. The first 0.7.0 build skipped prompts while the host was ready or had been heard recently, including after the host answered a prompt, so one session could not collect the two answers the trial needs. All 28 trial-image scenarios pass again in emulation with Clang. Measured again after this change, a confirmed image still matches stock in 263 of 285 scenarios. An unconfirmed one matches in 157, because it also sends the prompts.
+- Do not install an image built from 3567b75 up to and including d6ab4b3. In emulation such an image went to the bootloader after 300 seconds when Companion polled it during the trial, although Android answered every prompt it got. The unit then stays there until it is updated again over USB.
 
 ### FYT L7870 stock compatibility
 

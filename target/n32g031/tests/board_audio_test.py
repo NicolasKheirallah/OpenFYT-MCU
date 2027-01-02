@@ -5,7 +5,7 @@ from pathlib import Path
 
 from unicorn import UC_HOOK_CODE
 
-from rig import Machine, TIM6, ready, standalone
+from rig import Machine, TIM6, ready, standalone, symbol
 
 APP = Path(sys.argv[1]).read_bytes()
 
@@ -34,21 +34,6 @@ class AudioBoard(Machine):
                                       self.pin(p, n) if self.driven(p, n) else None
                                       for p, n in [('B', 6), ('B', 13), ('A', 12), ('B', 14), ('B', 3)]]))
         super()._write(uc, offset, size, value, base)
-
-
-def symbol(name):
-    """Address of a function in the sibling ELF."""
-    data = Path(sys.argv[1]).with_suffix('.elf').read_bytes()
-    table, = struct.unpack_from('<I', data, 32)
-    size, count = struct.unpack_from('<HH', data, 46)
-    sections = [struct.unpack_from('<10I', data, table + i * size) for i in range(count)]
-    for kind, start, length, link in ((s[1], s[4], s[5], s[6]) for s in sections):
-        for at in range(start, start + length, 16) if kind == 2 else ():
-            text, value = struct.unpack_from('<II', data, at)
-            text += sections[link][4]
-            if data[text:data.index(b'\0', text)] == name.encode():
-                return value & ~1
-    raise AssertionError('no symbol ' + name)
 
 
 def check_handoff(m, debug):
@@ -218,7 +203,7 @@ def log_after_pins():
     """Each tick drives an amplifier edge before it spends time recording it, and records once."""
     m = AudioBoard()
     for name in ('core_tick_sampled', 'audio_record'):     # Before the first run: translated code misses new hooks.
-        at = symbol(name)
+        at = symbol(Path(sys.argv[1]).with_suffix('.elf'), name)[0] & ~1
         m.uc.hook_add(UC_HOOK_CODE, lambda *_, name=name: m.log.append((m.now, name)), begin=at, end=at)
     ready(m).run(4000)
     for command, level in ((0x57, 1), (0x56, 0), (0x57, 1), (0x56, 0)):

@@ -34,7 +34,7 @@ EVENTS = {
     b'\x01\0\0\x02': 'user muted', b'\x01\0\0\x03': 'user mute cleared',
     b'\x01\0\x12\0': 'panel line off', b'\x01\0\x89\x53': 'asks the host to suspend',
 }
-STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original', 'set by the image')   # StoreStatus in app/store.h
+STORAGE = presets.STORAGE
 
 
 MUTE_BITS = ('user_or_host', 'temporary', 'crank', 'reverse', 'amp_warming', 'amp_stopping',

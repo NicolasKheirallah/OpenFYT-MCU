@@ -583,7 +583,7 @@ def main():
     args = parser.parse_args()
     original = read_hex(args.original)
     make = {'original': lambda: ObservedMachine(original),
-            'replacement': lambda: ObservedMachine(installed(original, args.app.read_bytes()), uart_rate=11.5, tim6_per_slice=8)}
+            'replacement': lambda: ObservedMachine(installed(original, args.app.read_bytes(), confirmed=True), uart_rate=11.5, tim6_per_slice=8)}
     jobs = []
     phases = [('slow', SLOW, ready)] if args.slow else [
         ('cold', COLD, lambda m: m), ('ready', SCENARIOS, ready), ('settled', LINES, settled)]

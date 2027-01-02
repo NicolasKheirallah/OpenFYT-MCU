@@ -226,7 +226,7 @@ def main():
     app = Path(sys.argv[1]).read_bytes()
     failures = 0
     for side, machine in [('stock', Machine(stock)),
-                          ('OpenFYT', Machine(installed(stock, app), uart_rate=11.5, tim6_per_slice=8))]:
+                          ('OpenFYT', Machine(installed(stock, app, confirmed=True), uart_rate=11.5, tim6_per_slice=8))]:
         start = machine.now
         cold = exchange(machine, '', 3000)
         fan = [t for t, name, level in pins(machine, start) if name == 'C15' and level == 1]

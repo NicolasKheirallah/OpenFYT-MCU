@@ -36,4 +36,20 @@ static inline uint32_t flash_read(uint32_t address) { return *(volatile const ui
 #else
 uint32_t flash_read(uint32_t address);
 #endif
+/* The image holds these once, in board.c. The host tests link the modules one by one. */
+#if !defined(__ARM_ARCH_6M__)
+#define FLASH_SHARED static inline
+#endif
+#ifdef FLASH_SHARED
+/* True if nothing is written from this address to the end of its page. */
+FLASH_SHARED bool flash_blank(uint32_t at) {
+    do { if(flash_read(at)!=0xFFFFFFFFu) return false; at+=4; } while(at&(STORE_PAGE-1));
+    return true;
+}
+/* Erases only what is not blank. False if that failed. */
+FLASH_SHARED bool flash_clean(uint32_t page) { return flash_blank(page) || flash_erase(page); }
+#else
+bool flash_blank(uint32_t at);
+bool flash_clean(uint32_t page);
+#endif
 #endif

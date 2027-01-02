@@ -18,12 +18,6 @@ from update import UpdateError, Updater, frame, blocks_of
 SETTINGS = 0xF000
 
 
-def symbol(name):
-    from elftools.elf.elffile import ELFFile
-    with open(Path(sys.argv[1]).with_name('openfyt.elf'), 'rb') as stream:
-        return ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name(name)[0]['st_value']
-
-
 def machine(flash):
     return Machine(flash, uart_rate=11.5, tim6_per_slice=8)
 
@@ -135,7 +129,7 @@ def crash_loop(hang):
     """An image that always fails must end in the bootloader and accept a new one."""
     broken = bytearray(ours[:-1])
     if hang:                                     # The main loop never comes back: watchdog.
-        at = symbol('core_tick_sampled') - 1 - 0x08002000
+        at = symbol(Path(sys.argv[1]).with_name('openfyt.elf'), 'core_tick_sampled')[0] - 1 - 0x08002000
         broken[at:at + 2] = b'\xfe\xe7'
     else:                                        # Every tick is taken as a fault.
         broken[0x3C:0x40] = broken[0x0C:0x10]
@@ -203,9 +197,9 @@ def synthetic():
 
 
 def emulated():
-    global APP, Machine, PowerCut, forked, heard, read_hex, ready
+    global APP, Machine, PowerCut, forked, heard, read_hex, ready, symbol
     global ours, original, restore
-    from rig import APP, Machine, PowerCut, forked, heard, read_hex, ready
+    from rig import APP, Machine, PowerCut, forked, heard, read_hex, ready, symbol
     ours = Path(sys.argv[1]).read_bytes()
     original, restore = read_hex(sys.argv[2]), Path(sys.argv[3]).read_bytes()
     jobs = [('install, use, restore', install_and_restore), ('reinstall keeps settings', reinstall_keeps_settings),
