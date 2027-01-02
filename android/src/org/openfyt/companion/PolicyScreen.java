@@ -120,17 +120,18 @@ public final class PolicyScreen {
 
         M3Components.addGap(ctx, root, 14);
 
+        final int[] max = OpenFytProtocol.POLICY_MAX;
         // --- Category 0: Power & Sleep ---
         LinearLayout pPower = new LinearLayout(ctx);
         pPower.setOrientation(LinearLayout.VERTICAL);
         sCrankDs = addSlider(pPower, "Crank-dip ride-through", "Fallback when F6 ride-through and low debounce are zero",
-                0, 100, 1, 0, v -> v == 0 ? "Stock (0.5 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[2], 1, 0, v -> v == 0 ? "Stock (0.5 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAccGrace = addSlider(pPower, "ACC-off grace delay", "Wait time before entering sleep after ignition off",
-                0, 120, 1, 0, v -> v == 0 ? "Stock (30 s)" : (v + " s"));
+                0, max[3], 1, 0, v -> v == 0 ? "Stock (30 s)" : (v + " s"));
         sLowOff = addSlider(pPower, "Low-voltage shutoff threshold", "Supply ADC cutoff (0 uses stock 64)",
-                0, 105, 1, 0, v -> v == 0 ? "Stock (64)" : ("ADC " + v));
+                0, max[0], 1, 0, v -> v == 0 ? "Stock (64)" : ("ADC " + v));
         sLowOn = addSlider(pPower, "Low-voltage recovery threshold", "Supply ADC level to resume power (0 uses stock 70)",
-                0, 115, 1, 0, v -> v == 0 ? "Stock (70)" : ("ADC " + v));
+                0, max[1], 1, 0, v -> v == 0 ? "Stock (70)" : ("ADC " + v));
         swCrankMute = addSwitch(pPower, "Instant mute during crank dip",
                 "Mute at once if the supply dips during cranking, until it has been normal for 0.3 s", false);
         swHwRecovery = addSwitch(pPower, "Hardware bootloader chord on boot",
@@ -150,30 +151,30 @@ public final class PolicyScreen {
         M3Components.addGap(ctx, pThermal, 10);
 
         sFanOn = addSlider(pThermal, "Closed-loop fan ON temperature", "Turn cooling fan on when SoC reaches this temperature (0 disables)",
-                0, 120, 1, 0, v -> v == 0 ? "Disabled" : (v + " °C"));
+                0, max[4], 1, 0, v -> v == 0 ? "Disabled" : (v + " °C"));
         sFanOff = addSlider(pThermal, "Closed-loop fan OFF temperature", "Turn cooling fan off once SoC cools below this threshold",
-                0, 120, 1, 0, v -> v + " °C");
+                0, max[5], 1, 0, v -> v + " °C");
         failSafe = addSlider(pThermal, "Fan fail-safe", "Force cooling when temperature reports stop",
-                0, 255, 1, 0, v -> v == 0 ? "Default (60 s)" : v + " s");
+                0, max[22], 1, 0, v -> v == 0 ? "Default (60 s)" : v + " s");
         overtemp = addSlider(pThermal, "High temperature event", "Record a threshold crossing in the event log",
-                0, 150, 1, 0, v -> v == 0 ? "Disabled" : v + " °C");
+                0, max[23], 1, 0, v -> v == 0 ? "Disabled" : v + " °C");
         catPanels[1] = pThermal;
 
         // --- Category 2: Audio & Amp ---
         LinearLayout pAudio = new LinearLayout(ctx);
         pAudio.setOrientation(LinearLayout.VERTICAL);
         sMuteLead = addSlider(pAudio, "Amplifier hold at power-off", "After ignition loss, low supply, soft off or restart, the longer of this hold and the AMP OFF delay applies",
-                0, 255, 1, 0, v -> v == 0 ? "Stock (0.1 s on power loss, immediate on soft off or restart)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[6], 1, 0, v -> v == 0 ? "Stock (0.1 s on power loss, immediate on soft off or restart)" : String.format(Locale.US, "%.1f s", v / 10f));
         sUnmuteLag = addSlider(pAudio, "Unmute delay", "Any set value also applies when Android comes up. Stock then unmutes at once",
-                0, 255, 1, 0, v -> v == 0 ? "Stock (0.9 s, none at Android start)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[7], 1, 0, v -> v == 0 ? "Stock (0.9 s, none at Android start)" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOnDs = addSlider(pAudio, "AMP ON → unmute delay", "Settle time after enabling external amplifier before unmuting",
-                0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[17], 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         sAmpOffDs = addSlider(pAudio, "Mute → AMP OFF delay", "Hold mute before cutting external amplifier power",
-                0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[18], 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         sTempMuteDs = addSlider(pAudio, "Temporary mute duration", "01 AA 71 mutes PB6 for this duration. PA13 stays muted 2.05 s longer.",
-                0, 100, 1, 0, v -> v == 0 ? "Stock (2.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[19], 1, 0, v -> v == 0 ? "Stock (2.9 s)" : String.format(Locale.US, "%.1f s", v / 10f));
         sBeepMs = addSlider(pAudio, "Key-beep pulse duration", "Length of tactile panel beep tone",
-                0, 50, 1, 0, v -> v == 0 ? "Stock (60 ms)" : ((v * 10) + " ms"));
+                0, max[20], 1, 0, v -> v == 0 ? "Stock (60 ms)" : ((v * 10) + " ms"));
         swAmpAlwaysOn = addSwitch(pAudio, "Auto-enable external amplifier trigger",
                 "Start the amplifier after the host requests state. The default delay is 6.5 s. An explicit AMP OFF overrides this setting.", false);
         swRevMute = addSwitch(pAudio, "Mute speakers in reverse gear",
@@ -238,30 +239,30 @@ public final class PolicyScreen {
         M3Components.addGap(ctx, pDisplay, 10);
 
         sRgbR = addSlider(pDisplay, "Button RGB Red", "Red channel intensity (255 = stock)",
-                0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
+                0, max[12], 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
         sRgbR.setAccentColor(M3Tokens.CHANNEL_RED);
         sRgbG = addSlider(pDisplay, "Button RGB Green", "Green channel intensity (255 = stock)",
-                0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
+                0, max[13], 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
         sRgbG.setAccentColor(M3Tokens.CHANNEL_GREEN);
         sRgbB = addSlider(pDisplay, "Button RGB Blue", "Blue channel intensity (255 = stock)",
-                0, 255, 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
+                0, max[14], 1, 255, v -> v == 255 ? "Stock" : String.valueOf(v));
         sRgbB.setAccentColor(M3Tokens.CHANNEL_BLUE);
         sRgbNight = addSlider(pDisplay, "Button RGB night dim level", "Percentage of button brightness when headlights are on",
-                0, 100, 1, 0, v -> v == 0 ? "No dim" : v + "%");
+                0, max[15], 1, 0, v -> v == 0 ? "No dim" : v + "%");
         catPanels[3] = pDisplay;
 
         // --- Category 4: Steering & Bus ---
         LinearLayout pBus = new LinearLayout(ctx);
         pBus.setOrientation(LinearLayout.VERTICAL);
         sKeyTol = addSlider(pBus, "Steering wheel ADC tolerance", "Matching window for resistive SWC ladder keys (0 = stock 25)",
-                0, 100, 1, 0, v -> v == 0 ? "Stock (25)" : ("±" + v));
+                0, max[10], 1, 0, v -> v == 0 ? "Stock (25)" : ("±" + v));
         sDblClick = addSlider(pBus, "Steering double-click window", "Max interval between taps to register a double-click",
-                0, 50, 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
+                0, max[11], 1, 0, v -> v == 0 ? "Off" : String.format(Locale.US, "%.1f s", v / 10f));
         swBusCheck = addSwitch(pBus, "Drop damaged CAN-box frames",
                 "Discard UART2 frames failing checksum validation instead of forwarding them to Android", false);
         delaySingle = addSwitch(pBus, "Delay single tap", "Wait for the double-click window to close", false);
         busSum = addSlider(pBus, "CAN-box checksum", "Checksum rule for framed CAN-box protocols when checking is enabled",
-                0, 4, 1, 0, v -> new String[]{"Sum − 1", "Unchecked", "Sum", "XOR", "~Sum"}[v]);
+                0, max[21], 1, 0, v -> new String[]{"Sum − 1", "Unchecked", "Sum", "XOR", "~Sum"}[v]);
 
         // Steering-Wheel Key Macros (F4 06 / 07)
         LinearLayout macroCard = M3Components.outlinedCard(ctx, M3Tokens.SURFACE_CONTAINER_LOW, M3Tokens.R_LG, 14);
@@ -274,12 +275,7 @@ public final class PolicyScreen {
                 "Format: slot(0-7),key(0-17),trigger(1=short 2=long 3=dbl),action(0=free 1=mute 2=fan 3=bl 4=ir 5=ignore 6=remap),arg",
                 M3Tokens.TYPE_LABEL_SM, M3Tokens.ON_SURFACE_VARIANT, false));
         M3Components.addGap(ctx, macroCard, 6);
-        macroInput = new android.widget.EditText(ctx);
-        macroInput.setHint("e.g. 0,3,2,1,0 (slot 0: key 3 long -> toggle mute)");
-        macroInput.setTextColor(M3Tokens.ON_SURFACE);
-        macroInput.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
-        macroInput.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
-        macroInput.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10));
+        macroInput = M3Components.valueInput(ctx, "e.g. 0,3,2,1,0 (slot 0: key 3 long -> toggle mute)");
         macroCard.addView(macroInput);
         M3Components.addGap(ctx, macroCard, 8);
         LinearLayout macroBtns = new LinearLayout(ctx);

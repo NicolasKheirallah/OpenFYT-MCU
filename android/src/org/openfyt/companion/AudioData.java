@@ -19,6 +19,8 @@ final class AudioData {
             AMP_START = 19, AMP_WARM = 20, REVERSE_LAG = 21, FLAGS = 22, SPARE = 23;
     static final int KEEP_BEEP = 1, LONG_BEEP = 2, WARN_BEEP = 4;
     private static final int[] LIMITS = {4, 4, 50, 100, 100, 150, 150, 50, 7, 0};
+    /** Largest value of an option from CALL_GAIN on. */
+    static int limit(int option) { return LIMITS[option - CALL_GAIN]; }
     /** Minimum gap between consecutive 01 00 52 beeps (core_internal.h T_BEEP_AGAIN = 100 ms). */
     static final int BEEP_AGAIN_MS = 100, BEEP_PATTERN_GAP_MS = 120;
     static final String[] BUZZER_PATTERNS = {"Confirm", "Double", "Warning"};
@@ -29,7 +31,10 @@ final class AudioData {
      *  (options offset 16) is deliberately not touched because the MCU ignores it.
      *  Bounds are the Policy byte limits (core.c:46-59) and audio.c:7-13 MCU limits. */
     static final String[] TIMING_PROFILES = {"Stock", "Gentle", "Fast"};
-    static final int[] TIMING_LIMITS = {255, 255, 50, 50, 100, 150, 150, 100};
+    static final int[] TIMING_LIMITS = {
+            OpenFytProtocol.POLICY_MAX[6], OpenFytProtocol.POLICY_MAX[7],
+            OpenFytProtocol.POLICY_MAX[17], OpenFytProtocol.POLICY_MAX[18],
+            limit(SOURCE_MUTE), limit(AMP_START), limit(AMP_WARM), limit(AMP_REST)};
     static final int[] TIMING_POLICY_INDEX = {6, 7, 17, 18, -1, -1, -1, -1};
     static final int[] TIMING_OPTIONS_INDEX = {-1, -1, -1, -1, 17, 19, 20, 18};
     private static final int[][] TIMING_VALUES = {
@@ -402,20 +407,18 @@ final class AudioData {
         if (e.signal >= SIGNALS.length) return "Signal " + e.signal + " = " + e.value;
         String v;
         switch (e.signal) {
-            case 0: v = name(OpenFytProtocol.POWER_STATES, e.value); break;
+            case 0: v = OpenFytProtocol.name(OpenFytProtocol.POWER_STATES, e.value); break;
             case 6: v = String.format(Locale.US, "0x%02X", e.value); break;
             case 9: v = e.value == 0 ? "none" : OpenFytProtocol.decodeMuteReason(e.value); break;
             case 10: v = e.value == 0 ? "none" : more(e.value); break;
-            case 11: case 12: case 15: v = name(PINS, e.value); break;
-            case 13: v = name(DiagSnapshot.PA13, e.value); break;
-            case 14: v = name(DiagSnapshot.AMP, e.value); break;
+            case 11: case 12: case 15: v = OpenFytProtocol.name(PINS, e.value); break;
+            case 13: v = OpenFytProtocol.name(DiagSnapshot.PA13, e.value); break;
+            case 14: v = OpenFytProtocol.name(DiagSnapshot.AMP, e.value); break;
             case 16: v = e.value == 255 ? "released" : "step " + e.value; break;
             default: v = e.value != 0 ? "on" : "off";
         }
         return SIGNALS[e.signal] + ": " + v;
     }
-
-    private static String name(String[] names, int i) { return i < names.length ? names[i] : String.valueOf(i); }
 
     private static String more(int bits) {
         String[] names = {"DSP gate", "source change", "after reverse", "buzzer"};
@@ -501,9 +504,9 @@ final class AudioData {
         }
         if ((d.muteMore & 2) != 0) s.add("The source just changed.");
         if ((m & 128) != 0 && (d.muteMore & 2) == 0) s.add("The unmute delay still runs.");
-        if (d.secondMute()) s.add("The second mute, PA13, is on (" + name(DiagSnapshot.PA13, d.pa13Cause) + ").");
+        if (d.secondMute()) s.add("The second mute, PA13, is on (" + OpenFytProtocol.name(DiagSnapshot.PA13, d.pa13Cause) + ").");
         else if ((f & 4) != 0) s.add("PA13 is not driven yet, so its level depends on the board.");
-        if (d.ampState != 3) s.add("The amplifier output is " + name(DiagSnapshot.AMP, d.ampState)
+        if (d.ampState != 3) s.add("The amplifier output is " + OpenFytProtocol.name(DiagSnapshot.AMP, d.ampState)
                 + ". That matters only if an amplifier is wired to it.");
         if (s.isEmpty()) s.add("The controller has nothing muted and the amplifier output is on. "
                 + "Check the Android volume, the source, the wiring and the amplifier.");

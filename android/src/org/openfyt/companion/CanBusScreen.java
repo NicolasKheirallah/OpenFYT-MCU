@@ -300,7 +300,7 @@ public final class CanBusScreen {
         sProfile = new M3Components.SliderRow(ctx, "Framing Profile",
                 "Select CAN-box wire format (0 = Auto/stock-compatible)",
                 0, 12, 1, 0,
-                v -> v < OpenFytProtocol.CAN_PROFILES.length ? OpenFytProtocol.CAN_PROFILES[v] : String.valueOf(v),
+                v -> OpenFytProtocol.name(OpenFytProtocol.CAN_PROFILES, v),
                 v -> {});
         cfgCard.addView(sProfile.root);
         M3Components.addGap(ctx, cfgCard, 8);
@@ -308,7 +308,7 @@ public final class CanBusScreen {
         sUartMode = new M3Components.SliderRow(ctx, "USART2 Framing Mode",
                 "Default 8N1; 8E1/8O1/8N2 for specialty vehicle adapters",
                 0, 3, 1, 0,
-                v -> v < OpenFytProtocol.CAN_UART_MODES.length ? OpenFytProtocol.CAN_UART_MODES[v] : String.valueOf(v),
+                v -> OpenFytProtocol.name(OpenFytProtocol.CAN_UART_MODES, v),
                 v -> {});
         cfgCard.addView(sUartMode.root);
         M3Components.addGap(ctx, cfgCard, 8);
@@ -370,8 +370,7 @@ public final class CanBusScreen {
         LinearLayout cfgBtns = new LinearLayout(ctx);
         cfgBtns.setOrientation(LinearLayout.HORIZONTAL);
         applyBtn = M3Components.filledButton(ctx, "Apply CAN Config", R.drawable.ic_check_circle, v -> applyConfig());
-        applyBtn.setEnabled(false);
-        applyBtn.setAlpha(0.45f);
+        allowApply(false);
         cfgBtns.addView(applyBtn);
         M3Components.addGap(ctx, cfgBtns, 8);
         cfgBtns.addView(M3Components.outlinedDangerButton(ctx, "Reset CAN Defaults", 0, v -> confirmReset()));
@@ -418,12 +417,7 @@ public final class CanBusScreen {
         sniffCard.addView(optional.add(Option.CAN_TAP, sniffBtns));
         M3Components.addGap(ctx, sniffCard, 12);
 
-        injectInput = new EditText(ctx);
-        injectInput.setHint("Hex frame (e.g. 2E 20 02 01 01 DB)");
-        injectInput.setTextColor(M3Tokens.ON_SURFACE);
-        injectInput.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
-        injectInput.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
-        injectInput.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10));
+        injectInput = M3Components.valueInput(ctx, "Hex frame (e.g. 2E 20 02 01 01 DB)");
         sniffCard.addView(optional.add(Option.CAN_INJECT, injectInput));
         M3Components.addGap(ctx, sniffCard, 8);
 
@@ -446,12 +440,7 @@ public final class CanBusScreen {
         ruleCard.addView(optional.add(Option.CAN_FILTERS, filtersView));
         M3Components.addGap(ctx, ruleCard, 8);
 
-        filterInput = new EditText(ctx);
-        filterInput.setHint("Filter: slot,typeHex,action(0-3),ivDs  (e.g. 0,24,2,10)");
-        filterInput.setTextColor(M3Tokens.ON_SURFACE);
-        filterInput.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
-        filterInput.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
-        filterInput.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10));
+        filterInput = M3Components.valueInput(ctx, "Filter: slot,typeHex,action(0-3),ivDs  (e.g. 0,24,2,10)");
         ruleCard.addView(optional.add(Option.CAN_FILTERS, filterInput));
         M3Components.addGap(ctx, ruleCard, 6);
         ruleCard.addView(optional.add(Option.CAN_FILTERS, M3Components.tonalButton(ctx, "Apply Filter Slot (F5 05)", 0, v -> emitFilter())));
@@ -461,12 +450,7 @@ public final class CanBusScreen {
         ruleCard.addView(optional.add(Option.CAN_RULES, rulesView));
         M3Components.addGap(ctx, ruleCard, 8);
 
-        ruleInput = new EditText(ctx);
-        ruleInput.setHint("Rule: slot,prof,typeHex,off,maskHex,matchHex,target,arg,flags");
-        ruleInput.setTextColor(M3Tokens.ON_SURFACE);
-        ruleInput.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
-        ruleInput.setBackground(M3Components.roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
-        ruleInput.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10));
+        ruleInput = M3Components.valueInput(ctx, "Rule: slot,prof,typeHex,off,maskHex,matchHex,target,arg,flags");
         ruleCard.addView(optional.add(Option.CAN_RULES, ruleInput));
         M3Components.addGap(ctx, ruleCard, 6);
         ruleCard.addView(optional.add(Option.CAN_RULES, M3Components.tonalButton(ctx, "Apply Signal Rule (F5 06)", 0, v -> emitRule())));
@@ -550,16 +534,19 @@ public final class CanBusScreen {
 
     private void applyConfig() {
         if (lastCanCfg == null) return;
-        int preserved = lastCanCfg.flags & ~63;
+        int preserved = lastCanCfg.flags & ~OpenFytProtocol.CAN_FLAGS_ALL;
         int flags = preserved
-                | (swPa14Low.isChecked() ? 1 : 0)
-                | (swAutoBaud.isChecked() ? 2 : 0)
-                | (swLivenessReinit.isChecked() ? 4 : 0)
-                | (swPdcBeep.isChecked() ? 8 : 0)
-                | (swWakeExti.isChecked() ? 16 : 0)
-                | (swStuckKey.isChecked() ? 32 : 0);
-        if (swAutoBaud.root.getVisibility() == View.GONE) flags = (flags & ~2) | (lastCanCfg.flags & 2);
-        if (swPdcBeep.root.getVisibility() == View.GONE) flags = (flags & ~8) | (lastCanCfg.flags & 8);
+                | (swPa14Low.isChecked() ? OpenFytProtocol.CAN_FLAG_PA14_LOW_SLEEP : 0)
+                | (swAutoBaud.isChecked() ? OpenFytProtocol.CAN_FLAG_AUTO_BAUD : 0)
+                | (swLivenessReinit.isChecked() ? OpenFytProtocol.CAN_FLAG_LIVENESS_REINIT : 0)
+                | (swPdcBeep.isChecked() ? OpenFytProtocol.CAN_FLAG_PDC_BEEP : 0)
+                | (swWakeExti.isChecked() ? OpenFytProtocol.CAN_FLAG_WAKE_EXTI : 0)
+                | (swStuckKey.isChecked() ? OpenFytProtocol.CAN_FLAG_STUCK_KEY : 0);
+        // A control that this firmware hides keeps the value of the MCU.
+        int hidden = 0;
+        if (swAutoBaud.root.getVisibility() == View.GONE) hidden |= OpenFytProtocol.CAN_FLAG_AUTO_BAUD;
+        if (swPdcBeep.root.getVisibility() == View.GONE) hidden |= OpenFytProtocol.CAN_FLAG_PDC_BEEP;
+        flags = (flags & ~hidden) | (lastCanCfg.flags & hidden);
         actions.onApplyCanConfig(sProfile.getValue(), sUartMode.getValue(), sAutoAck.getValue(),
                 flags, sSilentS.getValue(), sStuckKeyDs.getValue());
     }
@@ -1259,16 +1246,8 @@ public final class CanBusScreen {
         }
         snifferView.setText("Enable Tap RX+TX to stream decoded CAN-box frames (0xF5 01)...");
         tapToggle.setRightSelected(false);
-        applyBtn.setEnabled(false);
-        applyBtn.setAlpha(0.45f);
-        if (!canSupported) {
-            diagBanner.setText("0xF5 CAN extensions are disabled in this firmware build (--without can).");
-            healthChip.update(ctx, 0, "Disabled", M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
-        } else {
-            diagBanner.setText("Tap Refresh CAN to inspect USART2 protocol, baud, HWM, and errors.");
-            healthChip.update(ctx, R.drawable.ic_check_circle, "Awaiting F5 00",
-                    M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
-        }
+        allowApply(false);
+        showNoStatus();
     }
 
     /** Cancels dialogs and delayed UI callbacks when the Activity stops or is destroyed. */
@@ -1293,25 +1272,45 @@ public final class CanBusScreen {
         }
     }
 
-    public void setCanSupported(boolean supported) {
-        canSupported = supported;
-        if (!supported) {
-            applyBtn.setEnabled(false);
-            applyBtn.setAlpha(0.45f);
+    private void allowApply(boolean allowed) {
+        applyBtn.setEnabled(allowed);
+        applyBtn.setAlpha(allowed ? 1f : 0.45f);
+    }
+
+    private void showNoStatus() {
+        if (!canSupported) {
             diagBanner.setText("0xF5 CAN extensions are disabled in this firmware build (--without can).");
             healthChip.update(ctx, 0, "Disabled", M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
         } else {
+            diagBanner.setText("Tap Refresh CAN to inspect USART2 protocol, baud, HWM, and errors.");
+            healthChip.update(ctx, R.drawable.ic_check_circle, "Awaiting F5 00",
+                    M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+        }
+    }
+
+    public void setCanSupported(boolean supported) {
+        canSupported = supported;
+        if (!supported) {
+            allowApply(false);
+            showNoStatus();
+        } else {
             if (lastDiag == null && lastCan == null) {
-                diagBanner.setText("Tap Refresh CAN to inspect USART2 protocol, baud, HWM, and errors.");
-                healthChip.update(ctx, R.drawable.ic_check_circle, "Awaiting F5 00",
-                        M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.ON_SURFACE_VARIANT);
+                showNoStatus();
             } else {
                 refreshSummary();
             }
             boolean canApply = lastCanCfg != null;
-            applyBtn.setEnabled(canApply);
-            applyBtn.setAlpha(canApply ? 1f : 0.45f);
+            allowApply(canApply);
         }
+    }
+
+    private void showFlags(int flags) {
+        swPa14Low.setCheckedQuiet((flags & OpenFytProtocol.CAN_FLAG_PA14_LOW_SLEEP) != 0);
+        swAutoBaud.setCheckedQuiet((flags & OpenFytProtocol.CAN_FLAG_AUTO_BAUD) != 0);
+        swLivenessReinit.setCheckedQuiet((flags & OpenFytProtocol.CAN_FLAG_LIVENESS_REINIT) != 0);
+        swPdcBeep.setCheckedQuiet((flags & OpenFytProtocol.CAN_FLAG_PDC_BEEP) != 0);
+        swWakeExti.setCheckedQuiet((flags & OpenFytProtocol.CAN_FLAG_WAKE_EXTI) != 0);
+        swStuckKey.setCheckedQuiet((flags & OpenFytProtocol.CAN_FLAG_STUCK_KEY) != 0);
     }
 
     public void updateCanStatus(OpenFytProtocol.CanStatus s) {
@@ -1320,12 +1319,7 @@ public final class CanBusScreen {
             sProfile.setValue(Math.min(12, s.cfgProfile), false);
             sUartMode.setValue(Math.min(3, s.uartMode), false);
             sAutoAck.setValue(Math.min(200, s.autoAckMs), false);
-            swPa14Low.setCheckedQuiet((s.canFlags & 1) != 0);
-            swAutoBaud.setCheckedQuiet((s.canFlags & 2) != 0);
-            swLivenessReinit.setCheckedQuiet((s.canFlags & 4) != 0);
-            swPdcBeep.setCheckedQuiet((s.canFlags & 8) != 0);
-            swWakeExti.setCheckedQuiet((s.canFlags & 16) != 0);
-            swStuckKey.setCheckedQuiet((s.canFlags & 32) != 0);
+            showFlags(s.canFlags);
         }
         tapToggle.setRightSelected(s.tapActive());
         refreshSummary();
@@ -1334,19 +1328,13 @@ public final class CanBusScreen {
     public void updateCanConfig(OpenFytProtocol.CanConfigHeader h) {
         lastCanCfg = h;
         boolean canApply = canSupported && h != null;
-        applyBtn.setEnabled(canApply);
-        applyBtn.setAlpha(canApply ? 1f : 0.45f);
+        allowApply(canApply);
         sProfile.setValue(Math.min(12, h.profile), false);
         sUartMode.setValue(Math.min(3, h.uartMode), false);
         sAutoAck.setValue(Math.min(200, h.autoAckMs), false);
         sSilentS.setValue(Math.min(120, h.silentS), false);
         sStuckKeyDs.setValue(Math.min(100, h.stuckKeyDs), false);
-        swPa14Low.setCheckedQuiet((h.flags & 1) != 0);
-        swAutoBaud.setCheckedQuiet((h.flags & 2) != 0);
-        swLivenessReinit.setCheckedQuiet((h.flags & 4) != 0);
-        swPdcBeep.setCheckedQuiet((h.flags & 8) != 0);
-        swWakeExti.setCheckedQuiet((h.flags & 16) != 0);
-        swStuckKey.setCheckedQuiet((h.flags & 32) != 0);
+        showFlags(h.flags);
     }
 
     public void updateCanFilters(java.util.List<OpenFytProtocol.CanFilterEntry> list) {
@@ -1371,8 +1359,7 @@ public final class CanBusScreen {
 
     public void updateAutoBaud(OpenFytProtocol.CanAutoBaudStatus st) {
         if (st == null) return;
-        String prof = st.detProfile < OpenFytProtocol.CAN_PROFILES.length
-                ? OpenFytProtocol.CAN_PROFILES[st.detProfile] : String.valueOf(st.detProfile);
+        String prof = OpenFytProtocol.name(OpenFytProtocol.CAN_PROFILES, st.detProfile);
         autoBaudView.setText(String.format(Locale.US, "Auto-Baud: %s · %d bps · Profile %s",
                 st.stateName(), st.baud, prof));
     }
@@ -1426,10 +1413,6 @@ public final class CanBusScreen {
         snifferView.setText(message);
     }
 
-    private static void setTextIfChanged(TextView view, String text) {
-        if (!text.contentEquals(view.getText())) view.setText(text);
-    }
-
     private String decodeCached(byte[] data) {
         return AdbTelemetry.decodeCanFrameCached(data, busSumMode);
     }
@@ -1439,13 +1422,13 @@ public final class CanBusScreen {
         OpenFytProtocol.DiagSnapshot d = lastDiag;
         OpenFytProtocol.CanStatus s = lastCan;
         if (s != null) {
-            String cfgP = s.cfgProfile < OpenFytProtocol.CAN_PROFILES.length ? OpenFytProtocol.CAN_PROFILES[s.cfgProfile] : String.valueOf(s.cfgProfile);
-            String detP = s.detProfile < OpenFytProtocol.CAN_PROFILES.length ? OpenFytProtocol.CAN_PROFILES[s.detProfile] : String.valueOf(s.detProfile);
-            String um = s.uartMode < OpenFytProtocol.CAN_UART_MODES.length ? OpenFytProtocol.CAN_UART_MODES[s.uartMode] : String.valueOf(s.uartMode);
+            String cfgP = OpenFytProtocol.name(OpenFytProtocol.CAN_PROFILES, s.cfgProfile);
+            String detP = OpenFytProtocol.name(OpenFytProtocol.CAN_PROFILES, s.detProfile);
+            String um = OpenFytProtocol.name(OpenFytProtocol.CAN_UART_MODES, s.uartMode);
             String baudExtra = (s.reqBaud > 0 && s.reqBaud != s.hwBaud)
                     ? String.format(Locale.US, " (req %d%s)", s.reqBaud, s.baudHold ? ", hold" : "")
                     : (s.baudHold ? " (hold)" : "");
-            setTextIfChanged(summaryView, String.format(Locale.US,
+            M3Components.setTextIfChanged(summaryView, String.format(Locale.US,
                     "Protocol 0x%02X%02X (opt %d) · HW %d bps%s (%s) · Profile %s (detected: %s)",
                     s.protoHi, s.protoLo, s.canOpt, s.hwBaud, baudExtra, um, cfgP, detP));
             String vehSummary = String.format(Locale.US, "Veh: %s%s%s%s%s",
@@ -1454,7 +1437,7 @@ public final class CanBusScreen {
                     s.vehNight() ? " · NIGHT" : "",
                     s.vehDoor() ? " · DOOR" : "",
                     s.baudHold ? " · BAUD-HOLD" : "");
-            setTextIfChanged(statsView, String.format(Locale.US,
+            M3Components.setTextIfChanged(statsView, String.format(Locale.US,
                     "Frames RX %d · TX %d · Auto-ACKs %d | Dedup %d · Filtered %d\n"
                     + "Drops: RX %d B · SWD-window TX %d B | HWM: DMA %d/512 B · TX %d/512 B\n"
                     + "Last RX age: %d ms · Last valid: %d ms · Last frame (%d B): %s\n%s",
@@ -1497,7 +1480,7 @@ public final class CanBusScreen {
             diagnosis = "CHECKSUM FILTER DROPPED " + d.canDamaged + " FRAME(S): Verify CAN profile & checksum rule match your CAN-box.";
             warn = true;
         }
-        setTextIfChanged(diagBanner, diagnosis);
+        M3Components.setTextIfChanged(diagBanner, diagnosis);
         if (warn) {
             healthChip.update(ctx, R.drawable.ic_warning, "Attention",
                     M3Tokens.WARNING_CONTAINER, M3Tokens.ON_WARNING_CONTAINER);

@@ -78,6 +78,11 @@ public final class M3Components {
         return tv;
     }
 
+    /** TextView lays out and redraws even when it is given the text it already shows. */
+    static void setTextIfChanged(TextView view, CharSequence text) {
+        if (!android.text.TextUtils.equals(text, view.getText())) view.setText(text);
+    }
+
     public static TextView tabularText(Context ctx, String value, float sp, int color, boolean medium) {
         TextView tv = text(ctx, value, sp, color, medium);
         tv.setFontFeatureSettings("tnum");
@@ -96,6 +101,17 @@ public final class M3Components {
         int py = M3Tokens.dp(ctx, M3Tokens.SP_12);
         tv.setPadding(px, py, px, py);
         return tv;
+    }
+
+    /** Input for values that a slider cannot hold, such as hex bytes. */
+    static android.widget.EditText valueInput(Context ctx, String hint) {
+        android.widget.EditText input = new android.widget.EditText(ctx);
+        input.setHint(hint);
+        input.setTextColor(M3Tokens.ON_SURFACE);
+        input.setHintTextColor(M3Tokens.ON_SURFACE_VARIANT);
+        input.setBackground(roundedShape(ctx, M3Tokens.SURFACE_CONTAINER_HIGH, M3Tokens.R_MD, M3Tokens.OUTLINE_VARIANT, 1));
+        input.setPadding(M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10), M3Tokens.dp(ctx, 12), M3Tokens.dp(ctx, 10));
+        return input;
     }
 
     public static LinearLayout tonalCard(Context ctx, int surfaceColor, int radiusDp, int padDp) {
@@ -162,11 +178,12 @@ public final class M3Components {
 
     public static void setPillButtonLabel(LinearLayout btn, String label) {
         TextView tv = btn.findViewWithTag("btn_label");
-        if (tv != null) tv.setText(label);
+        if (tv != null) setTextIfChanged(tv, label);
         btn.setContentDescription(label);
     }
 
     public static void setPillButtonEnabled(LinearLayout btn, boolean enabled) {
+        if (btn.getTag(R.id.tag_orig_bg) != null && btn.isEnabled() == enabled) return;
         btn.setEnabled(enabled);
         btn.setAlpha(1f);
         TextView tv = btn.findViewWithTag("btn_label");
@@ -224,8 +241,12 @@ public final class M3Components {
         public final LinearLayout root;
         public final ImageView icon;
         public final TextView label;
+        private int iconRes, bg, fg;
 
         public StatusChip(Context ctx, int iconRes, String text, int bg, int fg) {
+            this.iconRes = iconRes;
+            this.bg = bg;
+            this.fg = fg;
             root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.HORIZONTAL);
             root.setGravity(Gravity.CENTER_VERTICAL);
@@ -246,6 +267,11 @@ public final class M3Components {
         }
 
         public void update(Context ctx, int iconRes, String text, int bg, int fg) {
+            setTextIfChanged(label, text);
+            if (this.iconRes == iconRes && this.bg == bg && this.fg == fg) return;
+            this.iconRes = iconRes;
+            this.bg = bg;
+            this.fg = fg;
             root.setBackground(roundedShape(ctx, bg, M3Tokens.R_PILL, 0, 0));
             if (iconRes != 0) {
                 icon.setVisibility(View.VISIBLE);
@@ -254,7 +280,6 @@ public final class M3Components {
             } else {
                 icon.setVisibility(View.GONE);
             }
-            label.setText(text);
             label.setTextColor(fg);
         }
     }
@@ -264,7 +289,6 @@ public final class M3Components {
         public final LinearLayout root;
         public final ImageView checkIcon;
         public final TextView label;
-        private boolean selected;
 
         public FilterChip(Context ctx, String text, boolean initialSelected, View.OnClickListener onClick) {
             root = new LinearLayout(ctx);
@@ -294,7 +318,6 @@ public final class M3Components {
         }
 
         public void setSelected(Context ctx, boolean sel) {
-            selected = sel;
             checkIcon.setVisibility(sel ? View.VISIBLE : View.GONE);
             if (sel) {
                 root.setBackground(rippleSurface(ctx, M3Tokens.SECONDARY_CONTAINER, M3Tokens.RIPPLE_ON_DARK, M3Tokens.R_SM, 0, 0));
@@ -305,8 +328,6 @@ public final class M3Components {
             }
             root.setSelected(sel);
         }
-
-        public boolean isSelected() { return selected; }
     }
 
     /** Material 3 Two-Option Segmented Button with selected checkmark and center divider. */
@@ -379,6 +400,7 @@ public final class M3Components {
         }
 
         public void setRightSelected(Boolean right) {
+            if (java.util.Objects.equals(rightSelected, right)) return;
             this.rightSelected = right;
             applyState();
         }

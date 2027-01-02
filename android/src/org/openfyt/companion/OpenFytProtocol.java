@@ -42,6 +42,15 @@ public final class OpenFytProtocol {
         "A5 5A (Rev Hiworld)", "STX..ETX (02..03)", "BinCAN-FD"
     };
     public static final String[] CAN_UART_MODES = { "8N1", "8E1", "8O1", "8N2" };
+    /** CanConfig flags (F5 03 and F5 04), as in target/n32g031/app/core.h. */
+    static final int CAN_FLAG_PA14_LOW_SLEEP = 1, CAN_FLAG_AUTO_BAUD = 2, CAN_FLAG_LIVENESS_REINIT = 4,
+            CAN_FLAG_PDC_BEEP = 8, CAN_FLAG_WAKE_EXTI = 16, CAN_FLAG_STUCK_KEY = 32, CAN_FLAGS_ALL = 63;
+
+    /** The name of a code, or the number if newer firmware sends one that this app does not know. */
+    static String name(String[] names, int code) {
+        return code >= 0 && code < names.length ? names[code] : String.valueOf(code);
+    }
+
     public static final String[] BUS_ERR_CLASSES = { "OVF", "ORE", "FE", "NE" };
     public static final String[] FEATURE_NAMES = {
         "Integrity Check",
@@ -234,6 +243,17 @@ public final class OpenFytProtocol {
         return Hex.spacedUpper(d, from, to);
     }
 
+    /** Largest value of each policy byte, as in policy_valid() of target/n32g031/app/core.c. */
+    static final int[] POLICY_MAX = {
+        105, 115, 100, 120, 120, 120, 255, 255, 100, 50, 100, 50,
+        255, 255, 255, 100, 255, 50, 50, 100, 50, 4, 255, 150
+    };
+
+    private static boolean above(int[] raw, int... offsets) {
+        for (int i : offsets) if (raw[i] > POLICY_MAX[i]) return true;
+        return false;
+    }
+
     /**
      * Validates cross-field policy invariants matching target/n32g031/app/core.c settings_valid().
      * Returns null when valid, or a human-readable error message.
@@ -249,9 +269,8 @@ public final class OpenFytProtocol {
     public static String validatePolicyValues(int[] raw, int powerLowHystAdc) {
         if (raw == null || raw.length < 21) return "Incomplete policy array";
         for (int v : raw) if (v < 0 || v > 255) return "Expected unsigned bytes";
-        if (raw[0] > 105 || raw[1] > 115 || raw[2] > 100 || raw[3] > 120 || raw[4] > 120 || raw[5] > 120
-                || raw[9] > 50 || raw[10] > 100 || raw[11] > 50
-                || (raw.length >= 24 && (raw[21] > 4 || raw[23] > 150))) return "Value outside firmware limits";
+        if (above(raw, 0, 1, 2, 3, 4, 5, 9, 10, 11) || raw.length >= 24 && above(raw, 21, 23))
+            return "Value outside firmware limits";
         int lo = raw[0] != 0 ? raw[0] : 64;
         int hi = raw[1] != 0 ? raw[1] : 70;
         if (hi <= lo) {
@@ -263,12 +282,12 @@ public final class OpenFytProtocol {
         if (raw[4] != 0 && raw[5] > raw[4]) {
             return "Fan OFF (" + raw[5] + " °C) must be <= Fan ON (" + raw[4] + " °C)";
         }
-        if (raw[8] > 100) return "Policy byte 8 must be 0..100";
-        if (raw[15] > 100) return "RGB night dim must be 0..100%";
-        if (raw[17] > 50) return "AMP ON delay must be 0..5.0 s";
-        if (raw[18] > 50) return "AMP OFF delay must be 0..5.0 s";
-        if (raw[19] > 100) return "Temp mute duration must be 0..10.0 s";
-        if (raw[20] > 50) return "Key-beep duration must be 0..500 ms";
+        if (above(raw, 8)) return "Policy byte 8 must be 0..100";
+        if (above(raw, 15)) return "RGB night dim must be 0..100%";
+        if (above(raw, 17)) return "AMP ON delay must be 0..5.0 s";
+        if (above(raw, 18)) return "AMP OFF delay must be 0..5.0 s";
+        if (above(raw, 19)) return "Temp mute duration must be 0..10.0 s";
+        if (above(raw, 20)) return "Key-beep duration must be 0..500 ms";
         return null;
     }
 
@@ -390,9 +409,6 @@ public final class OpenFytProtocol {
     public static byte[] cmdStatus() { return frame(new byte[]{(byte) 0xF4, 5}); }
     public static byte[] cmdHealth() { return frame(new byte[]{(byte) 0xF0}); }
     public static byte[] cmdPolicyGet() { return frame(new byte[]{(byte) 0xF1, 0}); }
-    public static byte[] cmdPolicySet(int offset, int value) {
-        return frame(new byte[]{(byte) 0xF1, 1, (byte) offset, (byte) value});
-    }
     public static byte[] cmdSocTemp(int celsius) {
         return frame(new byte[]{(byte) 0xF1, 2, (byte) Math.max(0, Math.min(150, celsius))});
     }
@@ -461,7 +477,6 @@ public final class OpenFytProtocol {
         if (baud < 1200 || baud > 921600) throw new IllegalArgumentException("Safe baud out of range: " + baud);
         return cmdCanBaud(baud);
     }
-    public static byte[] cmdCanProtocol(int hi, int lo) { return frame(new byte[]{0x61, (byte) hi, (byte) lo}); }
     public static byte[] cmdVehicleState(int flags, int speedKmh, int illumPct) {
         return frame(new byte[]{(byte) 0xF1, 6, (byte) flags, (byte) speedKmh, (byte) illumPct});
     }
@@ -939,7 +954,7 @@ public final class OpenFytProtocol {
         public boolean active() { return action != 0; }
         public String describe() {
             if (action == 0) return "Slot " + slot + ": empty";
-            String act = action >= 0 && action < CAN_FILTER_ACTIONS.length ? CAN_FILTER_ACTIONS[action] : String.valueOf(action);
+            String act = name(CAN_FILTER_ACTIONS, action);
             return String.format(java.util.Locale.US, "Slot %d: type 0x%02X -> %s (iv %d ds)", slot, type, act, intervalDs);
         }
     }
@@ -963,7 +978,7 @@ public final class OpenFytProtocol {
         public boolean active() { return target != 0; }
         public String describe() {
             if (target == 0) return "Slot " + slot + ": empty";
-            String tgt = target >= 0 && target < CAN_RULE_TARGETS.length ? CAN_RULE_TARGETS[target] : String.valueOf(target);
+            String tgt = name(CAN_RULE_TARGETS, target);
             return String.format(java.util.Locale.US,
                     "Slot %d: prof %d type 0x%02X [%d]&0x%02X==0x%02X -> %s (arg %d, fl 0x%02X)",
                     slot, profile, type, offset, mask, match, tgt, arg, flags);
@@ -1055,8 +1070,8 @@ public final class OpenFytProtocol {
         public boolean active() { return action != 0; }
         public String describe() {
             if (action == 0) return "Slot " + slot + ": empty";
-            String trig = trigger >= 0 && trigger < MACRO_TRIGGERS.length ? MACRO_TRIGGERS[trigger] : String.valueOf(trigger);
-            String act = action >= 0 && action < MACRO_ACTIONS.length ? MACRO_ACTIONS[action] : String.valueOf(action);
+            String trig = name(MACRO_TRIGGERS, trigger);
+            String act = name(MACRO_ACTIONS, action);
             return "Slot " + slot + ": Key " + key + " (" + trig + ") -> " + act + " (" + arg + ")";
         }
     }

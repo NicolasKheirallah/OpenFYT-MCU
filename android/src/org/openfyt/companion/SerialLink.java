@@ -85,7 +85,6 @@ public final class SerialLink {
     private Thread reader;
     private volatile String lastStatus = "UART idle";
     private volatile boolean lastConnected = false;
-    private final boolean sharedHandle;
     private volatile boolean closed;
     private boolean autoReconnect;
     private Runnable reconnectTask;
@@ -138,14 +137,6 @@ public final class SerialLink {
 
     private SerialLink(Context appContext) {
         this.context = appContext;
-        this.sharedHandle = true;
-        registerReceiver();
-    }
-
-    public SerialLink(Context context, Listener listener) {
-        this.context = context.getApplicationContext();
-        this.listener = listener;
-        this.sharedHandle = false;
         registerReceiver();
     }
 
@@ -767,14 +758,12 @@ public final class SerialLink {
     public void close() {
         synchronized (SerialLink.class) {
             if (closed) return;
-            if (sharedHandle) {
-                if (sharedInstance == this) {
-                    sharedRefs = CompanionHelpers.nextRefs(sharedRefs, false);
-                    // Another owner still holds the link: release this reference only.
-                    if (sharedRefs > 0) return;
-                    sharedRefs = 0;
-                    sharedInstance = null;
-                }
+            if (sharedInstance == this) {
+                sharedRefs = CompanionHelpers.nextRefs(sharedRefs, false);
+                // Another owner still holds the link: release this reference only.
+                if (sharedRefs > 0) return;
+                sharedRefs = 0;
+                sharedInstance = null;
             }
             closed = true;
             autoReconnect = false;

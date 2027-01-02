@@ -199,14 +199,14 @@ final class PowerScreen {
         }
         if (displayed != s.base || available != s.ready())
             rebuild();
-        banner.setText(status() + (s.wall == 0 ? "" : (live ? "  ·  Updated " : "  ·  Stale · ") + stamp));
+        setTextIfChanged(banner, status() + (s.wall == 0 ? "" : (live ? "  ·  Updated " : "  ·  Stale · ") + stamp));
         Live l = s.live;
-        title.setText(l == null ? "Awaiting power telemetry" : headline(l));
+        setTextIfChanged(title, l == null ? "Awaiting power telemetry" : headline(l));
         title.setTextColor(!live              ? ON_SURFACE_VARIANT
                         : (l.flags & 25) != 0 ? ERROR
                         : !l.cal              ? WARNING
                                               : PRIMARY);
-        summary.setText(l == null ? ""
+        setTextIfChanged(summary, l == null ? ""
                                   : "Ignition " + (l.acc ? "on" : "off") + "   ·   Door "
                                 + (l.door ? "open" : "closed or unavailable") + "   ·   " + l.raw + " raw / "
                                 + l.filtered + " filtered ADC   ·   "
@@ -238,14 +238,14 @@ final class PowerScreen {
         if (page == 7 && s.fresh(9, now))
             info += "\nScale " + s.calibration.data.get(26) + "   ·   Offset " + s.calibration.data.get(28)
                     + " mV   ·   Raw " + s.calibration.raw + " ADC";
-        detail.setText(info);
+        setTextIfChanged(detail, info);
         detail.setVisibility(info.isEmpty() ? 8 : 0);
         String proofNote = "";
         if (s.ready() && !s.stationary(now))
             proofNote = "  ·  " + (s.moving ? "Moving" : "Waiting for vehicle status");
         else if (s.ready() && s.canConfirm(now) && !s.vehicle)
             proofNote = "  ·  Speed unknown · Isolated bench only";
-        notice.setText(s.notice + proofNote);
+        setTextIfChanged(notice, s.notice + proofNote);
         notice.setTextColor(s.notice.startsWith("Verified") ? CHANNEL_GREEN : WARNING);
         updateActions(now);
     }
@@ -312,7 +312,7 @@ final class PowerScreen {
         } catch (IllegalArgumentException ex) {
             err = ex.getMessage();
         }
-        changes.setText(err + "\n" + diff(s.base, s.draft));
+        setTextIfChanged(changes, err + "\n" + diff(s.base, s.draft));
         boolean enabled =
                 err.isEmpty() && !s.busy() && s.canConfirm(now) && s.fresh(1, now) && s.fresh(4, now);
         if (enabled != apply.isEnabled())

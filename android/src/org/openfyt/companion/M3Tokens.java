@@ -163,10 +163,6 @@ public final class M3Tokens {
         return new PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f);
     }
 
-    public static Interpolator standardEasing() {
-        return new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
-    }
-
     public static boolean animationsEnabled(Context ctx) {
         try {
             float scale = Settings.Global.getFloat(
@@ -179,9 +175,5 @@ public final class M3Tokens {
 
     public static int dp(Context ctx, int value) {
         return Math.round(value * ctx.getResources().getDisplayMetrics().density);
-    }
-
-    public static int withAlpha(int color, int alpha) {
-        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 }

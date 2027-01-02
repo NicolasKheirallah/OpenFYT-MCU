@@ -207,7 +207,7 @@ public final class BlackboxScreen {
         String hostText = String.format(Locale.US,
                 "Host UART1 ORE %d · FE %d · OVF %d · Reset 0x%02X · Save fails %d · ID %08X",
                 st.uartOre, st.uartFe, st.uartOvf, st.resetFlags, st.saveFailures, st.imageId);
-        if (!hostText.contentEquals(hostStatusView.getText())) hostStatusView.setText(hostText);
+        M3Components.setTextIfChanged(hostStatusView, hostText);
         refreshBenchConfirm();
         if (lastBlackbox != null) showFaultRegisters(lastBlackbox);
     }
@@ -278,7 +278,7 @@ public final class BlackboxScreen {
                 ? String.format(Locale.US, "PC: 0x%08X · LR: 0x%08X\nSP: 0x%08X · IPSR: %d · Saves: %d",
                         bb.faultPc, bb.faultLr, lastStatus.faultSp, lastStatus.faultIpsr, lastStatus.saves)
                 : String.format(Locale.US, "PC: 0x%08X\nLR: 0x%08X", bb.faultPc, bb.faultLr);
-        if (!registers.contentEquals(faultRegistersView.getText())) faultRegistersView.setText(registers);
+        M3Components.setTextIfChanged(faultRegistersView, registers);
     }
 
     private View buildEventRow(OpenFytProtocol.EventEntry e) {
