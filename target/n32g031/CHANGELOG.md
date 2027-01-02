@@ -18,6 +18,8 @@ Smaller and slightly faster than 0.7.0, with the same commands, settings format 
 - Added trial tests for a host that is polled by a tool every 2 or 5 seconds, and for a slow host on the second try after a hand-over. The polling tests fail on the firmware before 8fd44f7.
 - On the second try Android has 120 seconds. In emulation it was accepted when it came up within 112 seconds, and not at 114. The first try still allows 300 seconds.
 
+- The stock comparison and the paired stock probes now start from a confirmed image. Before its confirmation an image also sends trial prompts, which failed the host restart probe since 8fd44f7.
+
 ### Build and tools
 
 - Compiler options for each source file are in one table in `build.py`. The change gives byte-identical images.

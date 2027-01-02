@@ -40,11 +40,15 @@ def standalone(app, settings=b''):
     return bytes(flash)
 
 
-def installed(stock, app):
-    """Flash contents after an update: resident bootloader and settings kept, app replaced."""
+def installed(stock, app, confirmed=False):
+    """Flash contents after an update: resident bootloader and settings kept, app replaced.
+    A confirmed image has passed its trial. Until then it also sends prompts that stock does not."""
     flash = bytearray(bytes(stock).ljust(0x10000, b'\xff'))
     flash[APP:APP_END] = app.ljust(APP_END - APP, b'\xff')
     flash[0x1E00:0x1E04] = b'\x04\0\0\0'
+    if confirmed:                                # Trial record: magic, image id, its complement, sequence, CONF.
+        image = struct.unpack_from('<I', app, 0x30C)[0]
+        struct.pack_into('<5I', flash, 0xEC00, 0x314C5254, image, image ^ 0xFFFFFFFF, 1, 0x434F4E46)
     return bytes(flash)
 
 
