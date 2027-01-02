@@ -59,6 +59,7 @@ FILTER_ACTIONS = 'none', 'priority', 'dedup', 'drop'
 MACRO = ('key', KEYS - 1), ('trigger', 3), ('action', 6), ('arg', 255)
 TRIGGERS = 'none', 'short', 'long', 'double'
 ACTIONS = 'none', 'mute', 'fan', 'backlight', 'infrared', 'ignore', 'remap'
+STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original', 'set by the image')      # StoreStatus in app/store.h
 
 
 def fail(where, text):

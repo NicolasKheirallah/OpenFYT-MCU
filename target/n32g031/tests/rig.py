@@ -71,6 +71,15 @@ def read_hex(path):
     return bytes(flash)
 
 
+def symbol(elf, name):
+    """Value and size of a symbol in an ELF file. The value of a function has bit 0 set."""
+    from elftools.elf.elffile import ELFFile
+    with open(elf, 'rb') as stream:
+        found = ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name(name)
+    assert found, 'no symbol ' + name
+    return found[0]['st_value'], found[0]['st_size']
+
+
 def run_to_save(m):
     """Gated edits become due at the fifth second boundary after the edit."""
     phase = int(m.now - m.resets[-1][0]) % 1000

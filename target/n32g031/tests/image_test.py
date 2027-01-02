@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 from unicorn import UC_HOOK_CODE
-from rig import ADC, DMA, RCC, SYSTICK, TIM6, USART1, USART2, Machine, PowerCut, forked, layout_flags, pins, ready, run_to_save, standalone
+from rig import ADC, DMA, RCC, SYSTICK, TIM6, USART1, USART2, Machine, PowerCut, forked, layout_flags, pins, ready, run_to_save, standalone, symbol
 from build import BUDGET
 
 APP_BYTES = Path(sys.argv[1]).read_bytes()
@@ -20,21 +20,7 @@ APP_DIR = Path(__file__).resolve().parents[1] / 'app'
 
 def elf_symbol(name):
     """Address and size of a static symbol in the sibling ELF."""
-    data = Path(sys.argv[1]).with_suffix('.elf').read_bytes()
-    assert data[:4] == b'\x7fELF'
-    e_shoff, = struct.unpack_from('<I', data, 32)
-    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 46)
-    sections = [struct.unpack_from('<10I', data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
-    for sh in sections:
-        if sh[1] != 2:
-            continue
-        str_sh = sections[sh[6]]
-        strings = data[str_sh[4]:str_sh[4] + str_sh[5]]
-        for at in range(sh[4], sh[4] + sh[5], 16):
-            st_name, st_value, st_size, _, _, _ = struct.unpack_from('<IIIBBH', data, at)
-            if strings[st_name:strings.find(b'\0', st_name)] == name.encode():
-                return st_value, st_size
-    raise ValueError(name)
+    return symbol(Path(sys.argv[1]).with_suffix('.elf'), name)
 
 
 def unsigned_division():

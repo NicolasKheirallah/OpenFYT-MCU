@@ -223,6 +223,13 @@ if(OPENFYT_EMULATE)
     add_test(NAME n32g031-trial-image COMMAND ${Python3_EXECUTABLE} ${N32_DIR}/tests/trial_test.py
       ${N32_OUT}/trial-test)
   endif()
+  # About the seconds each needs in CI. CTest starts the longest first, so none is left to run alone at the end.
+  foreach(long "trial-image 890" "import-image 670" "image 480" "control 380" "bus 350" "features-image 230")
+    separate_arguments(long)
+    list(GET long 0 name)
+    list(GET long 1 seconds)
+    set_tests_properties(n32g031-${name} PROPERTIES COST ${seconds})
+  endforeach()
   if(OPENFYT_ORIGINAL_HEX)
     option(OPENFYT_STOCK_20260721 "Check the hash-pinned July 2026 stock probes" OFF)
     if(OPENFYT_STOCK_20260721)

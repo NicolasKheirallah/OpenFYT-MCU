@@ -19,6 +19,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UcError
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_ARM_REG_R0
 
+import rig
 from rig import APP, FLASH, Fault, Machine, forked, installed, read_hex, ready
 from machine import REMAP, RETURN
 import build
@@ -35,10 +36,9 @@ MAGIC_AT, LENGTH_AT, CRC_AT = 0x304, 0x308, 0x30C
 STUB = FLASH + 8                                  # The stand-in bootloader's idle loop.
 
 
-def symbol(name, elf=None):
-    with open(elf or BIN.with_name('openfyt.elf'), 'rb') as stream:
-        found = ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name(name)
-        return found[0]['st_value'] & ~1, found[0]['st_size']
+def symbol(name, elf=BIN.with_name('openfyt.elf')):
+    value, size = rig.symbol(elf, name)
+    return value & ~1, size
 
 
 def word(data, at):

@@ -6,9 +6,12 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export OPENFYT_OBJECT_CACHE="$tmp/objects"
+export OPENFYT_OBJECT_CACHE=${OPENFYT_OBJECT_CACHE:-"$tmp/objects"}
 version=$(cd target/n32g031 && python3 -c 'import build; print(build.RELEASE)')
-for platform in L7870 L6315; do
+
+package() {
+  local platform=$1 dir="$tmp/$1" branch camera name suffix file
+  mkdir "$dir"
   for branch in NOR SHTU YIN AYI; do
     for camera in standard E60; do
       name="OpenFYT-MCU-v$version-$platform-$branch-$camera"
@@ -20,17 +23,25 @@ for platform in L7870 L6315; do
         suffix="${suffix}_E60"
         set -- "$@" --e60
       fi
-      python3 target/n32g031/build.py "$tmp" "$@"
+      python3 target/n32g031/build.py "$dir" "$@"
       if [[ $platform == L7870 ]]; then
         file=Stm32ud.bin
-        cp "$tmp/$file" "$out/Stm32ud$suffix.bin"
+        cp "$dir/$file" "$out/Stm32ud$suffix.bin"
       else
         file=mcuall6315.bin
       fi
-      (cd "$tmp" && zip -q "$name.zip" "$file" && unzip -tq "$name.zip")
-      mv "$tmp/$name.zip" "$out/"
+      (cd "$dir" && zip -q "$name.zip" "$file" && unzip -tq "$name.zip")
+      mv "$dir/$name.zip" "$out/"
     done
   done
-done
+}
+
+# Both platforms at once. The check below fails if either left a file out.
+package L7870 & first=$!
+package L6315 & second=$!
+rc=0
+wait "$first" || rc=$?
+wait "$second" || rc=$?
+if (( rc )); then exit "$rc"; fi
 
 python3 .github/scripts/verify-mcu.py "$out"

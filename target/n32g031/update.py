@@ -20,13 +20,14 @@ def frame(payload):
     return b'\x88\x55' + body + bytes([check])
 
 
-def frames(data):
-    """Split a byte stream into (payloads, leftover bytes)."""
+def frames(data, sizes=range(0x10000)):
+    """Split a byte stream into (payloads of these sizes, leftover bytes)."""
     out, junk, at = [], bytearray(), 0
     while at < len(data):
         if data[at:at + 2] == b'\x88\x55' and at + 5 <= len(data):
-            end = at + 5 + int.from_bytes(data[at + 2:at + 4], 'big')
-            if end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
+            size = int.from_bytes(data[at + 2:at + 4], 'big')
+            end = at + 5 + size
+            if size in sizes and end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
                 out.append(bytes(data[at + 4:end - 1]))
                 at = end
                 continue
@@ -62,7 +63,7 @@ def blocks_of(update_file, limit=APP_LIMIT):
     if len(image) < 0x340 or image[0x200:0x200 + len(FAMILY)] != FAMILY:
         raise UpdateError('not an application for this controller family')
     if len(image) > limit:
-        raise UpdateError('application does not fit')
+        raise UpdateError('application does not fit (%d > %d bytes)' % (len(image), limit))
     stack, entry = (int.from_bytes(image[i:i + 4], 'little') for i in (0, 4))
     if not (0x20000000 < stack <= 0x20002000 and entry & 1 and 0x080020C0 <= entry < 0x08002000 + len(image)):
         raise UpdateError('bad stack or entry address')

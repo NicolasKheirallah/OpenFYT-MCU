@@ -26,7 +26,7 @@ jobs:
           print(f"Verified {len(uses)} workflow actions pinned to commit SHAs")
           PY
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }}
-      - run: cmake --build build
+      - run: cmake --build build -j 4
       - run: ctest --test-dir build --output-on-failure -j 4
   sanitize:
     runs-on: ubuntu-24.04
@@ -39,11 +39,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }}
-      - run: cmake --build build
+      - run: cmake --build build -j 4
       - run: ctest --test-dir build --output-on-failure -j 4
   # Runs the virtual Cortex-M0 image and the N32G031 application in emulators. Nothing is published.
+  # One part builds, measures and packages the images. Each of the others runs every third test.
   virtual:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false                          # A failed test part must not cost the images or the other results.
+      matrix:
+        part: [images, 1, 2, 3]
     env:
       CC: clang
       # build.py prefers GCC 16.2.0 for the default L7870 image. Release files and tests stay on Clang here.
@@ -105,22 +110,26 @@ jobs:
             echo '```'
           } | tee "$RUNNER_TEMP/toolchain.txt" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Package all MCU variants
+        if: matrix.part == 'images'
         run: |
           bash .github/scripts/package-mcu.sh dist/mcu
           cp "$RUNNER_TEMP/toolchain.txt" dist/mcu/
       - name: Rebuild the default update without cached objects
+        if: matrix.part == 'images'
         run: |
           env -u OPENFYT_OBJECT_CACHE python target/n32g031/build.py "$RUNNER_TEMP/repeated"
           cmp dist/mcu/Stm32ud.bin "$RUNNER_TEMP/repeated/Stm32ud.bin"
           python .github/scripts/test-flash-budget.py "$RUNNER_TEMP/repeated/openfyt.elf"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.part == 'images'
         with:
           name: OpenFYT-MCU
           path: dist/mcu/
           compression-level: 0
           if-no-files-found: error
-      # Fails here, before the long tests, when an image is over the limit in build.py (both compilers).
+      # Fails when an image is over the limit in build.py (both compilers).
       - name: Firmware size
+        if: matrix.part == 'images'
         run: |
           echo '### Firmware size' >> "$GITHUB_STEP_SUMMARY"
           # The DSP gate and TV infrared are optional. build.py warns about an image over 50688 bytes and exits
@@ -130,9 +139,10 @@ jobs:
             shift 2
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-$variant" --compiler "$compiler" "$@") || rc=$?
             if (( rc == 3 )); then size='does not fit, no image'; elif (( rc )); then return "$rc"; fi
-            echo "- $compiler $label $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- $compiler $label $(tail -n 1 <<< "$size")"
           }
-          for compiler in clang gcc; do
+          measure() {
+            local compiler=$1 without variant size args
             for without in '' power can macros audio-log all; do
               variant="${without:-full}"
               args=()
@@ -144,18 +154,26 @@ jobs:
               fi
               size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-$variant" \
                 --compiler "$compiler" "${args[@]}")
-              echo "- $compiler ${without:+without $without: }$(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "- $compiler ${without:+without $without: }$(tail -n 1 <<< "$size")"
             done
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-settings" --compiler "$compiler" --max-size 51200 --settings target/n32g031/settings.example.json)
-            echo "- $compiler with example settings $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- $compiler with example settings $(tail -n 1 <<< "$size")"
             optional dsp 'with DSP gate' --dsp-gate
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-cycle" --compiler "$compiler" --max-size 51200 --amp-cycle-max 0)
-            echo "- $compiler without amplifier cycling protection $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- $compiler without amplifier cycling protection $(tail -n 1 <<< "$size")"
             optional tv-ir 'with stock TV infrared encoder' --tv-ir
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-l6315" --compiler "$compiler" --platform L6315)
-            echo "- $compiler for L6315 $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
+            echo "- $compiler for L6315 $(tail -n 1 <<< "$size")"
+          }
+          measure clang > "$RUNNER_TEMP/sizes-clang" & clang=$!
+          measure gcc > "$RUNNER_TEMP/sizes-gcc" & gcc=$!
+          rc=0
+          wait "$clang" || rc=$?
+          wait "$gcc" || rc=$?
+          cat "$RUNNER_TEMP/sizes-clang" "$RUNNER_TEMP/sizes-gcc" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Exercise combined audio options on both platforms
+        if: matrix.part == 'images'
         run: |
           for compiler in clang gcc; do
             bash .github/scripts/package-l7870-audio.sh "$RUNNER_TEMP/l7870-audio" "$compiler"
@@ -168,28 +186,38 @@ jobs:
             python .github/workflows/check_flash_budget.py "$out/openfyt.bin" "$out/openfyt.elf"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.part == 'images'
         with:
           name: L7870-NOR-standard-DSP-cycle3
           path: ${{ runner.temp }}/l7870-audio/*.zip
           compression-level: 0
           if-no-files-found: warn
       - name: Measure L7870 profiles and individual exclusions
+        if: matrix.part == 'images'
         shell: bash
         run: |
-          for compiler in clang gcc; do
-            out="$RUNNER_TEMP/profiles-$compiler"
-            echo "### $compiler profile sizes in bytes" >> "$GITHUB_STEP_SUMMARY"
-            echo '```csv' >> "$GITHUB_STEP_SUMMARY"
-            python -u target/n32g031/tests/profile_sizes.py "$out" "$compiler" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          measure() {
+            local compiler=$1 variant out="$RUNNER_TEMP/profiles-$1"
+            echo "### $compiler profile sizes in bytes"
+            echo '```csv'
+            python -u target/n32g031/tests/profile_sizes.py "$out" "$compiler"
+            echo '```'
             for variant in full daily dsp diagnostics without-audio-trace without-power-history without-power-profiles; do
               # An image that does not fit was already reported by profile_sizes.py.
               [[ -f "$out/$variant/openfyt.bin" ]] || continue
-              python target/n32g031/tests/commands_test.py "$out/$variant/openfyt.bin" --full-dsp
+              python target/n32g031/tests/commands_test.py "$out/$variant/openfyt.bin" --full-dsp >&2
             done
-            python target/n32g031/tests/commands_test.py "$out/minimal/openfyt.bin"
-          done
+            python target/n32g031/tests/commands_test.py "$out/minimal/openfyt.bin" >&2
+          }
+          measure clang > "$RUNNER_TEMP/profiles-clang.md" & clang=$!
+          measure gcc > "$RUNNER_TEMP/profiles-gcc.md" & gcc=$!
+          rc=0
+          wait "$clang" || rc=$?
+          wait "$gcc" || rc=$?
+          cat "$RUNNER_TEMP/profiles-clang.md" "$RUNNER_TEMP/profiles-gcc.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Flash and RAM budget
+        if: matrix.part == 'images'
         run: |
           for compiler in clang gcc; do
             for variant in full power can macros audio-log all settings dsp cycle tv-ir l6315; do
@@ -201,6 +229,7 @@ jobs:
             done
           done
       - name: Stack usage report
+        if: matrix.part == 'images'
         run: |
           mkdir -p "$RUNNER_TEMP/su"
           for src in target/n32g031/app/*.c prototype/runtime/crc.c; do
@@ -210,10 +239,14 @@ jobs:
           echo '### Top stack frames (GCC -Os)' >> "$GITHUB_STEP_SUMMARY"
           sort -k2 -rn "$RUNNER_TEMP"/su/*.su | head -n 15 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Python syntax check
+        if: matrix.part == 'images'
         run: python -m py_compile target/n32g031/*.py target/n32g031/tests/*.py
-      - run: cmake -S . -B build/m0 -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python)"
-      - run: cmake --build build/m0
-      - run: ctest --test-dir build/m0 --output-on-failure -j 4
+      - if: matrix.part != 'images'
+        run: cmake -S . -B build/m0 -DOPENFYT_EMULATE=ON -DPython3_EXECUTABLE="$(command -v python)"
+      - if: matrix.part != 'images'
+        run: cmake --build build/m0 -j 4
+      - if: matrix.part != 'images'
+        run: ctest --test-dir build/m0 --output-on-failure -j 4 -I ${{ matrix.part }},,3
   companion:
     needs: virtual
     runs-on: ubuntu-24.04

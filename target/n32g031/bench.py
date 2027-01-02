@@ -19,17 +19,13 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-import zlib
 from pathlib import Path
-from build import APP_LIMIT
+from presets import STORAGE
+from build import APP_LIMIT, CHECK_AT, CHECK_END, CONTAINER, MAGIC, crc_of
+from update import FAMILY, UpdateError as BenchError, blocks_of, frame, frames as all_frames
 
-BLOCK = 256
-FAMILY = b'N32G031.Page0_5K.Flash64K.FYT.'
-MAGIC, CHECK_AT, CHECK_END = b'OFCK', 0x304, 0x310
-STORAGE = ('empty', 'ok', 'failed', 'other version kept', 'imported from original', 'set by the image')
 
 UPDATERS = {'L7870': 'lsec6318update', 'L6315': 'lsec6315update'}
-CONTAINER = 'mcuall6315.bin'
 
 FORBIDDEN_USB_FILES = {
     'allappupdatea13.bin': '2000x1200 app package risks breaking 1280x720 LVDS display scaling',
@@ -58,31 +54,9 @@ MCU_EVENTS = {
 }
 
 
-class BenchError(Exception):
-    pass
-
-
-def frame(payload):
-    body = len(payload).to_bytes(2, 'big') + bytes(payload)
-    check = 0
-    for value in body:
-        check ^= value
-    return b'\x88\x55' + body + bytes([check])
-
-
 def frames(data):
-    """Split a byte stream into (payloads, leftover bytes)."""
-    out, junk, at = [], bytearray(), 0
-    while at < len(data):
-        if data[at:at + 2] == b'\x88\x55' and at + 5 <= len(data):
-            end = at + 5 + int.from_bytes(data[at + 2:at + 4], 'big')
-            if 5 < end-at <= 305 and end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
-                out.append(bytes(data[at + 4:end - 1]))
-                at = end
-                continue
-        junk.append(data[at])
-        at += 1
-    return out, bytes(junk)
+    """As in update.py, for the 1 to 300 payload bytes that this link carries."""
+    return all_frames(data, range(1, 301))
 
 
 def cstr(data, offset, size):
@@ -90,35 +64,9 @@ def cstr(data, offset, size):
     return chunk.decode('ascii', 'replace')
 
 
-def crc_of(image):
-    """CRC-32 of an image with the stored CRC word omitted."""
-    return zlib.crc32(image[CHECK_END:], zlib.crc32(image[:CHECK_END - 4]))
-
-
 def validate_update_bytes(data, limit=APP_LIMIT):
     """Validate an N32G031 Stm32ud.bin update image and return its block count."""
-    if not isinstance(limit, int) or limit <= 0 or limit > APP_LIMIT or limit % BLOCK:
-        raise BenchError('invalid application limit')
-    if not data or (sum(data) & 0xFF) != 0xFF:
-        raise BenchError('checksum mismatch (byte sum does not end in 0xFF)')
-    image = data[:-1]
-    if len(image) < 0x340 or image[0x200:0x200 + len(FAMILY)] != FAMILY:
-        raise BenchError('not an application for this controller family')
-    if len(image) > limit:
-        raise BenchError('application does not fit (%d > %d bytes)' % (len(image), limit))
-    stack, entry = (int.from_bytes(image[i:i + 4], 'little') for i in (0, 4))
-    if not (0x20000000 < stack <= 0x20002000 and entry & 1 and 0x080020C0 <= entry < 0x08002000 + len(image)):
-        raise BenchError('bad stack or entry address')
-    has_magic = image[CHECK_AT:CHECK_AT + 4] == MAGIC
-    if has_magic or b'OpenFYT' in image[0x280:0x300]:
-        if len(image) > 0xC800:
-            raise BenchError('OpenFYT image exceeds 50 KiB limit (%d bytes)' % len(image))
-        length = int.from_bytes(image[CHECK_AT + 4:CHECK_AT + 8], 'little')
-        stored = int.from_bytes(image[CHECK_END - 4:CHECK_END], 'little')
-        calc = crc_of(image)
-        if not has_magic or length != len(image) or stored != calc:
-            raise BenchError('damaged OpenFYT image: length or CRC-32 mismatch')
-    return (len(image) + BLOCK - 1) // BLOCK
+    return len(blocks_of(data, limit))
 
 
 def platform_of(version):

@@ -9,10 +9,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_MEM_WRITE
 
-from rig import Machine, PowerCut, forked, installed, layout_flags, read_hex, ready
+from rig import Machine, PowerCut, forked, installed, layout_flags, read_hex, ready, symbol
 from stock_parity_test import STOCK
 
 FLAG = 0x1E00
@@ -20,9 +19,7 @@ STORE = range(0xE800, 0xEC00)
 
 
 def fields(image):
-    with image.with_suffix('.elf').open('rb') as f:
-        sym = ELFFile(f).get_section_by_name('.symtab').get_symbol_by_name('core')[0]
-        base, size = sym['st_value'], sym['st_size']
+    base, size = symbol(image.with_suffix('.elf'), 'core')
     names = ['handshake', 'host_hold_s', 'set.vcom', 'mute_timer', 'player_flags', 'e4_cc']
     source = '#include "core.h"\n#include <stddef.h>\n#include <stdio.h>\nint main(void){'
     source += 'printf("%zu",sizeof(Core));'

@@ -19,6 +19,8 @@ from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_XPSR,
                                UC_CPU_ARM_CORTEX_M0)
 
+from update import frame, frames
+
 FLASH, FLASH_SIZE, PAGE = 0x08000000, 0x10000, 512
 RAM, RAM_SIZE = 0x20000000, 0x2000
 RETURN = 0x1FFF0000
@@ -38,29 +40,6 @@ class Fault(Exception):
 
 class PowerCut(Exception):
     pass
-
-
-def frame(payload):
-    body = len(payload).to_bytes(2, 'big') + bytes(payload)
-    check = 0
-    for value in body:
-        check ^= value
-    return b'\x88\x55' + body + bytes([check])
-
-
-def frames(data):
-    """Split a byte stream into (payloads, leftover bytes)."""
-    out, junk, at = [], bytearray(), 0
-    while at < len(data):
-        if data[at:at + 2] == b'\x88\x55' and at + 5 <= len(data):
-            end = at + 5 + int.from_bytes(data[at + 2:at + 4], 'big')
-            if end <= len(data) and frame(data[at + 4:end - 1]) == data[at:end]:
-                out.append(bytes(data[at + 4:end - 1]))
-                at = end
-                continue
-        junk.append(data[at])
-        at += 1
-    return out, bytes(junk)
 
 
 class Machine:
