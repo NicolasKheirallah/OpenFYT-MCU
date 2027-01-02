@@ -1921,8 +1921,12 @@ public final class CompanionTests {
                     : AudioData.limit(AudioData.AMP_TIMING_OPTIONS[i])) : i;
         }
         if (header == null || core == null || audio == null) return;
-        assert core.contains("cc[5]<=" + OpenFytProtocol.CAN_STUCK_MAX_DS) && !core.contains("cc[4]<=");
         java.util.Map<String, Integer> names = new java.util.HashMap<>();
+        // can_head_valid() of firmware 0.7.0 compares byte by byte; later versions use a table.
+        if (core.contains("most[]")) {
+            int[] can = firmwareLimits(core, "most[]", names);
+            assert can[4] == OpenFytProtocol.CAN_SILENT_MAX_S && can[5] == OpenFytProtocol.CAN_STUCK_MAX_DS;
+        } else assert core.contains("cc[5]<=" + OpenFytProtocol.CAN_STUCK_MAX_DS) && !core.contains("cc[4]<=");
         for (java.util.Map.Entry<Integer, String> e : firmwareEnum(header, "SUPPLY_").entrySet())
             names.put("SUPPLY_" + e.getValue(), e.getKey());
         int[] firmware = firmwareLimits(core, "lim[sizeof(Policy)]", names);
