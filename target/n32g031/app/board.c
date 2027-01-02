@@ -1015,12 +1015,10 @@ __attribute__((noinline)) static void service_tick(void) {
         unsigned verdict=trial_tick(&trial,counting,core.power==PWR_RUN,
                                     core.tx_head==core.tx_tail && brd.host<0,core.heard);
         core.heard=0;
-        /* The panel already prompts on startup and once per report while
-         * waiting for the host. A stalled session still needs trial prompts.
+        /* The trial records a host's answers to its prompts as proof of the
+         * link, so a prompt must leave whenever the trial asks for one.
          * Never pause proof collection or the handover deadline. */
-        if((verdict&TRIAL_PROMPT) && !core.soft && !core.soft_at && !core.reboot &&
-           (core.gate ? core.now-core.rx_at>=2u*TRIAL_PROMPT_MS :
-            !core.panel_on && core.now-core.alive_since>=TRIAL_ANSWER_MS)) core_prompt(&core);
+        if((verdict&TRIAL_PROMPT) && !core.soft && !core.soft_at && !core.reboot) core_prompt(&core);
         /* Android may need much longer than T_ALIVE to answer. Keep prompting on
          * uninterrupted power until proven or handed over. Explicit reboot still works. */
         core.steady=trial.state!=TRIAL_PASSED;

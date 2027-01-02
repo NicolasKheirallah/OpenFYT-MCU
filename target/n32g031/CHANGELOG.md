@@ -28,7 +28,11 @@ All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protoc
 - Fixed a host build error in `trial.c` with the Clang version used by CI.
 - The default image is 50,488 bytes with Clang and 50,380 with GCC, under the 50,688-byte build limit, which is now also the CI cap. The combined `--dsp-gate --tv-ir` image fits with GCC but is 68 bytes over the slot with Clang. Other sizes are in the [flash budget](../../docs/flash-budget.md#report-timing-trim-2027-01-02).
 - L6315 keeps the 0.7.0 report schedule after an ignition or supply loss.
-- The host, emulator, update and recovery tests pass with both compilers, except seven trial cases that wait for a host confirmation. They fail the same way on 0.7.0. Tested in emulation only.
+- The host, emulator, update and recovery tests pass with both compilers. Tested in emulation only.
+
+### Trial host confirmation
+
+- A trial prompt (`01 00 00 21`) is sent on every trial tick that requests one while the image is unproven. The 0.7.0 check skipped prompts while the host was ready or had been heard recently, including after the host answered a prompt, so one session could not collect the two answers the trial needs. All 28 trial-image scenarios pass again in emulation with Clang. The 263 of 285 stock comparison above was measured with the old prompt suppression and was not re-measured after this change.
 
 ## [mcu-v0.7.0] - 2027-01-01
 
