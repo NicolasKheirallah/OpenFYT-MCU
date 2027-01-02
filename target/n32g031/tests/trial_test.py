@@ -228,6 +228,35 @@ def cold_boot():
     assert trial_bytes(m)[0] == PASSED
 
 
+def polled(payload, every):
+    """A host that answers every prompt while a tool keeps the line busy. Such requests
+    are no evidence, and they must not hold back the prompts that the host would answer."""
+    def run():
+        m, host, at = powered(machine()), Android(), 0
+        for at in range(0, 2 * TRIAL, 100):
+            host(m)
+            if at % every == 0:
+                m.send(*payload)
+            m.run(100)
+            assert not handed_over(m), 'a good image went to the bootloader'
+            if struct.pack('<I', 0x434F4E46) in bytes(m.flash)[PAGES]:
+                break
+        assert trial_bytes(m)[0] == PASSED and host.answers <= 998
+        return '%d ms' % at
+    return run
+
+
+def slow_host_in_a_retry():
+    """Shipped times: after a hand-over, a host that needs 100 of the 120 s is still heard."""
+    words = [0x314C5254, image_id(SHIPPED), ~image_id(SHIPPED) & 0xFFFFFFFF, 1] + [0xFFFF0000] * 20 + [0xFFFF5AA5]
+    flash = bytearray(standalone(SHIPPED))
+    flash[0xEC00:0xEC00 + 4 * len(words)] = struct.pack('<%dI' % len(words), *words)
+    m = powered(machine(bytes(flash)))
+    assert trial_bytes(m)[0] == RETRY
+    assert until_handover(m, 125000, Android(boot=100000)) is None
+    assert trial_bytes(m)[0] == PASSED
+
+
 RCC_CFG, USART1_CTRL1 = 0x40021004, 0x4001380C
 
 
@@ -637,7 +666,9 @@ jobs = [(f.__name__.replace('_', ' '), f) for f in (
     expiry_during_host_power_cycle,
     confirmed_then_silent, ignition_off, low_supply, cut_every_write, after_fallback, new_image,
     legacy_same_image_records, migration_retry_precedes_settings_save,
-    unrecognised_pages, real_default)]
+    unrecognised_pages, real_default, slow_host_in_a_retry)]
+jobs += [('polled by a tool: ' + name, polled(payload, every)) for name, payload, every in (
+    ('health every 2 s', (0xF0,), 2000), ('temperature every 5 s', (0xF1, 2, 45), 5000))]
 jobs += [('power cycled every %d ms' % n, short_cycles(n)) for n in (300, 1900, 2100, 9000)]
 if STOCK:
     jobs += [('original keeps off our pages', original_keeps_off_our_pages),
