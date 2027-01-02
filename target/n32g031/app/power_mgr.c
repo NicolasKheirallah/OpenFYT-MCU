@@ -3,6 +3,8 @@
 #include "core_internal.h"
 #include <stddef.h>
 
+void *memcpy(void *restrict, const void *restrict, size_t);
+
 /* Implemented in core.c; shared ordered amp-off funnel for rest() and ask_suspend(). */
 void core_amp_off_hold(Core *c);
 
@@ -168,6 +170,8 @@ void power_refresh(Core *c) {
     l->suspend_ms=pp->suspend_timeout_s*1000u;
 }
 
+/* Both mutes at once. Nothing is heard from the next output step on. */
+APART static void quiet_now(Core *c) { c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); }
 /* -- Supply ----------------------------------------------------------- */
 /* Statistics and the filtered reading. Nothing here switches anything. */
 static void monitor(PowerState *pm, uint8_t raw, uint8_t shift, uint32_t now) {
@@ -256,8 +260,7 @@ void power_supply(Core *c) {
     /* Opt-in awake ADC/DMA stall (board-gated): mute before dropping the amp, and block flash. */
     if(c->in.supply_failed) {
         converter_fault(pm);
-        silence(c,QUIET_POWER);
-        c->out.unmute=PIN_LOW;
+        quiet_now(c);
         c->dipped=true;
         /* Keep the ordered mute/hold path: PB6 low now, PB13 after amp_hold().
          * Clearing the session blocks immediate restart until the host re-arms. */
@@ -352,7 +355,7 @@ static void rest(Core *c) {
     c->muted=true; c->user_muted=c->mute_kept=c->lagging=c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
     /* The source and standby come back with the panel. */
     c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
-    c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); amp_off(c);
+    quiet_now(c); amp_off(c);
     c->amp_fault=false;
     c->warm=false; c->source_until=c->reverse_until=0; c->mute_more=0;
     core_amp_off_hold(c);
@@ -557,10 +560,10 @@ static bool woken(Core *c, uint16_t lead) {
 static void ask_suspend(Core *c) {
     PowerState *pm=&c->pm;
     /* Sound first. The amplifier must never go off while it still plays. */
-    if(power_rap_keep_on(c) && c->out.amp==PIN_HIGH) { pm->rap_closing=true; c->out.unmute=PIN_LOW; silence(c,QUIET_POWER); return; }
+    if(power_rap_keep_on(c) && c->out.amp==PIN_HIGH) { pm->rap_closing=true; quiet_now(c); return; }
     if(pm->rap_closing && c->out.amp==PIN_HIGH) return;
     pm->rap_closing=false;
-    c->out.unmute=PIN_LOW; silence(c,QUIET_POWER);
+    quiet_now(c);
     c->out.panel=PIN_LOW; c->panel_on=false; power_clear_ready(c); c->heartbeat=NONE;
     c->out.acc_out=PIN_LOW;
     /* Final panel and ignition reports precede the suspend request. */
@@ -658,24 +661,26 @@ STOCK_GCC_INLINE(CLANG_INLINE_OR_APART static) void suspending(Core *c) {
 }
 void power_step(Core *c) {
     PowerState *pm=&c->pm;
+    if(c->power==PWR_RUN) { running(c); return; }   /* Almost every tick. Needs no time in this state. */
+    uint32_t gone=age(c,c->since);
     switch(c->power) {
     case PWR_OFF:
-        if(age(c,c->since)>=c->wait) { c->out.supply=PIN_HIGH; enter(c,PWR_SUPPLY); }
+        if(gone>=c->wait) { c->out.supply=PIN_HIGH; enter(c,PWR_SUPPLY); }
         break;
     case PWR_SUPPLY:
-        if(age(c,c->since)>=T_HOST) { c->out.host_power=PIN_HIGH; enter(c,PWR_HOST); }
+        if(gone>=T_HOST) { c->out.host_power=PIN_HIGH; enter(c,PWR_HOST); }
         break;
-    case PWR_HOST: if(age(c,c->since)>=T_KEY) run(c); break;
-    case PWR_RUN: running(c); break;
+    case PWR_HOST: if(gone>=T_KEY) run(c); break;
+    case PWR_RUN: break;
     case PWR_ASK: case PWR_CONFIRM: case PWR_SETTLE: suspending(c); break;
     case PWR_SUSPEND:                            /* The host is going down. Finish even if the ignition returns. */
-        if(c->acc || age(c,c->since)>=(suspends(c) ? T_SUSPEND : T_SUSPEND_OFF))
+        if(c->acc || gone>=(suspends(c) ? T_SUSPEND : T_SUSPEND_OFF))
             fall_asleep(c,pm->shut_reason,!c->acc && (power_cfg(c)->sleep_mode==SLEEP_MODE_IMMEDIATE || pm->low_batt_latched));
         break;
     case PWR_SLEEP:
         /* Let PB3 stay low through the suspend settling interval
          * even if ignition came back while the host was going down. */
-        if(c->acc && age(c,c->since)<350) break;
+        if(c->acc && gone<350) break;
         if(!woken(c,T_KEY_COLD) && !left_of(c,c->since,pm->sleep_ms)) {
             power_off(c);
             went_down(c,EVT_DEEP,pm->sleep_end);
@@ -683,25 +688,24 @@ void power_step(Core *c) {
         break;
     case PWR_DEEP:
         /* Stock 26C4 holds the rails down for a second after full off. */
-        if(pm->sleep_end!=SHUT_IMMEDIATE || age(c,c->since)>=1000) (void)woken(c,T_KEY_DEEP);
+        if(pm->sleep_end!=SHUT_IMMEDIATE || gone>=1000) (void)woken(c,T_KEY_DEEP);
         break;
     case PWR_WAKE:
         /* July 2026 L7870 NOR, after PB14 cutoff. PB15 stays high from
          * resume through boot. Only a retained host needs a key pulse. */
         if(!PLATFORM_L6315 && c->wait==T_KEY_DEEP) {
-            uint32_t elapsed=age(c,c->since);
-            if(elapsed>=200u) c->out.host_power=PIN_HIGH;
-            if(elapsed>=202u) c->out.supply=PIN_HIGH;
+            if(gone>=200u) c->out.host_power=PIN_HIGH;
+            if(gone>=202u) c->out.supply=PIN_HIGH;
         } else {
-            if(PLATFORM_L6315 && c->wait==1100 && age(c,c->since)>=1000) c->out.power_key=PIN_HIGH;
-            if(!pm->wake_key_low && age(c,c->since)>=c->wait && c->out.supply==PIN_HIGH) {
+            if(PLATFORM_L6315 && c->wait==1100 && gone>=1000) c->out.power_key=PIN_HIGH;
+            if(!pm->wake_key_low && gone>=c->wait && c->out.supply==PIN_HIGH) {
                 c->out.power_key=PIN_LOW; pm->wake_key_low=true;
             }
-            if(!pm->wake_host_on && age(c,c->since)>=c->wait+100u) {
+            if(!pm->wake_host_on && gone>=c->wait+100u) {
                 c->out.host_power=c->out.supply=PIN_HIGH; pm->wake_host_on=true;
             }
         }
-        if(age(c,c->since)>=c->wait+(uint32_t)T_KEY_LOW) { run(c); c->out.power_key=PIN_HIGH; }
+        if(gone>=c->wait+(uint32_t)T_KEY_LOW) { run(c); c->out.power_key=PIN_HIGH; }
         break;
     }
 }
@@ -823,8 +827,8 @@ static uint8_t *put_caps(uint8_t *to) {
 }
 static uint8_t *put_policy(const Core *c, uint8_t *to) {
     *to++=1;
-    for(unsigned i=0;i<sizeof(PowerPolicy);++i) *to++=((const uint8_t *)&c->set.power_cfg)[i];
-    return to;
+    memcpy(to,&c->set.power_cfg,sizeof(PowerPolicy));
+    return to+sizeof(PowerPolicy);
 }
 /* The requests that change settings, all through one trial copy. Returns the length of the reply, or -F6_ERR_. */
 APART static int change(Core *c, const uint8_t *p, unsigned n, uint8_t *out, bool moving, bool *changed) {

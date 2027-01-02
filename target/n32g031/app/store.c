@@ -135,9 +135,10 @@ StoreStatus store_load_legacy(Settings *settings) {
     /* Never mark the old address as a current log page: its target is outside STORE_BASE. */
     return try_page(STORE_LEGACY_LAST,settings) ? STORE_OK : STORE_FAILED;
 }
-static bool emit(uint32_t addr, uint32_t value, uint32_t *crc) {
-    *crc=store_crc_word(*crc,value);
-    return flash_program(addr,value);
+static uint32_t data_word(const uint8_t *from, unsigned at) {
+    uint32_t v;
+    memcpy(&v,from+at,4);
+    return v;
 }
 StoreStatus store_save(const Settings *settings) {
     const uint8_t *from=(const uint8_t *)settings;
@@ -160,32 +161,19 @@ StoreStatus store_save(const Settings *settings) {
      * CRC. A foreign record or an older fallback must still be migrated. */
     if(current>=0 && current==latest && page_word((unsigned)current,1)==HEAD_OF(size)) {
         unsigned i=0;
-        for(;i<size;i+=4) {
-            uint32_t word;
-            memcpy(&word,from+i,4);
-            if(word!=page_word((unsigned)current,3+i/4)) break;
-        }
+        while(i<size && data_word(from,i)==flash_read(STORE_BASE+(unsigned)current*STORE_PAGE+12+i)) i+=4;
         if(i==size) return STORE_OK;
     }
     uint32_t base=STORE_BASE+(uint32_t)target*STORE_PAGE;
-    for(unsigned i=0;i<STORE_PAGE/4;++i) if(page_word((unsigned)target,i)!=0xFFFFFFFFu) {
-        if(!flash_erase(base)) { cache_valid=false; return STORE_FAILED; }
-        break;
+    uint32_t sequence=current<0 ? 1 : pages->sequence[current]+1, crc=UINT32_MAX;
+    bool ok=flash_clean(base);
+    /* Head, sequence, data and CRC in this order. The magic comes last and completes the record. */
+    for(unsigned at=4, end=12+size;ok && at<=end;at+=4) {
+        uint32_t v=at==4 ? HEAD_OF(size) : at==8 ? sequence : at<end ? data_word(from,at-12) : ~crc;
+        crc=store_crc_word(crc,v);
+        ok=flash_program(base+at,v);
     }
-    uint32_t sequence=current<0 ? 1 : pages->sequence[current]+1;
-    uint32_t crc=UINT32_MAX;
-    if(!emit(base+4,HEAD_OF(size),&crc) || !emit(base+8,sequence,&crc)) {
-        cache_valid=false; return STORE_FAILED;
-    }
-    for(unsigned i=0;i<size/4;++i) {
-        uint32_t v;
-        memcpy(&v,from+i*4,4);
-        if(!emit(base+12+i*4,v,&crc)) { cache_valid=false; return STORE_FAILED; }
-    }
-    if(!flash_program(base+12+size,~crc) || !flash_program(base,MAGIC)) {
-        cache_valid=false;
-        return STORE_FAILED;
-    }
+    if(!ok || !flash_program(base,MAGIC)) { cache_valid=false; return STORE_FAILED; }
     pages->state[target]=PAGE_GOOD;
     pages->sequence[target]=sequence;
     if(settings_valid(settings)) loaded_page=(uint8_t)(target+1);

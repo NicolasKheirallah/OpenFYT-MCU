@@ -1,22 +1,20 @@
+#include "call_policy.h"
 #include "trial.h"
 
 /* Words: magic (written last), image id, its complement, sequence, then the log. */
 enum { HEADER=4, WORDS=TRIAL_PAGE/4, NO_STORAGE=0x80 };
 #define BLANK 0xFFFFFFFFu
+_Static_assert((int)TRIAL_PAGE==(int)STORE_PAGE,"flash_blank reads one page");
 
 static uint32_t word(uint32_t page, unsigned at) { return flash_read(page+at*4); }
-static bool own(uint32_t page) { return word(page,0)==TRIAL_MAGIC && word(page,2)==~word(page,1); }
+CLANG_NOINLINE static bool own(uint32_t page) { return word(page,0)==TRIAL_MAGIC && word(page,2)==~word(page,1); }
 bool trial_old_layout(void) {
     return own(STORE_BASE) || own(STORE_BASE+STORE_PAGE);
-}
-static bool blank_from(uint32_t page, unsigned at) {
-    for(;at<WORDS;++at) if(word(page,at)!=BLANK) return false;
-    return true;
 }
 /* A header that a power cut left unfinished: at most part of the magic, and no log. */
 static bool torn(uint32_t page) {
     uint32_t magic=word(page,0);
-    return magic!=TRIAL_MAGIC && (magic&TRIAL_MAGIC)==TRIAL_MAGIC && blank_from(page,HEADER);
+    return magic!=TRIAL_MAGIC && (magic&TRIAL_MAGIC)==TRIAL_MAGIC && flash_blank(page+HEADER*4);
 }
 static uint32_t page_at(unsigned index) { return TRIAL_BASE+index*TRIAL_PAGE; }
 
@@ -25,13 +23,11 @@ void trial_init(Trial *t, uint32_t id) {
      * pages 2/3. A re-flash of the same image must not adopt the old spent history. */
     if(trial_old_layout()) {
         t->id=id; t->claimed=true;                /* Preserve paid RAM time if a flash operation fails. */
-        for(unsigned i=0;i<TRIAL_PAGES;++i) {
-            uint32_t page=page_at(i);
-            if(!blank_from(page,0) && !flash_erase(page)) return;
-        }
-        for(unsigned i=0;i<TRIAL_PAGES;++i) {
-            uint32_t page=STORE_BASE+i*STORE_PAGE;
-            if(own(page) && !flash_erase(page)) return;
+        /* This layout's pages first, then the old ones that still hold a trial record. */
+        _Static_assert(TRIAL_BASE==STORE_BASE+2*STORE_PAGE && TRIAL_PAGES==2 && (int)STORE_PAGES==2,"four pages in a row");
+        for(unsigned i=0;i<4;++i) {
+            uint32_t page=STORE_BASE+(i^2u)*STORE_PAGE;
+            if((i<2 || own(page)) && !flash_clean(page)) return;
         }
     }
     *t=(Trial){.id=id, .state=TRIAL_NEW};
@@ -67,14 +63,13 @@ static void claim(Trial *t) {
             uint32_t sequence=word(page,3);
             if(!oldest || (int32_t)(sequence-low)<0) { oldest=page; low=sequence; }
             if((int32_t)(sequence-high)>0) high=sequence;
-        } else if(blank_from(page,0)) { if(!blank) blank=page; }
+        } else if(flash_blank(page)) { if(!blank) blank=page; }
         else if(torn(page)) unfinished=page;
     }
     uint32_t page=blank ? blank : unfinished ? unfinished : oldest;
-    if(!page || (page!=blank && !flash_erase(page))) return;
-    static const uint8_t off[4]={4,8,12,0};
-    uint32_t hdr[4]={t->id,~t->id,high+1,TRIAL_MAGIC};
-    for(unsigned i=0;i<4;++i) if(!flash_program(page+off[i],hdr[i])) return;
+    if(!page || !flash_clean(page)) return;
+    uint32_t hdr[4]={TRIAL_MAGIC,t->id,~t->id,high+1};
+    for(unsigned i=1;i<=4;++i) if(!flash_program(page+(i&3u)*4,hdr[i&3u])) return;   /* The magic last. */
     t->page=page; t->next=HEADER;
 }
 /* The last word is kept for a confirmation, so a full log can still end the trial. */
