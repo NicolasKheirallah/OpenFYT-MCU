@@ -287,10 +287,14 @@ public final class AdbTelemetry {
     }
 
     public synchronized String recordFytSignal(String kind, int code, String value, long wallMs) {
+        return recordFytSignal(kind, code, value, wallMs, true);
+    }
+
+    synchronized String recordFytSignal(String kind, int code, String value, long wallMs, boolean serialize) {
         FytRecord rec = new FytRecord(wallMs, kind, code, value);
         if (fytRing.size() >= MAX_FYT_SIGNALS) fytRing.removeFirst();
         fytRing.addLast(rec);
-        return fytSignalJsonLine(rec);
+        return serialize ? fytSignalJsonLine(rec) : null;
     }
 
     public synchronized String canTapJsonLines() {

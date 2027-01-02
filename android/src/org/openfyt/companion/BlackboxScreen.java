@@ -207,9 +207,9 @@ public final class BlackboxScreen {
         String hostText = String.format(Locale.US,
                 "Host UART1 ORE %d · FE %d · OVF %d · Reset 0x%02X · Save fails %d · ID %08X",
                 st.uartOre, st.uartFe, st.uartOvf, st.resetFlags, st.saveFailures, st.imageId);
-        if (!hostText.contentEquals(hostStatusView.getText())) hostStatusView.setText(hostText);
+        M3Components.setTextIfChanged(hostStatusView, hostText);
         refreshBenchConfirm();
-        if (lastBlackbox != null) updateBlackbox(lastBlackbox);
+        if (lastBlackbox != null) showFaultRegisters(lastBlackbox);
     }
 
     private void refreshBenchConfirm() {
@@ -255,14 +255,7 @@ public final class BlackboxScreen {
                 clean ? "No Faults" : "Fault Captured",
                 clean ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.ERROR_CONTAINER,
                 clean ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_ERROR_CONTAINER);
-        if (lastStatus != null) {
-            faultRegistersView.setText(String.format(Locale.US,
-                    "PC: 0x%08X · LR: 0x%08X\nSP: 0x%08X · IPSR: %d · Saves: %d",
-                    bb.faultPc, bb.faultLr, lastStatus.faultSp, lastStatus.faultIpsr, lastStatus.saves));
-        } else {
-            faultRegistersView.setText(String.format(Locale.US,
-                    "PC: 0x%08X\nLR: 0x%08X", bb.faultPc, bb.faultLr));
-        }
+        showFaultRegisters(bb);
         uartErrView.setText(String.format(Locale.US, "UART2 bus errors (ORE/FE/NE): %d", bb.busErrors));
 
         timelineHost.removeAllViews();
@@ -277,6 +270,15 @@ public final class BlackboxScreen {
             if (i < bb.events.size() - 1) timelineHost.addView(M3Components.hairlineDivider(ctx));
         }
         M3Components.animateFadeThrough(ctx, timelineHost);
+    }
+
+    /** SP, IPSR and the save count come from F4 05, which may arrive after the log. */
+    private void showFaultRegisters(OpenFytProtocol.BlackboxLog bb) {
+        String registers = lastStatus != null
+                ? String.format(Locale.US, "PC: 0x%08X · LR: 0x%08X\nSP: 0x%08X · IPSR: %d · Saves: %d",
+                        bb.faultPc, bb.faultLr, lastStatus.faultSp, lastStatus.faultIpsr, lastStatus.saves)
+                : String.format(Locale.US, "PC: 0x%08X\nLR: 0x%08X", bb.faultPc, bb.faultLr);
+        M3Components.setTextIfChanged(faultRegistersView, registers);
     }
 
     private View buildEventRow(OpenFytProtocol.EventEntry e) {
@@ -339,7 +341,7 @@ public final class BlackboxScreen {
         if ("LOW_VOLT".equals(name)) return M3Components.formatSupplyVolts(arg) + " cutoff";
         if ("SLEEP".equals(name)) return "Entered sleep";
         if ("WAKE".equals(name)) return "Woke from sleep";
-        if ("HOST_RESTART".equals(name)) return "Power-cycle #" + arg;
+        if ("HOST_RESTART".equals(name)) return arg == 0 ? "Prompt sent, no restart" : "Power-cycle #" + arg;
         if ("FAN_ON".equals(name) || "FAN_OFF".equals(name)) return arg + " °C SoC";
         if ("BOOTLOADER".equals(name)) {
             if (arg == 0) return "Host request (EB 00 01)";

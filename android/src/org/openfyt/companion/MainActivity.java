@@ -23,8 +23,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileDescriptor;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.io.PrintWriter;
 import java.util.Arrays;
 import android.util.Log;
@@ -185,7 +183,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             String text = dashboardMotion.display(android.os.SystemClock.elapsedRealtime());
             android.widget.TextView view = dashboardScreen.motionReadout;
             view.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
-            if (!text.contentEquals(view.getText())) view.setText(text);
+            M3Components.setTextIfChanged(view, text);
             if (dashboardMotion.configured()) ui.postDelayed(this, 250);
         }
     };
@@ -235,7 +233,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     void powerTop() { contentScroll.scrollTo(0, 0); }
     void legacyPower() { policyScreen.selectCategory(0); selectDestination(1, true); }
     void powerDashboard(String label, boolean fresh) {
-        dashboardScreen.intelligent.setText(label);
+        M3Components.setTextIfChanged(dashboardScreen.intelligent, label);
         dashboardScreen.intelligent.setTextColor(fresh ? M3Tokens.PRIMARY : M3Tokens.ON_SURFACE_VARIANT);
     }
     boolean powerWritable() { return foreground && !updating && write == null; }
@@ -492,8 +490,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             audioScreen.stopDucking();
             dashboardScreen.stopSwitches();
             autoPoll = benchKeepAlive = false;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
-            BootReceiver.setEnabled(this, false);
+            forgetThermalFeed();
             ThermalFeedService.stop(this);
         } else if (benchKeepAlive) {
             ui.post(keepAliveTask);
@@ -624,11 +621,6 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     private void buildScreens() {
         dashboardScreen = new DashboardScreen(this, new DashboardScreen.Actions() {
             @Override
-            public void onPollNow() {
-                pollTelemetry();
-            }
-
-            @Override
             public void onToggleAutoPoll(boolean enabled) {
                 autoPoll = enabled;
                 ui.removeCallbacks(livePoll);
@@ -666,16 +658,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                         requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY);
                         return;   // Started from onRequestPermissionsResult.
                     }
-                    ThermalFeedService.start(MainActivity.this, started -> {
-                        if (!isActive()) return;
-                        if (!started) {
-                            dashboardScreen.setTempFeedChecked(false);
-                            getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
-                            BootReceiver.setEnabled(MainActivity.this, false);
-                        }
-                        snackbar.show(started ? "Background SoC thermal feed started (5s interval)"
-                                : "Android blocked starting background thermal feed", null, null);
-                    });
+                    startThermalFeed("Background SoC thermal feed started (5s interval)");
                 } else {
                     BootReceiver.setEnabled(MainActivity.this, false);
                     ThermalFeedService.stop(MainActivity.this);
@@ -1011,7 +994,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                     } catch (Exception e) {
                         ui.post(() -> {
                             if (!isActive()) return;
-                            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                            String msg = CompanionHelpers.message(e);
                             updaterScreen.setReleaseError(msg);
                             snackbar.show("GitHub check failed: " + msg, null, null);
                         });
@@ -1037,7 +1020,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
                         ui.post(() -> {
                             if (!isActive()) return;
                             updaterScreen.setDownloadingFirmware(false);
-                            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                            String msg = CompanionHelpers.message(e);
                             snackbar.show("Download failed: " + msg, null, null);
                         });
                     }
@@ -1264,7 +1247,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public boolean stockPowerRun() {
                 long now = SystemClock.elapsedRealtime();
-                if (power.timers != null && power.fresh(12, now)) return power.timers.state == 3;
+                if (power.timers != null && power.fresh(12, now)) return power.timers.running();
                 // Stock firmware may not expose F6. ACC plus host power is only a proxy; a
                 // complete 01 00 00 reply remains the proof that the ready gate reopened.
                 return lastDiag != null && lastDiag.acc() && lastDiag.hostPowered();
@@ -1311,6 +1294,11 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     }
 
     private void writeBoth(int[] policy, int[] options, String profile) {
+        startCoalesce(policy, options, profile, false, 0, 0, null);
+    }
+
+    private void startCoalesce(int[] policy, int[] options, String profile, boolean sparse,
+                               int policy16Set, int policy16Clear, Runnable onVerified) {
         pendingProfile = null;
         if (policyScreen != null && policyScreen.isDirty()) {
             snackbar.show("Apply or discard policy edits first", null, null);
@@ -1323,9 +1311,10 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         pendingProfile = profile;
         coalescePolicy = policy;
         coalesceOptions = options;
-        sparseCoalesce = false;
-        coalescePolicy16Set = coalescePolicy16Clear = 0;
-        coalesceDone = null;
+        sparseCoalesce = sparse;
+        coalescePolicy16Set = policy16Set;
+        coalescePolicy16Clear = policy16Clear;
+        coalesceDone = onVerified;
         baselinePolicy = baselineOptions = null;
         stage = Stage.READ_POLICY;
         write = Write.COALESCE;
@@ -1341,27 +1330,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
      */
     private void writeCoalescedPatch(int[] policyPatch, int[] optionsPatch,
                                      int policy16Set, int policy16Clear, Runnable onVerified) {
-        pendingProfile = null;
-        if (policyScreen != null && policyScreen.isDirty()) {
-            snackbar.show("Apply or discard policy edits first", null, null);
-            return;
-        }
-        if (power.busy() || write != null) {
-            snackbar.show("Wait for the current operation", null, null);
-            return;
-        }
-        coalescePolicy = policyPatch;
-        coalesceOptions = optionsPatch;
-        sparseCoalesce = true;
-        coalescePolicy16Set = policy16Set;
-        coalescePolicy16Clear = policy16Clear;
-        coalesceDone = onVerified;
-        baselinePolicy = baselineOptions = null;
-        stage = Stage.READ_POLICY;
-        write = Write.COALESCE;
-        desired = null;
-        awaitingAck = checking = false;
-        request(OpenFytProtocol.cmdPolicyGet());
+        startCoalesce(policyPatch, optionsPatch, null, true, policy16Set, policy16Clear, onVerified);
     }
 
     private enum Write { APPLY, REPLACE, AUDIO, RESET, CLEAR, PREVIEW, FLASH, COALESCE }
@@ -1685,8 +1654,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         ui.removeCallbacks(livePoll);
         ui.removeCallbacks(keepAliveTask);
         ui.removeCallbacks(liveRefresh);
-        getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
-        BootReceiver.setEnabled(this, false);
+        forgetThermalFeed();
         ThermalFeedService.stop(this);
         dashboardScreen.stopSwitches();
         updaterScreen.lockAfterDispatch();
@@ -1703,17 +1671,25 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
         }
         if (request != REQ_NOTIFY) return;
         boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        startThermalFeed(granted ? "Background SoC thermal feed started"
+                : "Thermal feed started without a visible notification");
+    }
+
+    private void startThermalFeed(String startedText) {
         ThermalFeedService.start(this, started -> {
             if (!isActive()) return;
             if (!started) {
                 if (dashboardScreen != null) dashboardScreen.setTempFeedChecked(false);
-                getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
-                BootReceiver.setEnabled(MainActivity.this, false);
+                forgetThermalFeed();
             }
-            snackbar.show(!started ? "Android blocked starting background thermal feed"
-                    : granted ? "Background SoC thermal feed started"
-                    : "Thermal feed started without a visible notification", null, null);
+            snackbar.show(started ? startedText : "Android blocked starting background thermal feed", null, null);
         });
+    }
+
+    /** The feed must not come back by itself, neither with the app nor after a reboot. */
+    private void forgetThermalFeed() {
+        getPreferences(MODE_PRIVATE).edit().putBoolean("tempFeed", false).apply();
+        BootReceiver.setEnabled(this, false);
     }
 
     @Override
@@ -2158,8 +2134,8 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
     @Override
     public void onDecoderFrame(byte[] frame) {
         if (!isActive()) return;
-        String decoded = OpenFytProtocol.decodeCanFrame(frame, policyBusSum);
-        AdbTelemetry.SHARED.recordFytSignal("can", DecoderStream.CODE, decoded, System.currentTimeMillis());
+        String decoded = AdbTelemetry.decodeCanFrameCached(frame, policyBusSum);
+        AdbTelemetry.SHARED.recordFytSignal("can", DecoderStream.CODE, decoded, System.currentTimeMillis(), false);
         long now = android.os.SystemClock.elapsedRealtime();
         dashboardMotion.frame(now, frame);
         if (gps != null) gps.frame(now, frame);

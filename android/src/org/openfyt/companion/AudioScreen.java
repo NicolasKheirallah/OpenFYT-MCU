@@ -86,7 +86,7 @@ public final class AudioScreen {
         root = column();
         timingWizard = new AmpTimingWizard(ctx, new AmpTimingWizard.Actions() {
             @Override public void onApply(int[] values) { actions.onAmpTiming(values); }
-            @Override public String liveGates() { return liveGates(); }
+            @Override public String liveGates() { return AudioScreen.this.liveGates(); }
         });
 
         LinearLayout card = card("Why is there no sound?");
@@ -125,11 +125,11 @@ public final class AudioScreen {
         card = card("Sound options");
         warnings = body(card);
         warnings.setTextColor(M3Tokens.WARNING);
-        sourceMute = slider(card, "Mute on a source change", "Starts when Android reports the new source", 100, v -> v == 0 ? "Off" : v * 10 + " ms");
-        start = slider(card, "Amplifier start delay", "After Android's request at a cold start", 150, v -> v == 0 ? "Stock (6.5 s)" : seconds(v));
-        warm = slider(card, "Amplifier restart delay", "The same while Android kept its power, as after a short ignition off", 150, v -> v == 0 ? "As the start delay" : seconds(v));
-        rest = slider(card, "Shortest amplifier off time", "Protects an amplifier from fast off and on", 100, v -> v == 0 ? "Off" : seconds(v));
-        reverseLag = slider(card, "Longer mute after reverse", "Only with mute in reverse on", 50, v -> v == 0 ? "Off" : seconds(v));
+        sourceMute = slider(card, "Mute on a source change", "Starts when Android reports the new source", AudioData.limit(AudioData.SOURCE_MUTE), v -> v == 0 ? "Off" : v * 10 + " ms");
+        start = slider(card, "Amplifier start delay", "After Android's request at a cold start", AudioData.limit(AudioData.AMP_START), v -> v == 0 ? "Stock (6.5 s)" : seconds(v));
+        warm = slider(card, "Amplifier restart delay", "The same while Android kept its power, as after a short ignition off", AudioData.limit(AudioData.AMP_WARM), v -> v == 0 ? "As the start delay" : seconds(v));
+        rest = slider(card, "Shortest amplifier off time", "Protects an amplifier from fast off and on", AudioData.limit(AudioData.AMP_REST), v -> v == 0 ? "Off" : seconds(v));
+        reverseLag = slider(card, "Longer mute after reverse", "Only with mute in reverse on", AudioData.limit(AudioData.REVERSE_LAG), v -> v == 0 ? "Off" : seconds(v));
         keepBeep = toggle(card, "Remember the buzzer setting", "Stock turns the buzzer on again after a restart");
         longBeep = toggle(card, "Two beeps for a long press", "On steering keys set to long press");
         warnBeep = toggle(card, "Three beeps for high temperature", "Uses the high temperature limit on the Policy screen");
@@ -264,7 +264,7 @@ public final class AudioScreen {
         M3Components.setPillButtonEnabled(applyBtn, synced != null && !Arrays.equals(v, synced));
         List<String> w = AudioData.warnings(policy, v);
         if (synced == null) w.add(0, "Refresh to read the options from the controller before you change them.");
-        warnings.setText(String.join("\n", w));
+        M3Components.setTextIfChanged(warnings, String.join("\n", w));
         warnings.setVisibility(w.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
     }
 
@@ -342,10 +342,10 @@ public final class AudioScreen {
         if (d == null) ducking.stop();
         else ducking.update(d);
         diag = d;
-        why.setText("• " + String.join("\n• ", AudioData.why(d)));
-        state.setText(d == null || !d.extendedAudio ? "" : d.gates() + "\n" + d.amplifier()
+        M3Components.setTextIfChanged(why, "• " + String.join("\n• ", AudioData.why(d)));
+        M3Components.setTextIfChanged(state, d == null || !d.extendedAudio ? "" : d.gates() + "\n" + d.amplifier()
                 + " · " + d.storageStatus());
-        buzzerState.setText(d == null || !d.extendedAudio ? "Buzzer state unknown until F2 extended audio arrives."
+        M3Components.setTextIfChanged(buzzerState, d == null || !d.extendedAudio ? "Buzzer state unknown until F2 extended audio arrives."
                 : AudioData.beepOff(d) ? "Controller buzzer is off (F2 audio_flags bit 4 clear); patterns are suppressed."
                 : "Controller buzzer is on (F2 audio_flags bit 4 set).");
         changed();
@@ -359,8 +359,6 @@ public final class AudioScreen {
     }
 
     public OpenFytProtocol.DiagSnapshot diag() { return diag; }
-
-    public int[] policy() { return policy; }
 
     int buzzerFlags() { return synced == null ? 0 : synced[AudioData.FLAGS]; }
 

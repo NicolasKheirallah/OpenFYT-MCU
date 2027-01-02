@@ -285,7 +285,7 @@ The host link's own overrun, framing and ring-overflow counts are in `F4 05`.
 | `4` | `EVT_LOW_VOLT` | Raw `supply` ADC reading |
 | `5` | `EVT_SLEEP` | The host is suspended or off. Why: `1` ignition off, `2` driver door, `6` low battery, `7` host did not answer, `8` host asked (`7F 00`) |
 | `6` | `EVT_WAKE` | `2` ignition, `3` CAN box, `5` PA10 host activity |
-| `7` | `EVT_HOST_RESTART` | Power-cycle attempt count |
+| `7` | `EVT_HOST_RESTART` | Power-cycle attempt count; `0` is a prompt without a restart |
 | `8` | `EVT_FAN_ON` | SoC temperature (°C) |
 | `9` | `EVT_FAN_OFF` | SoC temperature (°C) |
 | `10` | `EVT_BOOTLOADER` | `0` host `EB 00 01`, `1` hardware recovery chord |

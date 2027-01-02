@@ -2,6 +2,22 @@
 
 All notable changes to the OpenFYT Companion Android app and Route B updater (`android/`).
 
+## Unreleased
+
+### Fixed
+- Opening the amplifier timing wizard no longer crashes the app.
+- The ready-gate retry of `01 00 00` now runs while the unit is running and is refused while cranking. It tested the wrong state number before.
+- Applying CAN settings no longer lowers a liveness timeout above 120 s or a stuck-key timeout above 10 s. The sliders now cover the full firmware range.
+- Fault SP, IPSR and the save count appear even when the status arrives after the log.
+- Names: CAN rule target 7 is `night_panel`, wake reason 5 is Android serial, and a host prompt in the event log is no longer shown as power-cycle #0.
+
+### Changed
+- Policy limits come from one table. Tests compare it, the name tables and the CAN flags with the firmware source.
+- Polled screens skip text, chips and buttons that did not change. Raw diagnostics are built only while shown or copied, and repeated CAN decoder frames use the decode cache.
+- Removed unused code. Apart from the ready-gate retry and the CAN timeouts, sent frames are unchanged, and so is the ADB output.
+
+Checked with the JVM tests and a full compile, not on a head unit.
+
 ## [companion-v0.7.0] - 2027-01-01
 
 ### Performance and build

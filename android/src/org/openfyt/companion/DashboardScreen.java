@@ -21,7 +21,6 @@ import java.util.TreeMap;
  */
 public final class DashboardScreen {
     public interface Actions {
-        void onPollNow();
         void onToggleAutoPoll(boolean enabled);
         void onToggleBenchKeepAlive(boolean enabled);
         void onToggleTempFeed(boolean enabled);
@@ -333,7 +332,7 @@ public final class DashboardScreen {
         rawCard.addView(rawDiagView);
 
         LinearLayout copyBtn = M3Components.outlinedButton(ctx, "Copy Diagnostics Report", 0,
-                v -> actions.onCopyDiagnostics(rawDiagView.getText().toString()));
+                v -> actions.onCopyDiagnostics(rawDiag()));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.topMargin = M3Tokens.dp(ctx, 10);
@@ -414,6 +413,7 @@ public final class DashboardScreen {
             rawChevron.setRotation(rot);
         }
         if (rawExpanded) {
+            rebuildRawDiag();
             rawDiagView.setVisibility(View.VISIBLE);
             M3Components.animateFadeThrough(ctx, rawDiagView);
         } else {
@@ -443,21 +443,18 @@ public final class DashboardScreen {
 
     public void updateHealth(OpenFytProtocol.HealthReport h) {
         lastHealth = h;
-        String pw = h.power < OpenFytProtocol.POWER_STATES.length
-                ? OpenFytProtocol.POWER_STATES[h.power] : String.valueOf(h.power);
-        String st = h.storage < OpenFytProtocol.STORAGE_NAMES.length
-                ? OpenFytProtocol.STORAGE_NAMES[h.storage] : String.valueOf(h.storage);
-        String cause = h.resetCause < OpenFytProtocol.RESET_CAUSES.length
-                ? OpenFytProtocol.RESET_CAUSES[h.resetCause] : String.valueOf(h.resetCause);
+        String pw = OpenFytProtocol.name(OpenFytProtocol.POWER_STATES, h.power);
+        String st = OpenFytProtocol.name(OpenFytProtocol.STORAGE_NAMES, h.storage);
+        String cause = OpenFytProtocol.name(OpenFytProtocol.RESET_CAUSES, h.resetCause);
 
-        powerValue.setText(formatUptime(h.uptimeSeconds));
+        M3Components.setTextIfChanged(powerValue, formatUptime(h.uptimeSeconds));
         boolean healthy = h.faults == 0 && h.badFrames == 0;
         powerChip.update(ctx,
                 healthy ? R.drawable.ic_check_circle : R.drawable.ic_warning,
                 pw,
                 healthy ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.WARNING_CONTAINER,
                 healthy ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_WARNING_CONTAINER);
-        powerSub.setText(String.format(Locale.US,
+        M3Components.setTextIfChanged(powerSub, String.format(Locale.US,
                 "%d boots (%s) · %d faults · %d B stack · %s · %s",
                 h.boots, cause, h.faults, h.stackFree, st, h.trialSummary()));
         rebuildRawDiag();
@@ -466,27 +463,27 @@ public final class DashboardScreen {
     public void updateFanMode(int mode, boolean hot) {
         String label = mode == 2 ? "Fail-safe · No fresh temperature" : mode == 1 ? "Automatic · Feed active" : "Manual";
         lastFanModeLabel = label + (hot ? " · High temperature" : "");
-        thermalSub.setText(lastFanModeLabel);
+        M3Components.setTextIfChanged(thermalSub, lastFanModeLabel);
     }
 
     /** F2 snapshots arrive from one dispatcher; AudioControl expires both audio UIs together. */
     public void updateDiag(OpenFytProtocol.DiagSnapshot d) {
         lastDiag = d;
-        thermalValue.setText(String.format(Locale.US, "%d °C", d.socTemp));
+        M3Components.setTextIfChanged(thermalValue, String.format(Locale.US, "%d °C", d.socTemp));
         fanChip.update(ctx,
                 0,
                 d.fanOn() ? "Fan ON" : "Fan OFF",
                 d.fanOn() ? M3Tokens.TERTIARY_CONTAINER : M3Tokens.SURFACE_CONTAINER_HIGH,
                 d.fanOn() ? M3Tokens.ON_TERTIARY_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
-        if (lastFanModeLabel == null) thermalSub.setText("Waiting for fan mode");
+        if (lastFanModeLabel == null) M3Components.setTextIfChanged(thermalSub, "Waiting for fan mode");
 
-        supplyValue.setText(M3Components.formatSupplyVolts(d.supply));
+        M3Components.setTextIfChanged(supplyValue, M3Components.formatSupplyVolts(d.supply));
         accChip.update(ctx,
                 d.acc() ? R.drawable.ic_check_circle : 0,
                 d.acc() ? "ACC ON" : "ACC OFF",
                 d.acc() ? M3Tokens.SUCCESS_CONTAINER : M3Tokens.SURFACE_CONTAINER_HIGH,
                 d.acc() ? M3Tokens.ON_SUCCESS_CONTAINER : M3Tokens.ON_SURFACE_VARIANT);
-        supplySub.setText(String.format(Locale.US,
+        M3Components.setTextIfChanged(supplySub, String.format(Locale.US,
                 "Light %d ADC · Reverse %s · ANT %s",
                 d.light, d.reverse() ? "ON" : "OFF", d.antOn() ? "ON" : "OFF"));
 
@@ -496,9 +493,9 @@ public final class DashboardScreen {
         ampToggle.setRightSelected(d.extendedAudio ? !d.ampRequested() : null);
         antToggle.setRightSelected(!d.antOn());
         fanToggle.setRightSelected(!d.fanOn());
-        muteReasonView.setText(d.gates());
+        M3Components.setTextIfChanged(muteReasonView, d.gates());
         muteReasonView.setTextColor(!d.unmuted() || d.secondMute() ? M3Tokens.WARNING : M3Tokens.ON_SURFACE_VARIANT);
-        ampStateView.setText(d.amplifier());
+        M3Components.setTextIfChanged(ampStateView, d.amplifier());
         audioBusy(audioBusy);
 
         updateCanTile();
@@ -512,8 +509,8 @@ public final class DashboardScreen {
 
     private void updateCanTile() {
         OpenFytProtocol.CanTileState tile = OpenFytProtocol.canTileState(lastDiag, lastCan);
-        canValue.setText(tile.value);
-        canSub.setText(tile.subtitle);
+        M3Components.setTextIfChanged(canValue, tile.value);
+        M3Components.setTextIfChanged(canSub, tile.subtitle);
         int icon = tile.severity == OpenFytProtocol.CanTileState.SEVERITY_OK ? R.drawable.ic_check_circle
                 : tile.severity == OpenFytProtocol.CanTileState.SEVERITY_WARN ? R.drawable.ic_warning : 0;
         int bg = tile.severity == OpenFytProtocol.CanTileState.SEVERITY_OK ? M3Tokens.SUCCESS_CONTAINER
@@ -525,7 +522,12 @@ public final class DashboardScreen {
         canChip.update(ctx, icon, tile.chipLabel, bg, fg);
     }
 
+    /** Every poll ends up here. The text is long, so it is built only while the panel shows it. */
     private void rebuildRawDiag() {
+        if (rawExpanded) M3Components.setTextIfChanged(rawDiagView, rawDiag());
+    }
+
+    private String rawDiag() {
         StringBuilder raw = new StringBuilder();
         if (!lastMcuVersion.isEmpty()) {
             raw.append("MCU Version: ").append(lastMcuVersion).append('\n');
@@ -543,10 +545,8 @@ public final class DashboardScreen {
             raw.append("MCU UART: ").append(lastSerialStatus).append('\n');
         }
         if (lastHealth != null) {
-            String cause = lastHealth.resetCause < OpenFytProtocol.RESET_CAUSES.length
-                    ? OpenFytProtocol.RESET_CAUSES[lastHealth.resetCause] : String.valueOf(lastHealth.resetCause);
-            String st = lastHealth.storage < OpenFytProtocol.STORAGE_NAMES.length
-                    ? OpenFytProtocol.STORAGE_NAMES[lastHealth.storage] : String.valueOf(lastHealth.storage);
+            String cause = OpenFytProtocol.name(OpenFytProtocol.RESET_CAUSES, lastHealth.resetCause);
+            String st = OpenFytProtocol.name(OpenFytProtocol.STORAGE_NAMES, lastHealth.storage);
             raw.append(String.format(Locale.US,
                     "Health: reset=%s | stack_free=%d B | dropped=%d | bad_frames=%d | storage=%s | trial=%s\n",
                     cause, lastHealth.stackFree, lastHealth.dropped, lastHealth.badFrames, st, lastHealth.trialSummary()));
@@ -593,9 +593,9 @@ public final class DashboardScreen {
                 raw.append(' ').append(e.getKey()).append('=').append(e.getValue());
             }
         }
-        rawDiagView.setText(raw.length() > 0 ? raw.toString()
+        return raw.length() > 0 ? raw.toString()
                 : "Awaiting serial telemetry frames.\nLocal SoC thermal zone: "
-                + (localTempC >= 0 ? (localTempC + " °C") : "unavailable"));
+                + (localTempC >= 0 ? (localTempC + " °C") : "unavailable");
     }
 
     private LinearLayout rowBetween() {

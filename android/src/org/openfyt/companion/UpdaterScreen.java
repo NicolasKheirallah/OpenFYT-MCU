@@ -183,7 +183,6 @@ public final class UpdaterScreen {
         resultBanner.setTextColor(status.startsWith("QUEUED:") ? M3Tokens.PRIMARY : M3Tokens.WARNING);
         resultBanner.setText(status);
     }
-    private boolean hasWarnings = false;
     private boolean fytReady = false;
     private OpenFytProtocol.DiagSnapshot lastDiag;
 
@@ -214,7 +213,7 @@ public final class UpdaterScreen {
         }
 
         void setState(Context ctx, int state, String text, String desc) {
-            detail.setText(desc);
+            M3Components.setTextIfChanged(detail, desc);
             if (state == 1) {
                 badge.update(ctx, R.drawable.ic_check_circle, text, M3Tokens.SUCCESS_CONTAINER, M3Tokens.ON_SUCCESS_CONTAINER);
             } else if (state == 2) {
@@ -536,7 +535,6 @@ public final class UpdaterScreen {
         if (candidateVersion != null && !candidateVersion.isEmpty()) {
             imageWarnings.addAll(UpdaterRules.versionWarnings(mcuVersion, candidateVersion));
         }
-        hasWarnings = !imageWarnings.isEmpty();
         updateWarningBox();
         updateFlashButtonState();
     }
@@ -559,7 +557,7 @@ public final class UpdaterScreen {
             if (wb.length() > 0) wb.append('\n');
             wb.append("Notice: ").append(w);
         }
-        warningText.setText(wb.toString());
+        M3Components.setTextIfChanged(warningText, wb.toString());
         warningBox.setVisibility(View.VISIBLE);
     }
 
@@ -593,7 +591,6 @@ public final class UpdaterScreen {
         validatedId = -1;
         candidateVersion = null;
         fileWarnings.clear();
-        hasWarnings = false;
         imageWarnings.clear();
         warningAck.setChecked(false);
         resultBanner.setVisibility(View.GONE);

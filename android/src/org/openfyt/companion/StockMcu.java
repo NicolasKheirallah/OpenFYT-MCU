@@ -119,16 +119,6 @@ public final class StockMcu {
         return OpenFytProtocol.frame(new byte[]{(byte) 0xC5});
     }
 
-    public static byte[] cmdPanelTableWrite(byte[] table) {
-        if (table == null || table.length == 0 || table.length > PANEL_TABLE_BYTES) {
-            throw new IllegalArgumentException("Panel table length must be 1..56");
-        }
-        byte[] p = new byte[1 + table.length];
-        p[0] = (byte) 0xC6;
-        System.arraycopy(table, 0, p, 1, table.length);
-        return OpenFytProtocol.frame(p);
-    }
-
     /** The MCU ignores 11..15. */
     public static boolean irCodeUsed(int code) {
         return code >= 0 && code <= 10 || code >= 16 && code <= 23;
@@ -473,10 +463,6 @@ public final class StockMcu {
         }
 
         /** Track a self-originated 0x32 so its single 0x33 echo cannot complete a full-read window. */
-        public void keyModeRequested(int key, int mode) {
-            keyModeRequested(key, mode, System.currentTimeMillis());
-        }
-
         public void keyModeRequested(int key, int mode, long nowMs) {
             if (key < 0 || key >= STEER_KEYS || mode < 0 || mode > 255) {
                 throw new IllegalArgumentException("Invalid key/mode request");

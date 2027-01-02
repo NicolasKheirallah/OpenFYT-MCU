@@ -69,4 +69,9 @@ final class CompanionHelpers {
         if (vid == 0x067B) return "PL2303";
         return null;
     }
+
+    /** What went wrong, or the kind of error if it carries no text. */
+    static String message(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
 }

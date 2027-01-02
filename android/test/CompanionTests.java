@@ -1843,7 +1843,106 @@ public final class CompanionTests {
         }
     }
 
+    /** Text of a firmware source file, or null where the app is built without the firmware tree. */
+    private static String firmwareSource(String name) throws Exception {
+        File f = new File("../target/n32g031/app/" + name);
+        return f.isFile() ? new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8) : null;
+    }
+
+    /** Names and values of the enum constants in a firmware header that start with a prefix. */
+    private static java.util.Map<Integer, String> firmwareEnum(String source, String prefix) {
+        java.util.Map<Integer, String> out = new java.util.TreeMap<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\b" + prefix + "(\\w+)\\s*=\\s*(\\d+)\\s*[,}\\n]").matcher(source);
+        while (m.find()) out.put(Integer.parseInt(m.group(2)), m.group(1));
+        assert !out.isEmpty() : prefix;
+        return out;
+    }
+
+    /** The name tables of the app cover exactly the codes that the firmware can send. */
+    private static void testFirmwareNames() throws Exception {
+        String core = firmwareSource("core.h"), power = firmwareSource("power_mgr.h");
+        if (core == null || power == null) return;
+        java.util.Map<Integer, String> events = firmwareEnum(core, "EVT_");
+        assert events.size() == OpenFytProtocol.EVENT_NAMES.length - 1 : events;
+        for (java.util.Map.Entry<Integer, String> e : events.entrySet())
+            assert e.getValue().equals(OpenFytProtocol.EVENT_NAMES[e.getKey()]) : e;
+        assert firmwareEnum(core, "CAN_SIG_").size() == OpenFytProtocol.CAN_RULE_TARGETS.length;
+        assert firmwareEnum(core, "CAN_FILT_").size() == OpenFytProtocol.CAN_FILTER_ACTIONS.length;
+        assert firmwareEnum(core, "CAN_UART_").size() == OpenFytProtocol.CAN_UART_MODES.length;
+        java.util.Map<Integer, String> flags = firmwareEnum(core, "CAN_FLAG_");
+        assert "PA14_LOW_SLEEP".equals(flags.get(OpenFytProtocol.CAN_FLAG_PA14_LOW_SLEEP)) : flags;
+        assert "AUTO_BAUD".equals(flags.get(OpenFytProtocol.CAN_FLAG_AUTO_BAUD)) : flags;
+        assert "LIVENESS_REINIT".equals(flags.get(OpenFytProtocol.CAN_FLAG_LIVENESS_REINIT)) : flags;
+        assert "PDC_BEEP".equals(flags.get(OpenFytProtocol.CAN_FLAG_PDC_BEEP)) : flags;
+        assert "WAKE_EXTI".equals(flags.get(OpenFytProtocol.CAN_FLAG_WAKE_EXTI)) : flags;
+        assert "STUCK_KEY".equals(flags.get(OpenFytProtocol.CAN_FLAG_STUCK_KEY)) : flags;
+        assert flags.size() == 6 && firmwareEnum(core, "CAN_FLAGS_").containsKey(OpenFytProtocol.CAN_FLAGS_ALL);
+        assert OpenFytProtocol.name(OpenFytProtocol.CAN_UART_MODES, 3).equals("8N2");
+        assert OpenFytProtocol.name(OpenFytProtocol.CAN_UART_MODES, 4).equals("4");
+        assert firmwareEnum(power, "IPM_").size() == Power.STATES.length;
+        assert Power.reason(false, firmwareEnum(power, "SHUT_").size()).startsWith("Unknown");
+        assert !Power.reason(false, firmwareEnum(power, "SHUT_").size() - 1).startsWith("Unknown");
+        assert Power.reason(true, 5).equals("Android serial") && firmwareEnum(power, "WAKE_").get(5).equals("HOST_SERIAL");
+        assert Power.reason(true, firmwareEnum(power, "WAKE_").size()).startsWith("Unknown");
+        assert !Power.reason(true, firmwareEnum(power, "WAKE_").size() - 1).startsWith("Unknown");
+    }
+
+    private static int[] firmwareLimits(String source, String table, java.util.Map<String, Integer> names) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile(java.util.regex.Pattern.quote(table) + "\\s*=\\s*\\{([^}]*)\\}").matcher(source);
+        assert m.find() : table;
+        String[] parts = m.group(1).split(",");
+        int[] v = new int[parts.length];
+        for (int i = 0; i < v.length; i++) {
+            String p = parts[i].trim();
+            v[i] = names.containsKey(p) ? names.get(p) : p.matches("\\d+") ? Integer.parseInt(p) : -1;
+        }
+        return v;
+    }
+
+    /** One table per side: a limit that changes in the firmware must change in the app. */
+    private static void testFirmwareLimits() throws Exception {
+        String header = firmwareSource("core.h"), core = firmwareSource("core.c"), audio = firmwareSource("audio.c");
+        int[] max = OpenFytProtocol.POLICY_MAX;
+        assert max.length == OpenFytProtocol.POLICY_SIZE;
+        for (int i = 0; i < max.length; i++) {
+            int[] raw = new int[max.length];
+            if (i == 0) raw[1] = max[1];                // Keep recovery above the cutoff.
+            if (i == 5) raw[4] = max[4];                // Fan off may not exceed fan on.
+            raw[i] = max[i];
+            assert OpenFytProtocol.validatePolicyValues(raw) == null : i;
+            raw[i]++;
+            assert OpenFytProtocol.validatePolicyValues(raw) != null : i;
+        }
+        for (int i = 0; i < AudioData.AMP_TIMING_MAX.length; i++) {
+            int policy = AudioData.AMP_TIMING_POLICY[i];
+            assert AudioData.AMP_TIMING_MAX[i] <= (policy >= 0 ? max[policy]
+                    : AudioData.limit(AudioData.AMP_TIMING_OPTIONS[i])) : i;
+        }
+        if (header == null || core == null || audio == null) return;
+        java.util.Map<String, Integer> names = new java.util.HashMap<>();
+        // can_head_valid() of firmware 0.7.0 compares byte by byte; later versions use a table.
+        if (core.contains("most[]")) {
+            int[] can = firmwareLimits(core, "most[]", names);
+            assert can[4] == OpenFytProtocol.CAN_SILENT_MAX_S && can[5] == OpenFytProtocol.CAN_STUCK_MAX_DS;
+        } else assert core.contains("cc[5]<=" + OpenFytProtocol.CAN_STUCK_MAX_DS) && !core.contains("cc[4]<=");
+        for (java.util.Map.Entry<Integer, String> e : firmwareEnum(header, "SUPPLY_").entrySet())
+            names.put("SUPPLY_" + e.getValue(), e.getKey());
+        int[] firmware = firmwareLimits(core, "lim[sizeof(Policy)]", names);
+        firmware[16] = 255;                             // A mask of flags, not a number: all 8 bits are valid.
+        assert Arrays.equals(firmware, max) : Arrays.toString(firmware);
+        int[] options = firmwareLimits(audio, "lim[10]", names);
+        options[AudioData.FLAGS - AudioData.CALL_GAIN] &= 7;    // Bit 3 is a state, not an option.
+        for (int i = 0; i < options.length; i++)
+            assert options[i] == AudioData.limit(AudioData.CALL_GAIN + i) : i;
+    }
+
     public static void main(String[] args) throws Exception {
+        testFirmwareNames();
+        testFirmwareLimits();
+        assert CompanionHelpers.message(new java.io.IOException("No route")).equals("No route");
+        assert CompanionHelpers.message(new IllegalStateException()).equals("IllegalStateException");
         testFirmwareOptions();
         trialArchive();
         automaticQueue();
@@ -3131,6 +3230,12 @@ public final class CompanionTests {
         adb.recordCanStatus(csVeh, 1002L);
         adb.recordCanRules(rules);
         adb.recordCanFilters(filts);
+        AdbTelemetry quiet = new AdbTelemetry(), loud = new AdbTelemetry();
+        for (int i = 0; i < AdbTelemetry.MAX_FYT_SIGNALS + 3; i++) {
+            assert quiet.recordFytSignal("can", i, "v" + i, 1000L + i, false) == null;
+            assert loud.recordFytSignal("can", i, "v" + i, 1000L + i) != null;
+        }
+        assert quiet.snapshotJson(2000L).equals(loud.snapshotJson(2000L));
         String fytLine = adb.recordFytSignal("can", 12, "[1, 2]", 1003L);
         assert fytLine.contains("\"kind\":\"can\"") && fytLine.contains("\"code\":12") : fytLine;
         for (int i = 0; i < AdbTelemetry.MAX_TAP_FRAMES + 5; i++) {
@@ -3220,6 +3325,12 @@ public final class CompanionTests {
         assert ((Power.Timers) Power.parse(tBytes)).suspendPending();
         tBytes[26] = 0;                              // no asked bit: no pending suspend
         assert !((Power.Timers) Power.parse(tBytes)).suspendPending();
+        // F6 0C carries the logical state. Only 2 is running; 3 is cranking, not the raw PWR_RUN.
+        assert "Running".equals(Power.STATES[Power.RUNNING]);
+        for (int logical = 0; logical < Power.STATES.length; logical++) {
+            tBytes[3] = (byte) logical;
+            assert ((Power.Timers) Power.parse(tBytes)).running() == (logical == 2) : logical;
+        }
 
         // Invalid IR touch corner rejected
         boolean threw = false;

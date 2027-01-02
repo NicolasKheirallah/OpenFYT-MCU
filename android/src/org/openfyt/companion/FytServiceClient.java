@@ -66,8 +66,6 @@ public final class FytServiceClient implements ServiceConnection {
         this.listener = listener;
     }
 
-    private final Runnable reopen = () -> open();
-
     public void open() {
         rebindActive = true;
         if (bound) return;
@@ -85,7 +83,6 @@ public final class FytServiceClient implements ServiceConnection {
     }
 
     public void close() {
-        ui.removeCallbacks(reopen);
         invalidate();
         rebindActive = false;
         rebindGeneration++;
@@ -109,7 +106,6 @@ public final class FytServiceClient implements ServiceConnection {
         long delay = rebindDelayMs(rebindAttempts);
         rebindAttempts++;
         int g = rebindGeneration;
-        ui.removeCallbacks(reopen);
         ui.postDelayed(() -> {
             if (g == rebindGeneration && rebindActive) open();
         }, delay);
@@ -124,12 +120,6 @@ public final class FytServiceClient implements ServiceConnection {
      * Route B safe flash trigger. Revalidates a single source snapshot, stages a unique read-only
      * copy, and sends main-module command 27 with fixed args {3, 0, 0} and that copy's path.
      * Never sends unsafe sub-commands 0, 1, 2, 4, or 5.
-     */
-    public String flashMcuRouteB(File stm32udFile) {
-        return flashMcuRouteB(stm32udFile, null, null);
-    }
-
-    /**
      * Verify again just before dispatch. The vendor accepts a path only and may open it later.
      */
     public String flashMcuRouteB(File stm32udFile, File signatureFile, String expectedSha256) {
@@ -208,7 +198,7 @@ public final class FytServiceClient implements ServiceConnection {
                     }
                 });
             } catch (Exception e) {
-                String detail = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                String detail = CompanionHelpers.message(e);
                 ui.post(() -> {
                     if (g != generation) return;
                     closeAndRebind("FYT service bind error: " + detail);
