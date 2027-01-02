@@ -428,7 +428,9 @@ static bool adc_start(void) {
     if(!ready_bits(&a[21],0x20,0x20)) return false;
     a[2]=c2|0x00500000u;
     if(!ready_bits(&adc[CHANNEL_COUNT-1],1u<<31,0)) return false;
+#if OPENFYT_ADC_FRESH_MS
     brd.adc_scan_at=brd.ticks;
+#endif
     return true;
 }
 static void adc_setup(void) {
@@ -513,7 +515,9 @@ static void speed_up(void) {
     ex[0]&=~bits; ex[5]=bits;
     gpioa_bits(0,20,MODE_AF);
     IRQ_DISABLE(); brd.bus_wake_edges=0; IRQ_ENABLE();
+#if OPENFYT_ADC_FRESH_MS
     brd.adc_scan_at=brd.ticks;
+#endif
     clock_setup();
     pwm_setup(0x40000400u,false); pwm_setup(0x40013400u,true);
     adc_setup(); uart_setup(core.out.baud);
@@ -697,6 +701,10 @@ __attribute__((noinline)) static void apply(Outputs *out) {
             else gpioa_bits(0,28,MODE_AF);
         }
     }
+    /* The pins are set: now the log of them, before a speed change can take in more adapter bytes. */
+    Core *c=&core;
+    __asm__("" : "+l"(c));
+    if(!c->resting) audio_record(c);
     if(brd.slow) { apply_shadow=*out; apply_valid=true; return; }
     /* Preserve timer order: VCOM, red, green, blue. Wake reprograms both timers. */
     _Static_assert(offsetof(Outputs,color)==offsetof(Outputs,vcom)+1,"PWM byte order");
@@ -864,6 +872,8 @@ __attribute__((noinline)) static void board_boot(void) {
     ipr[2]=0; ipr[3]=0x80u;
     NVIC_ENABLE=1u<<8|1u<<10|1u<<16|1u<<17|1u<<20;
     brd.storage=storage;
+    /* Stock raises PB14 at 210 ms, one input scan plus the 200 ms supply hold. */
+    if(!PLATFORM_L6315) core.wait+=10;
     brd.done=brd.ticks; core.now=brd.done; brd.host=-1;
 }
 __attribute__((noinline)) static void poll_rx(void) {
@@ -931,12 +941,11 @@ __attribute__((noinline)) static void poll_rx(void) {
         if(unread>brd.bus_dma_hwm) brd.bus_dma_hwm=(uint16_t)unread;
         if(!core.out.sleep && core.power>=PWR_RUN && core.power<=PWR_SUSPEND) {
             /* At 921600 baud 92 kB/s arrives: 64 B/tick capped it below the wire rate. */
-            unsigned cap=brd.bus_cap;
-            for(unsigned n=0;n<cap && brd.bus_consumed!=produced;++n) {
-                core_bus(&core,bus[brd.bus_out]);
-                brd.bus_out=(uint16_t)((brd.bus_out+1)&(BUS_RING-1));
-                ++brd.bus_consumed;
-            }
+            unsigned n=brd.bus_cap, at=brd.bus_out;
+            if(n>unread) n=unread;
+            brd.bus_consumed+=n;
+            for(;n;--n) { core_bus(&core,bus[at]); at=(at+1)&(BUS_RING-1); }
+            brd.bus_out=(uint16_t)at;
         } else {
             brd.bus_consumed=produced;
             brd.bus_out=bus_end;
@@ -982,13 +991,16 @@ static void flush_settings(uint32_t done, uint32_t writes) {
     /* The report keeps saying where this start's settings came from. */
     if(saved!=STORE_OK || core.health.storage<STORE_IMPORTED) core.health.storage=(uint8_t)saved;
 }
-__attribute__((noinline)) static void service_tick(Inputs *in) {
+__attribute__((noinline)) static void service_tick(void) {
     uint32_t done=++brd.done;
     /* A first-boot trial migration may have met PVD or a flash fault. Retry it before the
      * imported settings can replace its old marker at STORE_BASE. */
     /* Not yet in the log. A low supply or a power cut only postpones it. */
     if(done==IMPORT_SAVE_MS && brd.storage>=STORE_IMPORTED) core.dirty=true;
-    sample(in); core_tick(&core,in);
+    /* Hide the constant address, or Clang builds one for each field. */
+    Inputs *in=&core.in;
+    __asm__("" : "+l"(in));
+    sample(in); core_tick_sampled(&core);
     if(!brd.slow || !core.resting) apply(&core.out);
     IWDG(0)=0xAAAA;
     if(core.out.save && !brd.save_pending) { brd.save_pending=true; brd.save_since=done; }
@@ -1006,7 +1018,8 @@ __attribute__((noinline)) static void service_tick(Inputs *in) {
         /* The panel already prompts on startup and once per report while
          * waiting for the host. A stalled session still needs trial prompts.
          * Never pause proof collection or the handover deadline. */
-        if((verdict&TRIAL_PROMPT) && (core.gate ? core.now-core.rx_at>=2u*TRIAL_PROMPT_MS :
+        if((verdict&TRIAL_PROMPT) && !core.soft && !core.soft_at && !core.reboot &&
+           (core.gate ? core.now-core.rx_at>=2u*TRIAL_PROMPT_MS :
             !core.panel_on && core.now-core.alive_since>=TRIAL_ANSWER_MS)) core_prompt(&core);
         /* Android may need much longer than T_ALIVE to answer. Keep prompting on
          * uninterrupted power until proven or handed over. Explicit reboot still works. */
@@ -1032,9 +1045,6 @@ __attribute__((noinline)) static bool bus_tx_ready(void) {
 }
 _Noreturn void board_main(void) {
     board_boot();
-    Inputs in;
-    memset(&in,0,sizeof in);
-    in.supply=in.panel[0]=in.panel[1]=0xFF;
     for(;;) {
         volatile uint32_t *u1=mmio(0x40013800u), *u2=mmio(0x40004400u), *dma=mmio(0x40020000u);
         bool idle=brd.host<0 && !(u2[3]&0x80u) && core.tx_head==core.tx_tail && core.bus_head==core.bus_tail;
@@ -1053,7 +1063,7 @@ _Noreturn void board_main(void) {
         }
         if(!brd.slow) poll_rx();
         if(core.out.bootloader) handover(brd.save_pending,false);
-        if(brd.done!=brd.ticks) service_tick(&in);
+        if(brd.done!=brd.ticks) service_tick();
         while(u1[0]&0x80) {
             if(brd.host<0) brd.host=core_host_tx(&core);
             if(brd.host<0) break;

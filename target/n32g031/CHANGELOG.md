@@ -2,6 +2,34 @@
 
 All notable changes to the N32G031 MCU firmware (`target/n32g031/`), host protocol (`0xF0`–`0xF6`), flash storage, emulator, and bench tools.
 
+## Unreleased
+
+### Optional DSP gate and TV infrared
+
+- L6315 builds no longer include the TV/tuner infrared encoder by default, and named L6315 profiles no longer turn on the DSP gate. Use `--tv-ir` and `--dsp-gate` to include them, as on L7870. The L6315 version text now ends in `+F00001`.
+- Builds with either option warn when they are over 50,688 bytes, because they then overwrite the old settings page that an upgrade from mcu-v0.6.0 or 0.6.1 needs. `--max-size` is no longer needed for them.
+- When such a build does not fit the 51,200-byte slot, no image is written and `build.py` exits with status 3. CI reports it as a warning and carries on. Every other build still fails at its limit.
+
+### Main loop speed
+
+- The amplifier and mute pins are now driven before the audio log is written, not after. In emulation the mean time from deciding the outputs to driving them fell from 1,561 to 737 instructions with Clang and from 1,665 to 799 with GCC. The log entries and their times are unchanged.
+- Each tick reads the inputs in place, packs log bytes on a shorter path and drains the CAN ring with fewer memory accesses. Compared with 0.7.0, idle work is about 3% lower with Clang and 5% lower with GCC. With CAN at 115,200 baud it is about 6% and 5% lower. The longest loop after ignition-off is 8% longer with Clang. Peak stack is at most 8 bytes higher in the profiled cases.
+- Added a board check that the pins move before the record on every tick, and a check of every packed field kind at its limits. Measurements and limits are in the [runtime profile](../../docs/runtime-profile.md#pins-before-the-audio-log). Tested in emulation only.
+
+### L7870 report and wake timing
+
+- Kept the immediate panel snapshot and moved camera release reports to the next ten 100 ms scans. Camera activation repeats and timed PA13 mute now follow the same scan. Allowed one additional 10 ms scan before cold supply startup.
+- Verified all 228 periodic frames on retained amplifier wake. PB13 rose after 6,222 ms with both compilers, compared with 6,194 ms on stock. All three cold starts match stock.
+- Report timing follows stock more closely. In emulation, 263 of 285 scenarios match 2026.07.21 stock with either compiler. The 0.7.0 report code matched 222. Another 21 differ only in the count or order of periodic reports. The last one keeps the protective shutdown when the host never answers.
+- Two scenarios that 0.7.0 matched now differ in periodic reports: waking from deep off, and a 530 ms supply dip with the amplifier on. Reports also still differ after a missed heartbeat, and after some host restarts and ignition changes during mute or wake.
+- The 7E ignition-off delay keeps its full length when the ignition drops during a host restart. Added a test for it.
+- Shortened the routine that builds the header of each host frame. Its output is identical to the old routine in 1,568,712 host test cases, and its stack use is unchanged.
+- Reordered same-size fields of `Core` so that the most used ones need shorter instructions. Nothing was added or removed, and RAM use is unchanged.
+- Fixed a host build error in `trial.c` with the Clang version used by CI.
+- The default image is 50,488 bytes with Clang and 50,380 with GCC, under the 50,688-byte build limit, which is now also the CI cap. The combined `--dsp-gate --tv-ir` image fits with GCC but is 68 bytes over the slot with Clang. Other sizes are in the [flash budget](../../docs/flash-budget.md#report-timing-trim-2027-01-02).
+- L6315 keeps the 0.7.0 report schedule after an ignition or supply loss.
+- The host, emulator, update and recovery tests pass with both compilers, except seven trial cases that wait for a host confirmation. They fail the same way on 0.7.0. Tested in emulation only.
+
 ## [mcu-v0.7.0] - 2027-01-01
 
 ### FYT L7870 stock compatibility

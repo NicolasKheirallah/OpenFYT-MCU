@@ -1,6 +1,6 @@
 # L7870 NOR firmware profiles
 
-For every option, use **Full** with `--dsp-gate --tv-ir`. All measurements below include the DSP gate and three amplifier starts per 60 seconds with 30 seconds of extra backoff. The gate requires MainServer readiness messages. On L7870 the current builder leaves DSP gating and TV IR off unless explicitly enabled.
+For every option, use **Full** with `--dsp-gate --tv-ir`. All measurements below include the DSP gate and three amplifier starts per 60 seconds with 30 seconds of extra backoff. The gate requires MainServer readiness messages. The builder leaves DSP gating and TV IR off unless explicitly enabled.
 
 Run from the repository root.
 
@@ -9,7 +9,7 @@ python3 target/n32g031/build.py build/full --profile full --dsp-gate --tv-ir --a
 python3 target/n32g031/build.py build/daily --profile daily --dsp-gate --without can-tap,audio-trace
 ```
 
-Full uses 50,644 bytes with Clang and 50,404 bytes with GCC. Both preserve the legacy settings page. See [storage migration](storage.md).
+The sizes below are from 2027-01-01. Full has since grown: with Clang 23.1.8 it is 68 bytes too large for the slot, and with GCC 16.2 it uses 51,156 bytes and overwrites the legacy settings page. See the [flash budget](flash-budget.md#report-timing-trim-2027-01-02) and [storage migration](storage.md).
 
 | Profile | Clang bytes | GCC bytes | Omitted options |
 |---|---:|---:|---|

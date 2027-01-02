@@ -225,7 +225,7 @@ enum { HOST_OFF=0, HOST_BOOTING=1, HOST_PARKED_PA10=2, HOST_READY=3, HOST_SUSPEN
 typedef struct { uint8_t raw, stable; uint16_t age; } Debounce;
 typedef struct { uint8_t key; bool sent; uint16_t held; uint8_t repeats; } Press;
 typedef struct {
-    uint8_t t_low[2], t_hi[2], act[3], rep[3], hz_age, report_timer, phase;
+    uint8_t report_timer, phase, t_low[2], t_hi[2], act[3], rep[3], hz_age;
 } Indicator;
 
 /* What the sound lines did, by the millisecond. Signals are the TRACE_ numbers. */
@@ -303,18 +303,24 @@ typedef struct {
 typedef struct {
     uint32_t now;
     Power power;
-    bool acc, low, ready, ready_intent, soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
-    bool panel_on, panel_host, panel_keep, gate, resuming, standby;
+    bool reboot;
+    bool acc, low, ready;
+    uint8_t quiet_why;
+    bool soft, alive, reverse, muted, user_muted, silent, host_silent, sound_due;
+    bool panel_on, panel_ending, panel_keep, gate, resuming, standby;
+    bool resting;                               /* Asleep and nothing changed in this tick. */
     volatile bool baud_hold;
-    bool bus_resync, camera, bus_ack_due;
+    bool bus_resync, camera, lagging;
     bool mute_kept;                             /* The user's mute, lifted for reverse, returns after it. */
-    uint8_t source, veh_host_flags, quiet_why, host_phase;
+    uint8_t source, veh_host_flags;
+    bool ready_intent;
+    uint8_t host_phase;
     uint16_t rx_length, tx_head, tx_tail, bus_length, bus_frame;
     uint16_t bus_searched;                      /* Bytes of the waiting frame already searched for others. */
     volatile uint16_t bus_head, bus_tail;
     uint16_t wait, panel_wait, acc_back_ms;
-    uint32_t since, off_since, off_limit, idle_at, soft_at, supply_at;
-    uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
+    uint32_t since, off_since, off_limit, idle_at, soft_at, panel_at;
+    uint32_t alive_since;
     uint32_t notice_at;                         /* When a soft off or host restart completes. 0: none. */
     uint32_t amp_off_until, amp_on_at, amp_off_at, learn_at, sound_at, second_at;
 #ifdef OPENFYT_STOCK_SIZE
@@ -324,7 +330,7 @@ typedef struct {
 #endif
     Outputs out;
     Inputs in;
-    bool dirty, reboot, handbrake, dipped, amp_due, amp_want, amp_explicit_off, amp_session;
+    bool dirty, handbrake, dipped, amp_due, amp_want, amp_explicit_off, amp_session;
     uint8_t mute_reason, mute_more, beep_more;
     bool beep_off;
     bool warm;                                  /* The host kept its power since the amplifier was last on. */
@@ -333,7 +339,7 @@ typedef struct {
     uint8_t gm_ack_mode;
     uint8_t gm_telemetry;                       /* 0 off, 1..4 full, 5..8 reduced, 9 immediate, 10/11 periodic pending/armed. */
     bool native_reply, native_tap;              /* FYT module 8 callback routing, never persisted. */
-    bool resting;                               /* Asleep and nothing changed in this tick. */
+    bool greeted;
 #if OPENFYT_DSP_GATE
     uint8_t dsp_source, dsp_state;             /* 0 held, 1 route grace, 2 routed. */
 #endif
@@ -350,19 +356,21 @@ typedef struct {
     uint8_t bus_lb_pos, veh_speed_kmh, veh_illum_pct, can_swc_key, can_pdc_level;
     uint8_t ir_head, ir_tail, event_head, event_count;
     bool reverse_shown, reverse_due, started, rtc_set, crank_mute_logged;
-    bool cam_host, panel_low, greeted, host_back, crank_held, learning, panel_learning;
+    bool cam_host, panel_low, host_back, crank_held, learning, panel_learning;
     bool temp_seen, fan_auto, bus_fe_logged, bus_drop_logged, bus_bad_logged;
     bool bus_baud_mismatch, bus_lost, bus_ever_rx, bus_probe_queried, bus_has_filters, bus_has_rules, bus_lb_active;
     bool veh_host_valid;                        /* When false, flags and speed are 0. */
     bool can_reverse, can_night, can_handbrake, can_handbrake_valid, can_door_driver, can_door_prev, can_swc_latched;
     bool can_night_panel, night_dark;          /* Edge-latched Night Panel state and its display-dark output. */
-    bool click_pending, overtemp, started_long, amp_off_host, lagging;
-    bool camera_power_off, acc_hold_mute, losing, acc_held;
-    bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
+    bool click_pending, overtemp, started_long, amp_off_host;
     bool paused;                                /* Standby or the DVD source is suspended until the panel returns. */
+    bool camera_power_off, acc_hold_mute, losing, acc_held;
+    bool panel_late;                            /* The host was cut while it still resumed. */
+    bool panel_wish, panel_due;                 /* What PC13 last followed, and a change held back by 0C 0F 01. */
+    bool bus_ack_due;
     bool clock_due;                             /* The host lost its supply: the next full state starts with 0D. */
     /* Group the host timers with the other byte fields for Thumb addressing. */
-    bool panel_ending;
+    bool panel_host;
     uint8_t mute_timer;                         /* PA13 release timer, 100 ms ticks. */
     uint8_t tick_ms;                            /* 10/100/1000 ms scheduler phase. */
     uint16_t amp_phase_ms;                      /* Elapsed report phase at the first state request. */
@@ -389,6 +397,7 @@ typedef struct {
     uint8_t sleep_lo;                           /* Samples below 114 in the current 200-tick block. */
     Indicator ind;
     uint8_t ind_recheck;
+    bool second_due;                            /* A report the last hold kept back. */
     uint8_t bus_last_frame[8];
     uint8_t dedup_len[CAN_FILTERS];
     /* F4 03 clears from bus_rx_dropped to bus_probe_fe0 in one go. */
@@ -405,7 +414,9 @@ typedef struct {
     uint32_t bus_rx_bytes, bus_tx_bytes;
     volatile uint32_t bus_sent;
     uint32_t bus_rx_frames, bus_valid_frames, bus_tx_frames;
-    uint32_t low_since, ok_since, alive_since, mute_at, amp_at, temp_mute_until, panel_at;
+    uint32_t low_since, ok_since;
+    uint32_t loss_ticks;                        /* Seconds since the ignition line dropped, while `losing`. */
+    uint32_t mute_at, supply_at, temp_mute_until, amp_at;
     uint32_t bus_at, bus_last, bus_quiet_at, bus_last_valid, reverse_since;
     uint32_t dirty_at, beep_until, reboot_at, heartbeat_at, color_at, panel_end;
     uint32_t dropped, bad_frames, crank_at, rx_at;
@@ -466,6 +477,7 @@ bool core_amp_start_allowed(const Core *core);
 /* The answer to F4 04. */
 void core_confirmed(Core *core, bool ok);
 void core_tick(Core *core, const Inputs *in);
+void core_tick_sampled(Core *core);               /* core->in already filled in. The caller drives the pins, then calls audio_record. */
 /* Sends a frame of the original's that a running host answers with HEARD_UP and HEARD_INIT. */
 void core_prompt(Core *core);
 /* Next byte to transmit, or -1. */

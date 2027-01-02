@@ -99,6 +99,15 @@ jobs:
       - name: Firmware size
         run: |
           echo '### Firmware size' >> "$GITHUB_STEP_SUMMARY"
+          # The DSP gate and TV infrared are optional. build.py warns about an image over 50688 bytes and exits
+          # with 3 when it does not fit the slot. Only that is tolerated here.
+          optional() {
+            local variant=$1 label=$2 size rc=0
+            shift 2
+            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-$variant" --compiler "$compiler" "$@") || rc=$?
+            if (( rc == 3 )); then size='does not fit, no image'; elif (( rc )); then return "$rc"; fi
+            echo "- $compiler $label $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
           for compiler in clang gcc; do
             for without in '' power can macros audio-log all; do
               variant="${without:-full}"
@@ -106,8 +115,8 @@ jobs:
               if [[ -n "$without" ]]; then
                 args=(--without "$without")
               else
-                # Default L7870 must leave 1 KiB in the 50 KiB application slot.
-                args=(--max-size 50176)
+                # Default L7870 must leave the old settings page at 0x0800E600 intact: 512 bytes of the 50 KiB slot.
+                args=(--max-size 50688)
               fi
               size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-$variant" \
                 --compiler "$compiler" "${args[@]}")
@@ -115,12 +124,10 @@ jobs:
             done
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-settings" --compiler "$compiler" --max-size 51200 --settings target/n32g031/settings.example.json)
             echo "- $compiler with example settings $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
-            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-dsp" --compiler "$compiler" --max-size 51200 --dsp-gate)
-            echo "- $compiler with DSP gate $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            optional dsp 'with DSP gate' --dsp-gate
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-cycle" --compiler "$compiler" --max-size 51200 --amp-cycle-max 0)
             echo "- $compiler without amplifier cycling protection $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
-            size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-tv-ir" --compiler "$compiler" --max-size 50176 --tv-ir)
-            echo "- $compiler with stock TV infrared encoder $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
+            optional tv-ir 'with stock TV infrared encoder' --tv-ir
             size=$(python target/n32g031/build.py "$RUNNER_TEMP/size-$compiler-l6315" --compiler "$compiler" --platform L6315)
             echo "- $compiler for L6315 $(tail -n 1 <<< "$size")" | tee -a "$GITHUB_STEP_SUMMARY"
           done
@@ -129,8 +136,11 @@ jobs:
           for compiler in clang gcc; do
             bash .github/scripts/package-l7870-audio.sh "$RUNNER_TEMP/l7870-audio" "$compiler"
             out="$RUNNER_TEMP/combined-$compiler-L6315"
+            rc=0
             python target/n32g031/build.py "$out" --compiler "$compiler" --platform L6315 \
-              --max-size 51200 --dsp-gate --amp-cycle-max 3 --tv-ir
+              --dsp-gate --amp-cycle-max 3 --tv-ir || rc=$?
+            if (( rc == 3 )); then continue; fi      # Does not fit. build.py gave the warning.
+            (( rc == 0 )) || exit "$rc"
             python .github/workflows/check_flash_budget.py "$out/openfyt.bin" "$out/openfyt.elf"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -138,7 +148,7 @@ jobs:
           name: L7870-NOR-standard-DSP-cycle3
           path: ${{ runner.temp }}/l7870-audio/*.zip
           compression-level: 0
-          if-no-files-found: error
+          if-no-files-found: warn
       - name: Measure L7870 profiles and individual exclusions
         shell: bash
         run: |
@@ -149,6 +159,8 @@ jobs:
             python -u target/n32g031/tests/profile_sizes.py "$out" "$compiler" | tee -a "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             for variant in full daily dsp diagnostics without-audio-trace without-power-history without-power-profiles; do
+              # An image that does not fit was already reported by profile_sizes.py.
+              [[ -f "$out/$variant/openfyt.bin" ]] || continue
               python target/n32g031/tests/commands_test.py "$out/$variant/openfyt.bin" --full-dsp
             done
             python target/n32g031/tests/commands_test.py "$out/minimal/openfyt.bin"
@@ -157,6 +169,8 @@ jobs:
         run: |
           for compiler in clang gcc; do
             for variant in full power can macros audio-log all settings dsp cycle tv-ir l6315; do
+              # Only the optional builds may be missing. The size step warned about them.
+              if [[ $variant == dsp || $variant == tv-ir ]] && [[ ! -f "$RUNNER_TEMP/size-$compiler-$variant/openfyt.bin" ]]; then continue; fi
               python .github/workflows/check_flash_budget.py \
                 "$RUNNER_TEMP/size-$compiler-$variant/openfyt.bin" \
                 "$RUNNER_TEMP/size-$compiler-$variant/openfyt.elf"

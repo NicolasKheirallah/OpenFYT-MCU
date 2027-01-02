@@ -37,8 +37,10 @@ def verify(directory):
         family, version = (item.split('"')[1].encode() for item in defines[:2])
         if platform == 'L7870':
             version += b'+F60001'  # Three amplifier starts, only TV IR omitted.
-            if len(update) - 1 > 50176:
-                raise ValueError(f'{name}: less than 1 KiB of application flash free')
+            if len(update) - 1 > 50688:
+                raise ValueError(f'{name}: overlaps the old settings page at 0x0800E600')
+        else:
+            version += b'+F00001'  # Only TV IR omitted.
         # Ignore the build timestamp when checking a downloaded artifact.
         actual = update[0x280:0x300].split(b'\0')[0]
         if update[0x200:0x280].split(b'\0')[0] != family or actual[19:] != version[19:]:

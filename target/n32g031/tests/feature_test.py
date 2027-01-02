@@ -60,6 +60,21 @@ def limits(out):
         assert done.returncode == 2 and any(word in done.stderr for word in (
             '--max-size must', 'unknown feature', '--tv-ir conflicts', '--amp-cycle-max must',
             '--amp-cycle-window-ms must', '--amp-cycle-backoff-ms must')), done
+    # The DSP gate and TV infrared are off unless asked for, and only warn about their size.
+    for platform in builder.PLATFORMS:
+        assert build_py(out, '--platform', platform).returncode == 0
+        version = (out / 'openfyt.bin').read_bytes()[0x280:0x300].split(b'\0')[0]
+        assert int(version[-5:], 16) & 1 and version[-7:-5] == b'+F', version
+    for option in '--tv-ir', '--dsp-gate':
+        done = build_py(out, option)
+        if done.returncode == builder.NO_FIT:
+            assert 'WARNING: no image' in done.stderr and not (out / 'openfyt.bin').exists(), done
+        else:
+            over = (out / 'openfyt.bin').stat().st_size > builder.BUDGET
+            assert not done.returncode and ('WARNING: application is' in done.stderr) == over, done
+        done = build_py(out, option, '--max-size', '40000')
+        assert done.returncode == builder.NO_FIT and 'WARNING: no image' in done.stderr, done
+        assert not (out / 'openfyt.bin').exists() and not (out / 'Stm32ud.bin').exists()
     print('limit: ok')
 
 

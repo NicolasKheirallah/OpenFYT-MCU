@@ -82,6 +82,25 @@ static void link_rules(void) {
     unsigned at=0; while(at+5<=out_length && out[at]==0x88) at+=((unsigned)out[at+2]<<8|out[at+3])+5;
     CHECK(at==out_length);
 }
+/* Every way to pack a field, below, at and above the limit of the ones that shorten. */
+static void packed_fields(void) {
+    static Core from;
+    static const uint16_t list[]={ FIELD(AS_8,out.vcom), FIELD(AS_16,saves), FIELD(AS_32,now), FIELD(AS_LOW16,now),
+        FIELD(AS_CAP16,now), FIELD(AS_CAP8,saves), FIELD(AS_8,soc_temp) };
+    static const struct { uint32_t word; uint16_t half; uint8_t want[13]; } cases[]={
+        { 0x0000FFFE, 0x00FE, { 0xA5, 0x00,0xFE, 0x00,0x00,0xFF,0xFE, 0xFF,0xFE, 0xFF,0xFE, 0xFE, 0x5A } },
+        { 0x0000FFFF, 0x00FF, { 0xA5, 0x00,0xFF, 0x00,0x00,0xFF,0xFF, 0xFF,0xFF, 0xFF,0xFF, 0xFF, 0x5A } },
+        { 0x00010000, 0x0100, { 0xA5, 0x01,0x00, 0x00,0x01,0x00,0x00, 0x00,0x00, 0xFF,0xFF, 0xFF, 0x5A } },
+        { 0x89ABCDEF, 0x1234, { 0xA5, 0x12,0x34, 0x89,0xAB,0xCD,0xEF, 0xCD,0xEF, 0xFF,0xFF, 0xFF, 0x5A } },
+    };
+    _Static_assert(sizeof from.saves==2 && sizeof from.now==4,"field widths");
+    from.out.vcom=0xA5; from.soc_temp=0x5A;
+    for(unsigned i=0;i<sizeof cases/sizeof *cases;++i) {
+        uint8_t to[14]; memset(to,0xEE,sizeof to);
+        from.now=cases[i].word; from.saves=cases[i].half;
+        CHECK(PACK(&from,to,list)==to+13 && !memcmp(to,cases[i].want,13) && to[13]==0xEE);
+    }
+}
 static void short_commands(void) {
     static const uint8_t required[][2]={
         {1,2},{6,2},{10,1},{11,2},{12,2},{13,6},{0x30,1},{0x32,2},{0x35,1},
@@ -201,12 +220,14 @@ static void sound_and_lines(void) {
     /* Handbrake: on unless the setting is on and the line says otherwise. */
     quiet.handbrake=false; run(200); drain(); CHECK(!SAID(1,0,6,0));
     SEND(1,0,0x43); drain(); CHECK(SAID(1,0,0x24,1) && !SAID(1,0,6,0));
-    quiet.handbrake=true; run(48); CHECK(!c.handbrake); run(4); CHECK(c.handbrake && SAID(1,0,6,1));
-    quiet.handbrake=false; run(52); CHECK(!c.handbrake && SAID(1,0,6,0));
+    quiet.handbrake=true; run(48); CHECK(!c.handbrake); run(4); CHECK(c.handbrake);
+    run(848); drain(); CHECK(!SAID(1,0,6,1));
+    tick(); drain(); CHECK(SAID(1,0,6,1));
+    quiet.handbrake=false; run(52); CHECK(!c.handbrake && !SAID(1,0,6,0));
     SEND(1,0,0x42); drain(); CHECK(!c.set.lines);
     /* Asleep the lines are let go and the mute line rests low. */
     SEND(1,0,0x63); SEND(1,0,0x57);
-    quiet.acc=false; run(500+30000+120000+100);
+    quiet.acc=false; run(500+30000+120000+300);
     CHECK(c.out.sleep && c.out.antenna==PIN_RELEASED && c.out.amp==PIN_RELEASED && c.out.mute==PIN_LOW);
     quiet.acc=true; run(6000); CHECK(c.out.mute==PIN_HIGH && c.out.amp==PIN_LOW && c.out.antenna==PIN_HIGH);
 }
@@ -510,7 +531,7 @@ static void host_outputs(void) {
     /* A panel lit with C7 goes dark at the next camera change. One lit with 97 stays lit. */
     SEND(0x01,0,0xC7); run(2); drain();
     /* Place the 7 ms edge and the next 100 ms scan inside the same 10 ms window. */
-    run((190u-c.tick_ms)%100u); drain();
+    run((190u+c.ind.phase-c.tick_ms)%100u); drain();
     SEND(0x01,0,0xC5); ticks(9); CHECK(c.out.camera==PIN_LOW);
     tick(); drain(); CHECK(SAID_COUNT(0x01,0,0x23,3)==2);
     CHECK(c.out.panel==PIN_LOW && SAID(0x01,0,0x12,0));
@@ -543,12 +564,15 @@ static void host_outputs(void) {
     SEND(0x01,0,0x62); run(2);
     CHECK(c.out.antenna==PIN_LOW && SAID(0x01,0,0x62,0));
     /* Place the 7 ms edge and the next 100 ms scan inside the same 10 ms window. */
-    run((190u-c.tick_ms)%100u); drain();
+    run((190u+c.ind.phase-c.tick_ms)%100u); drain();
     SEND(0x01,0,0xC5); ticks(9); CHECK(c.out.camera==PIN_LOW);
     tick(); drain(); CHECK(SAID_COUNT(0x01,0,0x23,3)==2);
     CHECK(c.out.camera==PIN_LOW && SAID(0x01,0,0x23,3) && SAID(0x01,0,0x12,0));
     SEND(0x01,0,0xC4); run(10);
-    CHECK(c.out.camera==PIN_HIGH && SAID(0x01,0,0x23,2));
+    CHECK(c.out.camera==PIN_HIGH && !SAID(0x01,0,0x23,2));
+    while((c.tick_ms+1)%100!=c.ind.phase) tick();
+    drain(); CHECK(!SAID(1,0,0x23,2));
+    tick(); drain(); CHECK(SAID_COUNT(1,0,0x23,2)==1);
     SEND(0x01,0,0x10); run(2);
     CHECK(SAID(0x01,1,0x10,0) && SAID(0x01,0,4,0));
     SEND(0x01,0,0x1A); run(2);
@@ -623,8 +647,10 @@ static void host_outputs(void) {
     drain(); SEND(0x01,0,0); run(2); CHECK(SAID(0x01,0,0x56,1));
     /* PA13: 76 n silences for a moment. 05 and 35 leave it alone, and silence the host asked for stays. */
     run(9000); CHECK(c.out.mute==PIN_LOW);
+    /* Start just after a scan so the one-tick pulse lasts the full interval. */
+    while(c.tick_ms!=c.ind.phase) tick();
     SEND(0x76,1,0); run(2); CHECK(c.out.mute==PIN_HIGH);
-    run(120); CHECK(c.out.mute==PIN_LOW);
+    run(97); CHECK(c.out.mute==PIN_HIGH); tick(); CHECK(c.out.mute==PIN_LOW);
     SEND(0x01,0,5); run(1500); CHECK(c.out.mute==PIN_LOW);
     SEND(0x01,0,5); run(1000);
     SEND(0x01,0,0xA2); run(2); CHECK(c.out.mute==PIN_HIGH);
@@ -744,7 +770,8 @@ static void amplifier(void) {
     playing(0); quiet.acc=false; run(31000); SEND(1,0xAA,0x5F); run(100); SEND(1,0xAA,0x61); run(3000); SEND(1,0xAA,0x62); run(6000);
     CHECK(c.power==PWR_SLEEP && c.out.amp==PIN_RELEASED);
     quiet.acc=true; run(4000); CHECK(c.out.amp==PIN_LOW); SEND(1,0xAA,0x60); drain(); SEND(1,0,0); drain(); CHECK(SAID(1,0,0x56,1));
-    run(6600); CHECK(c.out.amp==PIN_HIGH);
+    run(7000);
+    CHECK(c.out.amp==PIN_HIGH);
     quiet=saved;
 }
 static void muting(void) {
@@ -945,6 +972,44 @@ static void report_rotation(void) {
         if(group) { CHECK(!since || since==3); since=1; } else if(since) ++since;
     }
     CHECK(since>0);
+
+    /* A blocked report scan keeps its phase. The closing transition is counted once. */
+    for(unsigned hold=0;hold<4;++hold) {
+        start();
+        c.ind.report_timer=9;
+        c.ind.phase=(uint8_t)((c.tick_ms+1)%100u);
+        if(hold==0) c.touch_delay=20;
+        else if(hold==1) c.soft_at=c.now|1u;
+        else if(hold==2) { c.reboot=true; c.reboot_at=c.now; }
+        else c.lost_at=(c.now-102)|1u;
+        tick(); drain();
+        CHECK(c.ind.report_timer==9 && !SAID(1,0,0x17,0));
+    }
+    start(); c.ind.report_timer=9; SEND(1,0,1); ticks(1100); drain();
+    CHECK(out_length>=9 && out[0]==0x88 && out[1]==0x55 && out[2]==0 && out[3]==4 &&
+          out[4]==1 && out[5]==0 && out[6]==0x17 && out[7]==0);
+    start();
+    c.low=true; c.lost_at=c.now|1u; c.seconds=1; c.gate=true; c.ready_intent=true;
+    c.second_at=c.now-999u;
+    quiet.supply=0x30;
+    power_clear_ready(&c);
+    tick(); drain();
+    CHECK(c.low && !c.ready && c.gate);
+    CHECK(!SAID(0x0A,0x40,0,0));
+    CHECK(SAID(1,0,5,0xF2));
+    CHECK(SAID(1,0,0xD1,0x30) && SAID(1,0,0xD2,0xFF));
+    start();
+    c.low=true; c.lost_at=c.now-101u; c.gate=false; c.ready_intent=false;
+    c.second_at=c.now-999u; quiet.supply=0x30;
+    tick(); drain();
+    CHECK(!SAID(1,0,0,0x20) && !SAID(0x0A,0x40,0,0) && !SAID(1,0,0,0x31));
+    c.lost_at=c.now-T_PANEL_OFF; tick(); drain();
+    CHECK(SAID(1,0,0,0x20) && SAID(0x0A,0x40,0,0) &&
+          SAID(1,0,0,0x31) && SAID(1,0,0x88,0));
+    quiet.supply=0xFF;
+    start(); c.ind.report_timer=4; SEND(1,0xAA,0x70);
+    for(unsigned i=0;i<4000 && c.power==PWR_RUN;++i) tick();
+    CHECK(c.power==PWR_OFF && c.ind.report_timer==5);
 
     /* 7E retains the ignition report but still publishes the loss and D1.
      * Sample one complete second so the three-second rotation cannot hide a gap. */
@@ -3058,6 +3123,16 @@ static void stock_options(void) {
     quiet.acc=false; run(3000); CHECK(c.acc && c.panel_on && c.out.unmute==PIN_HIGH && c.out.mute==PIN_HIGH);
     quiet.acc=true; run(50); quiet.acc=false; run(4900); CHECK(c.acc);
     ticks(1200); drain(); CHECK(!c.acc && SAID(1,0,0,0x32));
+    /* Reports held back while a restarted host comes up must not speed up the 7E delay. */
+    for(unsigned offset=100;offset<=1100;offset+=500) {
+        start(); SEND(1,0,0); run(8000); SEND(0x7E,0,0,5); run(300);
+        SEND(1,0xAA,0x70); run(1500);
+        for(unsigned i=0;i<20000 && c.power!=PWR_RUN;++i) tick();
+        ticks(offset); CHECK(c.power==PWR_RUN && !c.ready && c.acc);
+        quiet.acc=false; ticks(4900); CHECK(c.acc && c.loss_ticks<=5);
+        ticks(1700); CHECK(!c.acc);
+        quiet.acc=true;
+    }
     /* 0C 0B 01 (start-stop): 01 00 00 32 waits until PC13 goes dark. A dip long enough to count still drops PC13. */
     start(); SEND(1,0,0); SEND(1,0,0x97); SEND(12,11,1); run(100);
     acc_lost(); ticks(1000); drain();
@@ -3285,7 +3360,8 @@ static void restart_and_sleep_boundaries(void) {
     CHECK(c.power==PWR_RUN && !c.cycles);
     tick(); drain(); CHECK(c.power==PWR_OFF && c.cycles==1);
     CHECK(SAID(1,0,0x17,0) && SAID(1,0,0,0x31) && SAID(1,0,0,0x21));
-    run(6800); CHECK(c.power==PWR_RUN && c.out.mute==PIN_HIGH);
+    run(6800);
+    CHECK(c.power==PWR_RUN && c.out.mute==PIN_HIGH);
     CHECK(SAID(1,0,0,0x31) && SAID(1,0,5,0xF2));
     run(200); CHECK(SAID(1,0,0,0x31) && SAID(1,0,6,1));
     playing(0);
@@ -3408,13 +3484,14 @@ static void firmware_behavior(void) {
     /* A quick C5->C4 cancels. Release repeats for nine more scans. */
     playing(0); drain(); SEND(1,0,0xC5); SEND(1,0,0xC4); ticks(20); drain();
     CHECK(!SAID_COUNT(1,0,0x23,2) && !SAID_COUNT(1,0,0x23,3) && !c.cam_host);
-    while(c.tick_ms) tick();
+    while(c.tick_ms!=c.ind.phase) tick();
     drain(); SEND(1,0,0xC5); ticks(99); drain();
     CHECK(SAID_COUNT(1,0,0x23,3)==1 && !SAID_COUNT(1,0,0x12,0));
     tick(); drain(); CHECK(SAID_COUNT(1,0,0x23,3)==1 && SAID_COUNT(1,0,0x12,0)==1);
     ticks(100); drain(); CHECK(SAID_COUNT(1,0,0x23,3)==1);
     SEND(1,0,0xC4); ticks(10); drain();
-    CHECK(SAID_COUNT(1,0,0x23,2)==1 && SAID_COUNT(1,0,0x12,0)==1);
+    CHECK(!SAID_COUNT(1,0,0x23,2) && SAID_COUNT(1,0,0x12,0)==1);
+    ticks(90); drain(); CHECK(SAID_COUNT(1,0,0x23,2)==1);
 
     ticks(1100); drain(); CHECK(SAID_COUNT(1,0,0x23,2)==9);
     quiet.reverse=true; run(200); quiet.reverse=false; ticks(1100); drain();
@@ -3481,6 +3558,11 @@ static void firmware_behavior(void) {
     quiet.indicators=0;
     for(unsigned i=0;i<1000 && c.ind.act[2];++i) tick();
     drain(); CHECK(!c.ind.act[2] && SAID_COUNT(1,0,0x17,0)==0);
+
+    /* PA13 follows the host scan even when startup shifts it off tick zero. */
+    fresh(); c.tick_ms=98; c.ind.phase=8; c.mute_timer=2;
+    ticks(9); CHECK(c.mute_timer==2); tick(); CHECK(c.mute_timer==1);
+    ticks(99); CHECK(c.mute_timer==1); tick(); CHECK(!c.mute_timer);
 
     /* Stock E4/74 state uses one physical BEC/BB4 byte and the source-0 C77 proxy. */
     fresh(); SEND(1,0,0); SEND(1,0,0x10);
@@ -3570,7 +3652,7 @@ int main(int argc, char **argv) {
     bool power=argc<2 || !strcmp(argv[1],"power"), rest=argc<2 || !strcmp(argv[1],"rest");
     bool behavior=argc>1 && !strcmp(argv[1],"behavior");
     if(behavior) firmware_behavior();
-    if(rest) short_commands();
+    if(rest) { packed_fields(); short_commands(); }
     if(power) { power_mgr_tests(); calibrated_limits(); coupled_settings(); sleep_and_wake_state(); low_samples_asleep(); retained_sound(); phase3_hardening(); power_drives(); power_hardening(); section2_regressions(); }
     if(rest) {
         native_uart(); suspend_frames(); stock_options(); audio_state(); audio_boundaries(); amp_gate(); sound_options(); audio_history(); source_map(); audio_soak();

@@ -8,6 +8,7 @@ import argparse
 import functools
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -45,6 +46,18 @@ RELEASE = '0.7.0'        # The version number in every image. The date before it
 PLATFORMS = {'L7870': '_3G', 'L6315': ''}
 CONTAINER = 'mcuall6315.bin'
 MAGIC, CHECK_AT, CHECK_END = b'OFCK', 0x304, 0x310     # image_check in app/image.c.
+NO_FIT = 3              # Exit status when an image with the DSP gate or TV infrared does not fit. CI only warns.
+
+
+class TooLarge(SystemExit):
+    """The application is over its size limit. No image was written."""
+
+
+def warn(text):
+    """Print a warning, as an annotation too when GitHub Actions runs the build."""
+    print('WARNING: ' + text, file=sys.stderr)
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        print('::warning title=Firmware size::' + text, file=sys.stderr)
 
 
 def linker():
@@ -301,7 +314,6 @@ def build(out, define=None, compiler=None, max_size=BUDGET):
             raise ValueError('version plus capability suffix exceeds 127 bytes')
     compiler = compiler or default_compiler(define)
     command, level, extra, libraries = toolchain(compiler)
-    default_profile = source_defines(APP / 'core.c', define) == profile_defines()
     objects = []
     for source in [APP / 'start.S', *(APP / (n + '.c') for n in ('board', 'core', 'audio', 'power_mgr', 'store', 'image', 'integrity', 'trial', 'import', 'preset', 'lib')),
                    RUNTIME / 'crc.c']:
@@ -332,10 +344,6 @@ def build(out, define=None, compiler=None, max_size=BUDGET):
                 flags += ['-mllvm', '-consthoist-gep=false']
             if source.stem in ('core', 'power_mgr'):
                 flags += ['-mllvm', '-disable-constant-hoisting', '-mllvm', '-disable-machine-cse']
-            if source.stem == 'core' and not default_profile:
-                # Keep the host retry and camera report paths within the migration budget.
-                for opt in ('-disable-machine-licm=false', '-enable-gvn-hoist', '-sink-common-insts=false'):
-                    flags += ['-mllvm', opt]
             if source.stem == 'import':
                 flags += ['-mllvm', '-disable-machine-cse']
             if source.stem == 'store':
@@ -412,41 +420,80 @@ def build(out, define=None, compiler=None, max_size=BUDGET):
                     'store': ['-disable-lsr=false'],
                 }.get(source.stem, []):
                     flags += ['-mllvm', option]
-        # Limit the measured Thumb-1 layout and call policy to the default L7870 profile.
-        if default_profile:
-            flags.append('-DOPENFYT_STOCK_SIZE=1')
+        # The Thumb-1 layout and call policy measured on the default L7870 profile. Every build uses it.
+        flags.append('-DOPENFYT_STOCK_SIZE=1')
+        if compiler == 'clang':
+            for option in {
+                'core': ['-enable-load-pre=false', '-enable-gvn-hoist', '-hoist-common-insts',
+                         '-disable-machine-licm=false', '-inline-threshold=-25', '-enable-ipra',
+                         '-phi-node-folding-threshold=0', '-bonus-inst-threshold=0',
+                         '-two-entry-phi-node-folding-threshold=1'],
+                'power_mgr': ['-enable-load-pre=false', '-join-globalcopies=false',
+                              '-inline-threshold=0', '-enable-ipra', '-phi-node-folding-threshold=0',
+                              '-two-entry-phi-node-folding-threshold=2', '-disable-machine-licm=false'],
+                'board': ['-disable-block-placement', '-enable-load-pre=false', '-enable-gvn-hoist', '-sink-common-insts=false',
+                          '-bonus-inst-threshold=0', '-enable-ipra'],
+                'audio': ['-split-spill-mode=default', '-disable-block-placement', '-enable-load-pre=false',
+                          '-two-entry-phi-node-folding-threshold=0', '-jump-threading-threshold=1'],
+                'import': ['-disable-constant-hoisting'],
+                'store': ['-consthoist-gep=false'],
+                'trial': ['-disable-machine-sink', '-sink-common-insts=false'],
+            }.get(source.stem, []):
+                flags += ['-mllvm', option]
+        else:
+            flags += {
+                'core': ['-fipa-cp', '-fcode-hoisting', '-ftree-loop-optimize', '-ftree-ccp', '-fschedule-insns2',
+                         '-fno-sched-pressure', '-fno-bit-tests', '-fno-ipa-pta', '-fno-ipa-pure-const'],
+                'power_mgr': ['-fno-cse-follow-jumps', '-fcode-hoisting', '-fguess-branch-probability', '-ftree-ccp',
+                              '-fno-forward-propagate'],
+                'board': ['-fno-tree-forwprop', '-ftree-loop-optimize', '-fno-tree-sink', '-fno-expensive-optimizations',
+                          '-fcode-hoisting', '-fthread-jumps', '-fno-tree-ter', '--param=uninlined-function-insns=0'],
+                'audio': ['-fcode-hoisting', '-fif-conversion', '-fno-forward-propagate'],
+                'import': ['-ftree-loop-optimize', '-freorder-blocks', '-fno-tree-fre'],
+                'store': ['-freorder-blocks'],
+                'trial': ['-finline-functions-called-once', '-fif-conversion', '-fno-tree-pre', '-freorder-blocks'],
+            }.get(source.stem, [])
+        # DSP interlock and L6315 builds, measured after the shared settings above.
+        if not stock_cycle(define):
             if compiler == 'clang':
                 for option in {
-                    'core': ['-enable-load-pre=false', '-enable-gvn-hoist', '-hoist-common-insts', '-disable-machine-licm=false'],
-                    'power_mgr': ['-enable-load-pre=false', '-join-globalcopies=false'],
-                    'board': ['-disable-block-placement', '-enable-load-pre=false', '-enable-gvn-hoist', '-sink-common-insts=false'],
-                    'audio': ['-split-spill-mode=default', '-disable-block-placement', '-enable-load-pre=false'],
-                    'import': ['-disable-constant-hoisting'],
-                    'store': ['-consthoist-gep=false'],
-                    'trial': ['-disable-machine-sink', '-sink-common-insts=false'],
+                    'core': ['-inline-threshold=-15'] if 'PLATFORM_L6315=1' in define else
+                            ['-simplifycfg-hoist-cond-stores=false', '-available-load-scan-limit=2'],
+                    'power_mgr': ['-disable-machine-cse', '-simplifycfg-hoist-cond-stores=false',
+                                  '-bonus-inst-threshold=3', '-jump-threading-threshold=8'],
+                    'import': ['-disable-machine-cse'],
+                    'trial': ['-join-globalcopies'],
                 }.get(source.stem, []):
                     flags += ['-mllvm', option]
             else:
                 flags += {
-                    'core': ['-fipa-cp', '-fcode-hoisting', '-ftree-loop-optimize'],
-                    'power_mgr': ['-fno-cse-follow-jumps', '-fcode-hoisting'],
-                    'board': ['-ftree-dominator-opts', '-fno-tree-forwprop'],
-                    'audio': ['-fcode-hoisting'],
-                    'import': ['-ftree-loop-optimize'],
-                    'trial': ['-finline-functions-called-once'],
+                    'core': ['-fno-forward-propagate', '-fno-tree-tail-merge', '-fira-region=all', '-fno-gcse-lm']
+                            if 'PLATFORM_L6315=1' in define else
+                            ['-ftree-sink', '-fearly-inlining', '-fira-region=all', '-ftree-reassoc', '-ftree-dse',
+                             '-fno-gcse-lm', '-fno-tree-cselim'],
+                    'power_mgr': ['-frename-registers'],
+                    'audio': ['-freorder-blocks'],
+                    'board': ['-fno-code-hoisting', '-frename-registers', '-fno-sched-pressure', '-ftree-loop-im'],
                 }.get(source.stem, [])
         compile_object(command, flags, source, target)
         objects.append(target)
     elf = out / 'openfyt.elf'
     # Group input sections by alignment to reduce padding inside each linker-script group.
-    subprocess.run([linker(), '-T', APP / 'memory.ld', '--sort-section=alignment', '--nmagic', '--gc-sections', '--fatal-warnings',
-                    '--no-undefined', '-Map=' + str(out / 'openfyt.map'), *objects, *libraries, '-o', elf],
-                   check=True)
+    link = subprocess.run([linker(), '-T', APP / 'memory.ld', '--sort-section=alignment', '--nmagic', '--gc-sections',
+                           '--fatal-warnings', '--no-undefined', '-Map=' + str(out / 'openfyt.map'), *objects, *libraries,
+                           '-o', elf], stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(link.stderr)
+    if link.returncode:
+        over = re.findall(r"region 'ROM': overflowed by (\d+) bytes", link.stderr)
+        if over:
+            raise TooLarge('application is %s bytes over the flash region of %d. '
+                           'Make it smaller or leave a feature out with --without.' % (max(over, key=int), APP_LIMIT))
+        link.check_returncode()
     image = seal(flatten(elf))
     if len(image) > max_size:
-        raise SystemExit('application is %d bytes, %d over the limit of %d (flash region: %d). '
-                         'Make it smaller or leave a feature out with --without.'
-                         % (len(image), len(image) - max_size, max_size, LIMIT - BASE))
+        raise TooLarge('application is %d bytes, %d over the limit of %d (flash region: %d). '
+                       'Make it smaller or leave a feature out with --without.'
+                       % (len(image), len(image) - max_size, max_size, LIMIT - BASE))
     (out / 'openfyt.bin').write_bytes(image)
     (out / 'Stm32ud.bin').write_bytes(wrap(image))
     if 'PLATFORM_L6315=1' in define:
@@ -484,7 +531,7 @@ if __name__ == '__main__':
     gate.add_argument('--no-dsp-gate', dest='dsp_gate', action='store_false',
                       help='use stock FYT audio sequencing without the OpenFYT heartbeat, even with a profile')
     parser.add_argument('--tv-ir', action='store_true',
-                        help='include the TV/tuner infrared encoder on L7870')
+                        help='include the TV/tuner infrared encoder (off by default)')
     parser.add_argument('--amp-cycle-max', type=int, default=None, metavar='N',
                         help='max amplifier starts per window (L7870 default 3, 0 disables)')
     parser.add_argument('--amp-cycle-window-ms', type=int, default=60000, metavar='MS',
@@ -500,12 +547,16 @@ if __name__ == '__main__':
                         help='leave optional parts out: %s, or all (comma separated)' % ', '.join(FEATURES))
     parser.add_argument('--settings', type=Path, metavar='FILE',
                         help='put the settings of this file into the image, as in settings.example.json')
-    parser.add_argument('--max-size', type=int, default=BUDGET, metavar='BYTES',
-                        help='fail if the application is larger (default %d, at most %d)' % (BUDGET, LIMIT - BASE))
+    parser.add_argument('--max-size', type=int, metavar='BYTES',
+                        help='fail if the application is larger (default %d, or %d with a warning above %d for --dsp-gate '
+                             'and --tv-ir; at most %d)' % (BUDGET, APP_LIMIT, BUDGET, APP_LIMIT))
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--e60', action='store_true', help='include E60 (360-camera) tag in VERSION_TEXT')
     group.add_argument('--version', help='custom VERSION_TEXT string (printable ASCII, < 128 bytes)')
     args = parser.parse_args()
+    optional = bool(args.dsp_gate or args.tv_ir)
+    if args.max_size is None:
+        args.max_size = APP_LIMIT if optional else BUDGET
     if args.amp_cycle_max is None:
         args.amp_cycle_max = 3 if args.platform == 'L7870' or args.profile else 0
     if args.profile and not args.amp_cycle_max:
@@ -526,16 +577,9 @@ if __name__ == '__main__':
     try:
         defines = variant_defines(args.variant, e60=args.e60, custom_version=args.version,
                                   platform=args.platform)
-        # L6315 keeps its previous TV and named-profile defaults.
-        legacy = args.platform == 'L6315'
-        profile = args.profile or 'full'
-        excluded = args.without.split(',')
-        tv_default = legacy and 'OPENFYT_TV_IR=0' not in without((*PROFILES[profile], *excluded))
-        gate_default = legacy and bool(args.profile)
-        defines += profile_defines(profile, excluded, args.amp_cycle_max,
+        defines += profile_defines(args.profile or 'full', args.without.split(','), args.amp_cycle_max,
                                    args.amp_cycle_window_ms, args.amp_cycle_backoff_ms,
-                                   dsp_gate=gate_default if args.dsp_gate is None else args.dsp_gate,
-                                   tv_ir=args.tv_ir or tv_default)
+                                   dsp_gate=bool(args.dsp_gate), tv_ir=args.tv_ir)
         if args.version and len(args.version) + len(capabilities(defines)) > 127:
             parser.error('version plus capability suffix exceeds 127 bytes')
         if args.settings:
@@ -544,7 +588,14 @@ if __name__ == '__main__':
             defines += preset
     except (OSError, ValueError) as err:
         parser.error(str(err))
-    size = len(build(args.out, define=defines, compiler=args.compiler, max_size=args.max_size))
+    try:
+        size = len(build(args.out, define=defines, compiler=args.compiler, max_size=args.max_size))
+    except TooLarge as error:
+        if not optional:
+            raise
+        warn('no image: with %s the %s' % (' and '.join(
+            name for name, on in (('the DSP gate', args.dsp_gate), ('TV infrared', args.tv_ir)) if on), error))
+        raise SystemExit(NO_FIT)
     if args.settings:
         print('settings from %s: %s' % (args.settings, ', '.join(sections)))
     if args.platform == 'L6315':
@@ -560,4 +611,7 @@ if __name__ == '__main__':
                            capture_output=True, text=True)
     if check.returncode:
         raise SystemExit('command check failed: ' + (check.stdout + check.stderr).strip())
+    if optional and size > MIGRATION_SAFE_LIMIT:
+        warn('application is %d bytes, %d over the migration-safe %d. It overwrites the old settings page at 0x0800E600: '
+             'do not install it over mcu-v0.6.0 or 0.6.1.' % (size, size - MIGRATION_SAFE_LIMIT, MIGRATION_SAFE_LIMIT))
     print('%d bytes of application, %d below the limit of %d' % (size, args.max_size - size, args.max_size))

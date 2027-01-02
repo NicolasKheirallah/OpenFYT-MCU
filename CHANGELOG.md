@@ -7,6 +7,10 @@ OpenFYT-MCU versions the N32G031 firmware and the Android Companion app independ
 
 ## Repository & Documentation
 
+### Unreleased
+
+- Aligned L7870 camera reports and timed mute with the host scan. Both default builds now match stock on amplifier wake and all three cold starts. CI now caps the default image at 50,688 bytes instead of 50,176, and it fits. The DSP gate and TV infrared are off by default on every platform. Builds with either one give a size warning instead of a CI failure. See the [firmware results](target/n32g031/CHANGELOG.md#unreleased).
+
 ### [0.7.0] - 2027-01-01
 
 - Improved L7870 ignition reports, audio mute sequencing, host restart, silent-host recovery and deep sleep. The [firmware changelog](target/n32g031/CHANGELOG.md#mcu-v070---2027-01-01) records the remaining stock differences and flash limits.

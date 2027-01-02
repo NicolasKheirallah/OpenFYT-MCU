@@ -171,8 +171,10 @@ void audio_record(Core *c) {
     }
     a->muted_up=muted;
     for(uint8_t i=0;i<TRACE_SIGNALS;++i) {
-        if(!primed || now[i]!=a->level[i]) audio_note(c,i,now[i]);
-        a->level[i]=now[i];
+        uint8_t v=now[i];
+        if(primed && v==a->level[i]) continue;
+        a->level[i]=v;
+        audio_note(c,i,v);
     }
     a->primed=true;
 }

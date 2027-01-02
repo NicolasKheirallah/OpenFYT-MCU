@@ -63,7 +63,7 @@ python3 build.py ../../build/firmware-smallest --without all
 
 Without a part, the firmware behaves as if that part's settings were all zero, which is how the original behaves. The ordinary CAN-box link, power sequence and sound do not depend on any of them. For the four native feature groups, requests for a missing part get no answer and its bit in `F4 02` is clear. TV IR has no feature bit. Its mode acknowledgement stays available in both builds. Settings stored for it stay in flash, so a later build that has the part uses them again.
 
-Normal builds fail above 50,688 bytes (`0xC600`), leaving both the application and the last legacy settings page at `0x0800E600` intact. `--max-size 51200` explicitly permits the rest of the 50 KiB application region for constrained optional builds, but such images cannot recover the old 4+4-layout settings page. The parser never accepts a limit above 51,200. Failed builds leave no image behind. The switches are in `app/parts.h`.
+Normal builds fail above 50,688 bytes (`0xC600`), leaving both the application and the last legacy settings page at `0x0800E600` intact. `--max-size 51200` explicitly permits the rest of the 50 KiB application region. Builds with `--dsp-gate` or `--tv-ir` may use it without that flag and print a warning. Such images cannot recover the old 4+4-layout settings page. The parser never accepts a limit above 51,200. Failed builds leave no image behind. The exit status is 3 when a build with one of those two options does not fit. The switches are in `app/parts.h`.
 
 See the [flash budget](../../docs/flash-budget.md) for measured savings, linker layout and how to compare full builds with and without built-in settings.
 
@@ -139,7 +139,7 @@ The [single-unit runbook](../../docs/single-unit-runbook.md) is the procedure. N
 
 ## Optional MainServer DSP gate
 
-The default L7870 build works with **stock FYT MainServer** without a readiness heartbeat. It keeps hardware DSP audio, touch and fixed infrared, audio history and three-start amplifier protection. Named L7870 profiles also leave the heartbeat off. Use `--no-dsp-gate` to make that choice explicit. Changing it requires a new MCU image.
+The default L7870 build works with **stock FYT MainServer** without a readiness heartbeat. It keeps hardware DSP audio, touch and fixed infrared, audio history and three-start amplifier protection. Named profiles also leave the heartbeat off. Use `--no-dsp-gate` to make that choice explicit. Changing it requires a new MCU image.
 
 Build with `python3 build.py ../../build/firmware-gated --dsp-gate` only for a matching OpenFYT MainServer 0.22 product configured for DSP cold boot. Without the host handshake, this build holds PB6 low and blocks amplifier startup. Default builds do not enable this protocol.
 
@@ -147,7 +147,7 @@ The existing framed host UART accepts payload `F1 7D op source` with hexadecimal
 
 ## Optional stock TV/tuner infrared
 
-On L7870, add `--tv-ir` to include the stock source-`0x11` PA11 TV/tuner encoder. L6315 keeps it enabled by default. Use `--without tv-ir` to omit it, or `--without all` to omit every optional part. See [profiles and measured savings](../../docs/firmware-profiles.md) for all 21 exclusions and the five profiles. The flag `--tv-ir` conflicts with either exclusion. Numeric words use stock's 200 ms pre-delay; the seven extended words are emitted without that delay. The normal command queue remains nonblocking.
+Add `--tv-ir` to include the stock source-`0x11` PA11 TV/tuner encoder. It is off by default on both platforms. Use `--without all` to omit every optional part. See [profiles and measured savings](../../docs/firmware-profiles.md) for all 21 exclusions and the five profiles. The flag `--tv-ir` conflicts with either exclusion. Numeric words use stock's 200 ms pre-delay; the seven extended words are emitted without that delay. The normal command queue remains nonblocking.
 
 ### L7870 DSP and amplifier cycling pair
 
@@ -158,7 +158,7 @@ bash .github/scripts/package-l7870-audio.sh build/l7870-audio clang
 bash .github/scripts/package-l7870-audio.sh build/l7870-audio gcc
 ```
 
-Both ZIPs keep audio logging, power management, CAN and macros. Both require the DSP readiness heartbeat and limit amplifier starts to three per 60 seconds with 30 seconds of additional backoff. Choose `tv-ir` for a tuner or `no-tv-ir` to omit only that encoder. The USB filename inside each ZIP is `Stm32ud.bin`. Packaging enforces the 50,688-byte migration budget for both images. See [storage migration](../../docs/storage.md).
+Both ZIPs keep audio logging, power management, CAN and macros. Both require the DSP readiness heartbeat and limit amplifier starts to three per 60 seconds with 30 seconds of additional backoff. Choose `tv-ir` for a tuner or `no-tv-ir` to omit only that encoder. The USB filename inside each ZIP is `Stm32ud.bin`. Both are over the 50,688-byte migration budget at present, so the builder prints a warning. An image that does not fit the slot is skipped: with Clang that is the `tv-ir` one. See [storage migration](../../docs/storage.md).
 
 ## Optional amplifier cycling protection
 

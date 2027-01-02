@@ -21,15 +21,20 @@ static const uint8_t store_tier_w[]={ SHORT/4, MIDDLE/4, LONG/4, AUDIO_END/4, PO
     WORDS };
 static uint32_t page_word(unsigned page, unsigned word) { return flash_read(STORE_BASE+page*STORE_PAGE+word*4); }
 static uint32_t addr_word(uint32_t base, unsigned word) { return flash_read(base+word*4); }
-static uint32_t crc_word(uint32_t crc, uint32_t v) {
+#if defined(__ARM_ARCH_6M__)
+/* The Thumb implementation in start.S consumes all four bytes together. */
+uint32_t store_crc_word(uint32_t crc, uint32_t v);
+#else
+static uint32_t store_crc_word(uint32_t crc, uint32_t v) {
     for(unsigned i=0;i<4;++i) { crc=crc_byte(crc,v); v>>=8; }
     return crc;
 }
+#endif
 static PageState inspect_at(uint32_t base, uint32_t *sequence) {
     uint32_t head=addr_word(base,1), size=head&0xFFFF, crc=UINT32_MAX;
     if(addr_word(base,0)!=MAGIC || !size || size%4 || size>STORE_PAGE-16) return PAGE_FREE;
     unsigned end=3+size/4;
-    for(unsigned i=1;i<end;++i) crc=crc_word(crc,addr_word(base,i));
+    for(unsigned i=1;i<end;++i) crc=store_crc_word(crc,addr_word(base,i));
     if(~crc!=addr_word(base,end)) return PAGE_FREE;
     if(sequence) *sequence=addr_word(base,2);
     for(unsigned i=0;i<sizeof store_tier_w;++i) if(head==HEAD_OF((unsigned)store_tier_w[i]*4u)) return PAGE_GOOD;
@@ -131,7 +136,7 @@ StoreStatus store_load_legacy(Settings *settings) {
     return try_page(STORE_LEGACY_LAST,settings) ? STORE_OK : STORE_FAILED;
 }
 static bool emit(uint32_t addr, uint32_t value, uint32_t *crc) {
-    *crc=crc_word(*crc,value);
+    *crc=store_crc_word(*crc,value);
     return flash_program(addr,value);
 }
 StoreStatus store_save(const Settings *settings) {

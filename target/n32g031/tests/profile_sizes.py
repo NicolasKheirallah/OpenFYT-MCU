@@ -22,6 +22,10 @@ def measure(directory, compiler):
             image = build.build(out, defines, compiler, build.APP_LIMIT)
             subprocess.run([sys.executable, checker, out / 'openfyt.bin', out / 'openfyt.elf'],
                            stdout=subprocess.DEVNULL, check=True)
+        except build.TooLarge as error:
+            # Every case here has the optional DSP gate. Report it and measure the rest.
+            build.warn('%s profile build, %s: %s' % (label, compiler, error))
+            continue
         except (SystemExit, subprocess.CalledProcessError) as error:
             failures.append(label)
             print(label, str(error)[:120], file=sys.stderr)

@@ -199,3 +199,57 @@ traffic. Supply went off after 159 s parked, 6.0 s low or 6.3 s with no
 measurement. These are regression results, not measured speedups.
 GCC coverage included the build matrix, copy probes, queued setup, wire,
 stall and save comparisons. The full board suite used Clang.
+
+## Pins before the audio log
+
+Measured on 2027-01-02 in emulation, on the uncommitted tree above 3567b75.
+That tree's default image is over the flash region with either compiler: by
+1656 B with Clang and 1520 B with GCC before these changes, by 1592 B and
+1464 B after. The report rules were cut
+afterwards and the default image fits again, see
+[flash budget](flash-budget.md#report-timing-trim-2027-01-02). The timings below come from the default feature set
+linked with a larger region and the stores moved up, in scratch only. Builds
+that fit unmodified were used for flash stall and board tests.
+
+* board.c samples into core.in directly. Each tick used to copy Inputs.
+* core_tick_sampled is the tick without audio_record. apply drives the pins,
+  then records them. core_tick keeps the old contract for host code.
+* core_pack tests for AS_8 first, and audio_record writes a level only when it
+  changed.
+* poll_rx keeps the ring cursor in a register while it drains.
+* bus_expected tests for 2E before the ACK and sync lookups.
+
+Conditions: 12,000 instructions/ms, two slices/ms. Before → after.
+
+| Metric | Clang | GCC |
+|---|---:|---:|
+| Idle instructions/ms | 4654.8 → 4446.8 | 4467.4 → 4220.5 |
+| Idle worst ms | 7494 → 7109 | 8994 → 8564 |
+| Outputs decided to apply entry, mean | 1561 → 737 | 1665 → 799 |
+| Host frames back to back at 115200 | 6636 → 6428 | 6456 → 6209 |
+| CAN-box frames at 115200 | 7702 → 7154 | 7504 → 7029 |
+| Asleep | 1298.6 → 1198.6 | 1296.0 → 1198.1 |
+| Longest masked sequence | 16 → 16 | 15 → 15 |
+| Observed peak stack B, idle | 404 → 380 | 312 → 288 |
+
+The ring cursor change alone costs 12 instructions/ms at idle with Clang and 2
+with GCC, and saves 82 and 103 at 115200. At 921600 baud and 12,000
+instructions/ms the CPU is saturated: more bytes get through (5282 → 7357 of
+18432 with Clang, 5930 → 7792 with GCC), but the longest tick delay rose from
+117 to 122 ms and from 111 to 126 ms. At 24,000 instructions/ms every byte gets
+through on both sides, and the longest delay fell from 114 to 32 ms and from
+106 to 44 ms.
+
+board_audio_test.py checks the pin, then record order on every tick. It fails on
+the previous order with both compilers. Applied to 3567b75 alone, these changes
+take the Clang default image from 50176 to 50220 B, over the CI limit.
+
+All 282 warm scenarios of compare.py were run on the images before and after,
+at 24,000 instructions/ms. Frames, pin order, PWM, flash writes and resets were
+the same with both compilers, and no event moved by more than one 0.5 ms slice.
+
+The emulator delivers interrupts only between slices. When a busy loop divides
+evenly into the slice budget, every slice can end inside the same masked
+section, and ticks are lost that hardware would take at the next CPSIE. The
+patched GCC image did this at 24,000 instructions/ms and appeared to differ in
+276 scenarios. Comparisons at a new speed must not end a slice with PRIMASK set.

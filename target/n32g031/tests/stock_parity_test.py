@@ -9,6 +9,7 @@ import hashlib
 import sys
 from pathlib import Path
 
+from compare import PERIODIC
 from rig import Machine, forked, frame, heard, image_options, installed, pins, read_hex
 
 STOCK = '625bdcd20b9e549a70a492855b35a48c512de6192fc84ac81347cb7786e89cfb'
@@ -66,6 +67,13 @@ def exercise(m, case, stock, tv_ir=True):
     elif case == 'restart':
         start = m.now
         replies = exchange(m, '01aa70', 11000)
+        periodic = [x for x in replies if PERIODIC.fullmatch(x)]
+        assert periodic == ['0a400000', '01000031', '01008800', '01008800', '01008800',
+                            '01000001', '01000001', '01000021', '0a400000', '01000031',
+                            '01000001', '01000021', '010005f2', '0100d1ff', '0100d2ff',
+                            '01001700', '0a400000', '01000031', '01000001', '01000021',
+                            '01000601', '01001700', '0a400000', '01000031', '01000001',
+                            '01000021'], periodic
         for pin, value, target in [('B14', 0, 1000), ('B14', 1, 6000), ('B3', 1, 7000), ('A13', 1, 9050)]:
             times = [t for t, name, level in pins(m, start) if name == pin and level == value]
             assert times and abs(times[0] - target) <= 35, (pin, times)
@@ -94,6 +102,25 @@ def exercise(m, case, stock, tv_ir=True):
         assert not any(x.startswith('0a') for x in got), got
         assert sum(got[i:i+3] == ['0100d1ff', '01000022', '01000032']
                    for i in range(len(got))) >= 3, got
+    elif case == 'periodic touch':
+        got = [x for x in exchange(m, 'e600c8000064', 700) if PERIODIC.fullmatch(x)]
+        assert got == ['01000031', '010005f2', '0100d1ff', '0100d2ff', '01001700'], got
+    elif case == 'periodic shutdown':
+        exchange(m, '010057', 4500)
+        got = [x for x in exchange(m, '010001', 1200) if PERIODIC.fullmatch(x)]
+        assert got == ['01001700', '0a400000', '01000031', '01008800', '01008800',
+                       '01008800', '0a400000', '01000031', '01008800'], got
+    elif case == 'periodic amplifier restart':
+        exchange(m, '010057', 4500)
+        got = [x for x in exchange(m, '01aa70', 1200) if PERIODIC.fullmatch(x)]
+        assert got[-6:] == ['01008800', '01008800', '01008800',
+                            '0a400000', '01000031', '01008800'], got
+    elif case == 'periodic loss':
+        m.analog[1] = 0x30 << 4
+        got = [x for x in exchange(m, '', 1800) if PERIODIC.fullmatch(x)]
+        assert got == ['01000020', '01001700', '01000031', '010005f2',
+                       '0100d130', '0100d2ff', '01000020', '0a400000',
+                       '01000031', '01008800'], got
     elif case == 'player':
         # Raw mode 8 retains the FD byte. Other modes reset it on entry.
         for change, expected in [('740501 74060201 0b0201', 'b4'), ('74030001', '34'),
@@ -130,8 +157,11 @@ def exercise(m, case, stock, tv_ir=True):
         observed = [h for h in replies if h.startswith(('010023', '010012'))]
         assert observed[:3] == ['01002303', '01002303', '01001200'], observed
         assert 0 in edges(m, 'A8')
+        start = m.now
         replies = exchange(m, '0100c4', 1200)
         assert replies.count('01002302') == 10, replies
+        releases = [t for t, frame_hex in heard(m, start) if frame_hex == '01002302']
+        assert all(95 <= b - a <= 105 for a, b in zip(releases, releases[1:])), releases
     elif case == 'gate':
         exchange(m, '010001', 1500)
         exchange(m, '01aa63', 100)
@@ -212,7 +242,7 @@ def main():
             ok = any(replies[i:i+len(sequence)] == sequence for i in range(len(replies)))
             print(side, label, 'ok' if ok else ('FAILED', replies[:12]))
             failures += not ok
-        cases = ['short', 'camera', 'gate', 'zero', 'fixed', 'panel table', 'tv', 'touch', 'indicators', 'adapter', 'player', 'dvd', 'reports', 'mute', 'source', 'restart', 'settled mute', 'retained amplifier']
+        cases = ['short', 'camera', 'gate', 'zero', 'fixed', 'panel table', 'tv', 'touch', 'indicators', 'periodic touch', 'periodic shutdown', 'periodic amplifier restart', 'periodic loss', 'adapter', 'player', 'dvd', 'reports', 'mute', 'source', 'restart', 'settled mute', 'retained amplifier']
         tv_ir = side == 'stock' or 'tv-ir' not in image_options(app)[1]
         jobs = [(name, lambda n=name: exercise(machine, n, side == 'stock', tv_ir)) for name in cases]
         for name, result in forked(jobs, limit=3):

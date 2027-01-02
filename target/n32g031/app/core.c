@@ -136,14 +136,14 @@ APART static uint8_t append_bytes(Core *c, uint8_t check, const uint8_t *data, u
     return check;
 }
 APART static int begin_frame(Core *c, uint8_t op, unsigned length) {
-    unsigned used=(uint16_t)(c->tx_head-c->tx_tail), total=length+6, flen=length+1;
+    unsigned used=(uint16_t)(c->tx_head-c->tx_tail);
     /* Toolkit module 8 delivers only opcode 1F to callback 503. Leave stock events alone. */
-    bool wrap=c->native_reply && op>=0xF0 && op<=0xF6;
-    if(wrap) { flen+=4; total+=4; }
-    if(TX_SIZE-used<total) { ++c->dropped; return -1; }
+    unsigned prefix=c->native_reply && op>=0xF0 && op<=0xF6 ? 8u : 4u;
+    unsigned flen=length+prefix-3u;     /* Excludes the sync and length bytes. */
+    if(TX_SIZE-used<flen+5u) { ++c->dropped; return -1; }
     uint8_t header[]={0x88,0x55,(uint8_t)(flen>>8),(uint8_t)flen,0x1F,'O','F',1};
     /* The sync bytes XOR to 0xDD and are excluded from the checksum. */
-    uint8_t check=append_bytes(c,0xDD,header,wrap ? 8 : 4);
+    uint8_t check=append_bytes(c,0xDD,header,prefix);
     tx_put(c,op);
     return check^op;
 }
@@ -163,11 +163,16 @@ APART uint8_t *core_pack(const Core *c, uint8_t *to, const uint16_t *list, unsig
     for(;count;--count,++list) {
         const void *from=(const uint8_t *)c+(*list&0x1FFFu);
         unsigned kind=*list>>13;
-        uint32_t v=kind==AS_8 ? *(const uint8_t *)from : kind==AS_16 || kind==AS_CAP8 ? *(const uint16_t *)from : *(const uint32_t *)from;
-        uint32_t most=kind==AS_CAP8 ? UINT8_MAX : UINT16_MAX;
-        if(kind>=AS_CAP16 && v>most) v=most;
-        if(kind==AS_32) to=put_be16(to,v>>16);
-        if(kind==AS_8 || kind==AS_CAP8) *to++=(uint8_t)v; else to=put_be16(to,v);
+        uint32_t v=*(const uint8_t *)from;
+        /* Bytes first: audio_record packs 18 of them every millisecond. */
+        if(kind!=AS_8) {
+            v=kind==AS_16 || kind==AS_CAP8 ? *(const uint16_t *)from : *(const uint32_t *)from;
+            uint32_t most=kind==AS_CAP8 ? UINT8_MAX : UINT16_MAX;
+            if(kind>=AS_CAP16 && v>most) v=most;
+            if(kind==AS_32) to=put_be16(to,v>>16);
+            if(kind!=AS_CAP8) { to=put_be16(to,v); continue; }
+        }
+        *to++=(uint8_t)v;
     }
     return to;
 }
@@ -232,6 +237,9 @@ static void changed(Core *c) {
 static void put(Core *c, uint8_t *field, uint8_t value) {
     if(*field!=value) { *field=value; changed(c); }
 }
+APART static void put_bit(Core *c, uint8_t *field, uint8_t bit, bool on) {
+    put(c,field,(uint8_t)(on ? *field|bit : *field&~bit));
+}
 /* Writing what is stored already must not cost a flash erase. */
 static void put_all(Core *c, void *field, const void *value, unsigned n) {
     uint8_t *to=field; const uint8_t *from=value;
@@ -282,6 +290,7 @@ static uint8_t brake_state(const Core *c) {
     if(c->can_handbrake_valid) parked=parked && c->can_handbrake;
     return parked ? 1 : 0;
 }
+APART static void brake_report(Core *c) { ev(c,6,brake_state(c)); }
 static void can_levels_clear(Core *c) {
     c->can_reverse=c->can_night=c->can_handbrake=c->can_handbrake_valid=c->can_door_driver=false;
     c->can_night_panel=c->night_dark=false;
@@ -316,9 +325,19 @@ void report_acc(Core *c) {
     send3(c,0x0A,c->set.mask,0,0);
     acc_event(c,c->acc);
 }
+APART void report_acc_off(Core *c) { report_acc(c); off_report(c); }
+APART void report_supply_off(Core *c) { ev(c,0xD1,c->in.supply); ev0(c,0x22); }
 /* Stock flushes the mask and ACC state before the panel notice. */
 void shutdown_panel(Core *c) {
-    report_acc(c);
+    if(++c->ind.report_timer==10) {
+        c->ind.report_timer=0;
+        if(c->acc) stock_indicator(c);
+    }
+    if(c->acc) report_acc(c);
+    else {
+        report_supply_off(c);
+        ev0(c,0x32);
+    }
     panel_refresh(c);
     off_report(c);
 }
@@ -340,7 +359,7 @@ uint16_t play_pause(Core *c) {
 }
 /* Callers in state_command already enforce c->ready. */
 STOCK_CLANG_INLINE(static) void line_command(Core *c, uint8_t bit, uint8_t reply, bool on) {
-    put(c,&c->set.lines,(uint8_t)(on ? c->set.lines|bit : c->set.lines&~bit));
+    put_bit(c,&c->set.lines,bit,on);
     if(bit!=LINE_AMP || (!c->soft_at && !c->reboot)) ev(c,reply,on);
     if(bit==LINE_ANTENNA) antenna(c,on);
     if(bit==LINE_AMP) {
@@ -369,9 +388,9 @@ static void beep_long(Core *c) { beeps(c,c->set.audio.flags&AUDIO_BEEP_LONG ? 2 
 static void beep_switch(Core *c, bool on) {
     c->beep_off=!on;
     if(!on) { c->out.beep=false; c->beep_more=0; }
-    put(c,&c->set.lines,(uint8_t)(on ? c->set.lines&~LINE_BEEP_OFF : c->set.lines|LINE_BEEP_OFF));
+    put_bit(c,&c->set.lines,LINE_BEEP_OFF,!on);
     uint8_t *flags=&c->set.audio.flags;
-    if(*flags&AUDIO_KEEP_BEEP) put(c,flags,(uint8_t)(on ? *flags&~AUDIO_BEEP_IS_OFF : *flags|AUDIO_BEEP_IS_OFF));
+    if(*flags&AUDIO_KEEP_BEEP) put_bit(c,flags,AUDIO_BEEP_IS_OFF,!on);
     ev(c,0x30,on);
 }
 static void beep_tick(Core *c) {
@@ -438,7 +457,7 @@ static void key_list(Core *c) {
     for(uint8_t k=0;k<WHEEL_KEYS;++k) key_level(c,k);
 }
 CLANG_INLINE static void steer_option(Core *c, bool on) {
-    put(c,&c->set.lines,(uint8_t)(on ? c->set.lines|LINE_STEER_OPT : c->set.lines&~LINE_STEER_OPT));
+    put_bit(c,&c->set.lines,LINE_STEER_OPT,on);
     event(c,0x10,0x50,on);
 }
 static void steering_store(Core *c, uint8_t key) {
@@ -669,15 +688,17 @@ static uint32_t infrared_word(uint8_t request) {
 }
 
 /* -- Host commands ---------------------------------------------------- */
+APART static void first_report(Core *c) { event(c,1,0x21,1); ev(c,5,0xF2); }
 static void send_bits(Core *c) {
     for(uint8_t i=0;i<16;++i) send2(c,0x0C,i,c->set.bits[i/8]>>i%8&1);
 }
+static void repeat_release(Core *c);
 /* A real host or wired transition starts the burst. State queries and
  * CAN-only camera changes must not restart it. */
 static void camera_edge(Core *c) {
     bool active=c->reverse || c->cam_host;
-    c->reverse_left=active ? 0 : 9;
-    ev(c,0x23,active ? 3 : 2);
+    if(!active) { c->reverse_left=10; return; }
+    c->reverse_left=0; ev(c,0x23,3);
 }
 APART static void announce(Core *c) {
     const Settings *s=&c->set;
@@ -690,7 +711,8 @@ APART static void announce(Core *c) {
     bool again=c->ready;
     power_set_ready(c); c->gate=true; c->paused=false;
     if(c->clock_due) { c->clock_due=false; send(c,0x0D,c->rtc,6); }
-    ev0(c,1); event(c,1,0x21,1); ev(c,5,0xF2); ev0(c,1);
+    ev0(c,1); first_report(c);
+    if(!again) ev0(c,1);
     if(!c->greeted) { c->greeted=true; ev(c,0x11,0xDD); }
     ev(c,0x96,c->panel_keep);
     send3(c,0x0A,s->mask,0,0);
@@ -858,8 +880,6 @@ STOCK_GCC_INLINE(APART static) void state_command(Core *c, uint8_t code) {
     case 0xA2:
         c->host_silent=true; c->mute_armed=false; silence(c,QUIET_HOST); ev0(c,4); return;
     case 0xA1: c->host_silent=true; ev0(c,4); return;
-    case 0x5A: case 0x5B: return;              /* Internal B83/B84 have no downstream consumer in this model. */
-    case 0x37: return;                           /* Stock no-op; 01 37 v is handled above. */
     case 0xF5: case 0xF6: ev(c,0xF5,code==0xF6); return;
     default: break;
     }
@@ -934,7 +954,7 @@ STOCK_GCC_INLINE(APART static) void state_command(Core *c, uint8_t code) {
         break;
     case 0x96: case 0x97:
         c->panel_keep=code&1;
-        put(c,&c->set.lines,(uint8_t)(code&1 ? c->set.lines|LINE_PANEL : c->set.lines&~LINE_PANEL));
+        put_bit(c,&c->set.lines,LINE_PANEL,code&1);
         ev(c,0x96,code&1); panel_refresh(c);
         break;
     case 0xA3: c->acc_pulse=10; break;
@@ -951,7 +971,7 @@ STOCK_GCC_INLINE(APART static) void state_command(Core *c, uint8_t code) {
         ev(c,(uint8_t)(0x12+(code&1)),0); break;
     case 0xDB: case 0xDC: {
         uint8_t on=code==0xDC;
-        put(c,&c->set.bits[1],(uint8_t)(on ? c->set.bits[1]|0x80u : c->set.bits[1]&~0x80u));
+        put_bit(c,&c->set.bits[1],0x80,on);
         send2(c,0x0C,15,on); break;
     }
     default: break;
@@ -1453,20 +1473,43 @@ static bool stock_ready(const Core *c) {
         hardware_baud(c) && !c->bus_baud_mismatch && !c->bus_lost &&
         c->gm_ack_mode==c->set.can_cfg.auto_ack_ms;
 }
-static void stock_indicator(Core *c) {
+APART void indicator_up(Core *c, uint8_t most) { if(c->ind.report_timer<most) ++c->ind.report_timer; }
+void stock_indicator(Core *c) {
     const Indicator *n=&c->ind;
     ev(c,0x17,n->act[2] ? 5 : n->act[1] ? 3 : n->act[0] ? 1 : 0);
+}
+APART static void indicator_group(Core *c) {
+    c->ind.report_timer=0;
+    if(c->acc || c->greeted) stock_indicator(c);
 }
 /* Allow the last rotation on the loss tick. Later ticks omit the
  * indicator and brake reports until the panel delay has elapsed. */
 static bool panel_delay(const Core *c) {
-    return c->lost_at && c->lost_at!=(c->now|1u);
+    if(c->soft || !c->lost_at || c->lost_at==(c->now|1u)) return false;
+    return age(c,c->lost_at)>=100u;
 }
-static void indicators(Core *c, bool t10, bool t100) {
+/* Stock blocks in a delay loop before it lights the panel of a host that has not
+ * answered. It loses these scans, and sends one late report when it returns.
+ * Traced on L7870 only. */
+static bool host_report_hold(const Core *c) {
+    if(PLATFORM_L6315 || c->power!=PWR_RUN) return false;
+    if(c->lost_at && !c->soft) return panel_delay(c) && age(c,c->lost_at)<T_PANEL_OFF;
+    if(c->ready) return false;
+    if(c->wait==T_SUPPLY_CUT) return age(c,c->since)<c->panel_wait;
+    if(c->panel_on || c->panel_keep) return false;
+    return c->panel_low && age(c,c->ok_since)>=900u;
+}
+STOCK_GCC_APART(static) void indicators(Core *c, bool t10, bool t100, bool hold) {
     Indicator *n=&c->ind;
+    if(hold) return;
     if(t10) {
         if(n->t_low[0]<254) ++n->t_low[0];
         if(n->t_low[1]<254) ++n->t_low[1];
+    }
+    bool flushed=n->report_timer>=10 && c->second_due;
+    if(flushed) {
+        indicator_group(c);
+        if(c->lost_at) n->report_timer=1;
     }
     if(c->ind_recheck) {
         if(--c->ind_recheck) return;
@@ -1495,9 +1538,11 @@ report:
             n->rep[i]=n->act[i];
             if(n->act[i]) ev(c,0x17,(uint8_t)(2*i+1));
         }
+        bool closing_loss=c->lost_at && age(c,c->lost_at)<100u && c->second_due;
+        if(c->soft_at || c->reboot || c->touch_delay ||
+           (!c->soft && c->lost_at && (flushed || !closing_loss))) return;
         if(++n->report_timer==10) {
-            n->report_timer=0;
-            if((c->acc || c->greeted) && !panel_delay(c) && !c->soft_at && !c->reboot) stock_indicator(c);
+            indicator_group(c);
         }
     }
 }
@@ -1784,7 +1829,7 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x0C: {
         if(p[0]>15) break;
         uint8_t bit=(uint8_t)(1u<<p[0]%8), *b=&s->bits[p[0]/8];
-        put(c,b,p[1] ? *b|bit : *b&(uint8_t)~bit); send2(c,0x0C,p[0],p[1]!=0); break;
+        put_bit(c,b,bit,p[1]!=0); send2(c,0x0C,p[0],p[1]!=0); break;
     }
     case 0x0D:
         memcpy(c->rtc,p,6);
@@ -1793,7 +1838,6 @@ APART static void command(Core *c, uint8_t op, const uint8_t *p, unsigned n) {
     case 0x30:
         if(p[0]!=c->sound_arg) { c->sound_arg=p[0]; timer_arm(c,0); }
         break;
-    case 0x37: break;                            /* Standalone 37 has no stock action. */
     case 0x74: stock_74(c,p,n); break;
     case 0x32: {
         if(PLATFORM_L6315) break;
@@ -2065,12 +2109,13 @@ static unsigned bus_expected(const Core *c, const uint8_t *p, unsigned have) {
         if(have<8) return have+1u;
         return p[7]<=64u ? p[7]+9u : 0u;
     }
-    if(is_single_ack(c,p,have)) return 1;
-    const SyncPair *sp=bus_find_sync(prof,p,have);
+    const SyncPair *sp;
+    /* First, because 2E is neither an ACK nor a sync byte and this runs for every byte received. */
     if(p[0]==0x2E && (prof==CAN_PROF_AUTO || prof==CAN_PROF_2E)) {
         if(have<3) return have+1;
         want=p[2]+4u;
-    } else if(sp) {
+    } else if(is_single_ack(c,p,have)) return 1;
+    else if((sp=bus_find_sync(prof,p,have))!=0) {
         if(have<2) return have+1;
         if(sp->tl) want=pair_expected(c,p,have,sp->lt,sp->tl);
         else { if(have<3) return have+1; want=p[2]+5u; }
@@ -2626,7 +2671,18 @@ CLANG_INLINE static bool running_until(const Core *c, uint32_t *until) {
     if(*until && (int32_t)(c->now-*until)>=0) *until=0;
     return *until!=0;
 }
-APART static void outputs(Core *c) {
+APART static void ready_prompt(Core *c) { ev0(c,1); ev0(c,1); core_prompt(c); }
+/* The panel is lit before the host answers. The scans lost in stock's delay leave the
+ * indicator report at a fixed distance from the one-second report. */
+APART static void panel_acquired(Core *c) {
+    uint8_t *timer=&c->ind.report_timer;
+    if(c->wait==T_SUPPLY_CUT) ++*timer;
+    else if(c->wait==T_SUPPLY_COLD+10) {
+        uint32_t gone=age(c,c->second_at);
+        *timer=(uint8_t)(c->second_due ? 10 : gone<180u ? 0 : (gone-180u)/100u);
+    }
+}
+APART static void outputs(Core *c, bool t100) {
     const Policy *pol=&c->set.policy;
     Outputs *out=&c->out;
     bool on=audio_up(c);
@@ -2640,7 +2696,7 @@ APART static void outputs(Core *c) {
             if(!c->camera) panel_refresh(c);
             c->camera_ticks=c->camera ? 0 : 3;
         }
-        if(c->camera && !c->tick_ms) {
+        if(c->camera && t100) {
             if(c->cam_host || c->reverse) ev(c,0x23,3);
             if(c->camera_ticks==0) { panel_refresh(c); c->camera_ticks=1; }
         }
@@ -2736,7 +2792,9 @@ APART static void outputs(Core *c) {
         /* It also stays lit until a shutdown the host asked for completes, and during active RAP. */
         bool lit=(c->acc || power_rap_keep_on(c)) && !c->low && (!c->soft || ((c->panel_keep || panel_fixed(c)) && c->panel_on));
         /* Night Panel darkens the panel, but reverse camera safety takes precedence. */
-        bool show=lit && (!c->night_dark || c->camera) &&
+        bool show=lit &&
+            (!c->notice_at || c->panel_keep || panel_fixed(c)) &&
+            (!c->night_dark || c->camera) &&
             (c->ready ? c->panel_host : !c->reverse || panel_fixed(c));
         /* The panel goes off a little after the ignition, even if the ignition returns meanwhile. */
         bool ending=c->panel_ending && !c->reverse && !c->soft && (!c->low || c->panel_low) && !c->reboot && !c->soft_at;
@@ -2758,14 +2816,13 @@ APART static void outputs(Core *c) {
             }
             if(!c->ready) {
                 if(panel_on) {
-                    ev0(c,1); ev0(c,1); core_prompt(c);
-                    if(!c->greeted) { event(c,1,0x21,1); ev(c,5,0xF2); }
-                    /* Panel reacquisition delays the next periodic indicator
-                     * by two scans. Edge reports still take priority. */
-                    else c->ind.report_timer-=2;
+                    ready_prompt(c);
+                    if(!c->greeted) { first_report(c); }
+                    else panel_acquired(c);
                     antenna(c,true);
                 }
-                if(!c->greeted) camera_edge(c);
+                /* The initial panel snapshot includes an immediate camera status. */
+                if(!c->greeted) { camera_edge(c); repeat_release(c); }
             }
         }
         out->panel=panel_on ? PIN_HIGH : PIN_LOW;
@@ -2787,9 +2844,12 @@ APART static void outputs(Core *c) {
     /* Observed: it does not start while the panel is going off. */
     if(c->lost_at && (int32_t)(c->now-c->lost_at)>=T_PANEL_OFF) {
         c->lost_at=0;
+        c->gate=false;
         (void)play_pause(c);
     }
-    bool first=out->mute==PIN_RELEASED && c->now>=T_MUTE_PIN && c->power==PWR_RUN && !panel_delay(c) &&
+    bool first=out->mute==PIN_RELEASED &&
+        c->now>=T_MUTE_PIN+(!c->acc && c->soft ? T_AMP_OFF : 0u) &&
+        c->power==PWR_RUN && !panel_delay(c) &&
         (c->cycles || age(c,c->since)>=T_PANEL_AGAIN);
     /* Stock takes PA13 over at 10 s and holds it high until a later lift arms the release path. */
     if(first) {
@@ -2878,16 +2938,16 @@ STOCK_GCC_INLINE(APART static) void hold_ages(Core *c) {
     static const uint8_t age_steps[]={
         STEP(now,since),
         STEP(since,off_since),
-        STEP(off_since,amp_on_at),
+        STEP(off_since,panel_at),
+        STEP(panel_at,alive_since),
+        STEP(alive_since,amp_on_at),
         STEP(amp_on_at,amp_off_at),
         STEP(amp_off_at,learn_at),
         STEP(learn_at,low_since),
         STEP(low_since,ok_since),
-        STEP(ok_since,alive_since),
-        STEP(alive_since,mute_at),
+        STEP(ok_since,mute_at),
         STEP(mute_at,amp_at),
-        STEP(amp_at,panel_at),
-        STEP(panel_at,bus_at),
+        STEP(amp_at,bus_at),
         STEP(bus_at,bus_last),
         STEP(bus_last,bus_last_valid),
         STEP(bus_last_valid,reverse_since),
@@ -2924,6 +2984,7 @@ STOCK_GCC_INLINE(APART static) void hold_ages(Core *c) {
 static void repeat_release(Core *c) {
     if(c->reverse_left) { --c->reverse_left; ev(c,0x23,2); }
 }
+APART void report_levels(Core *c) { ev(c,5,0xF2); ev(c,0xD1,c->in.supply); ev(c,0xD2,c->in.light); }
 APART static void every_second(Core *c) {
     if(c->host_hold_s) --c->host_hold_s;
     if(FEATURE_GM_TELEMETRY && c->gm_telemetry>=9 && (!stock_ready(c) || age(c,c->gm_beat_at)>1800u)) stop_stock(c);
@@ -2946,25 +3007,31 @@ APART static void every_second(Core *c) {
         if(!ending) acc=true;
         else if(!acc && c->panel_ending) { c->acc_deferred=true; return; }
     }
+    /* Start-stop reports the ignition as on once more, in the second that confirms the loss. */
+    uint32_t held_limit=(uint32_t)c->set.threshold[0]*256u+c->set.threshold[1];
+    if((c->set.bits[1]&8) && c->loss_ticks==held_limit+1u && !c->acc_back_ms) acc=true;
     acc_event(c,acc);
     /* Camera release repeats share the indicator scan. On a second boundary
      * stock sends the repeat after ACC and before the rotating reports. */
     repeat_release(c);
+    /* A brake change since the last second is reported here and restarts the rotation (89D8). */
+    const Debounce *brake=&c->brake_filter;
+    if(brake->age<900u && (brake->age>=T_BRAKE || brake->raw!=brake->stable)) { brake_report(c); c->seconds=0; }
     /* Stop rotating the host reports while the host is down (88D8).
      * On the first active sample the brake precedes the ready prompt. */
-    if(ending || (!c->panel_on && !c->ready && !c->lost_at)) {
+    if(ending || c->soft || (!c->panel_on && !c->ready && !c->lost_at)) {
         if(acc || age(c,c->off_since)<T_OFF_NOTICE) off_report(c);
         return;
     }
     uint8_t slot=c->seconds;
     if(++c->seconds>=3) c->seconds=0;
     if(!c->lost_at) {
-        if(!slot && !c->greeted && c->now-c->since==1000u) ev(c,6,brake_state(c));
+        if(!slot && !c->greeted && c->now-c->since==1000u) brake_report(c);
         if(!c->acc || c->low || c->soft) off_report(c);
         else if(c->gate ? !slot : c->panel_on) { ev0(c,1); if(!c->gate) core_prompt(c); }
     }
-    if(slot==2) ev(c,6,brake_state(c));
-    if(slot==1) { ev(c,5,0xF2); ev(c,0xD1,c->in.supply); ev(c,0xD2,c->in.light); }
+    if(slot>1) brake_report(c);
+    else if(slot) report_levels(c);
 }
 static void input_changes(Core *c) {
     const Policy *pol=&c->set.policy;
@@ -2980,6 +3047,8 @@ static void input_changes(Core *c) {
        (c->panel_due || panel_request(c)!=c->panel_wish)) panel_refresh(c);
     /* A loss counts from the first one-second tick after it, or after the 7E delay, but never within 0.5 s. */
     uint16_t acc_need=c->in.acc ? T_ACC : c->acc_held ? UINT16_MAX : c->loss_ticks>1 ? 1 : T_ACC_LOST;
+    if(!(c->set.threshold[0]|c->set.threshold[1]) &&
+       (c->set.bits[1]&8) && !c->in.acc) acc_need=800;
     /* L6315 uses a fixed loss interval independent of the second tick.
      * ignition_line already holds the input for a configured 7E delay. */
     if(PLATFORM_L6315 && !c->in.acc) acc_need=600;
@@ -3017,7 +3086,13 @@ static void input_changes(Core *c) {
             /* Before debug handoff stock permits early PB6 return only
              * when the loss was confirmed on the host report tick. */
             c->host_back=c->out.mute!=PIN_RELEASED || age(c,c->second_at)>=1000;
-            if(!power_rap_keep_on(c)) { c->lost_at=c->now|1u; drop_user_mute(c); }
+            if(!power_rap_keep_on(c)) {
+                c->lost_at=c->now|1u;
+                if((!(c->set.bits[1]&8) ||
+                    (c->set.threshold[0]|c->set.threshold[1])))
+                    ++c->ind.report_timer;
+                drop_user_mute(c);
+            }
         } else if(c->alive) {
             c->muted=c->resuming=true;
             c->host_back=brief && c->host_back;
@@ -3042,9 +3117,14 @@ static void input_changes(Core *c) {
             c->reverse_due=false; c->reverse_shown=c->reverse;
             if(c->power==PWR_RUN) { if(!c->reverse && c->standby) ev0(c,0x10); else ev(c,4,c->reverse ? 6 : c->source); }
         }
-        if(settle(&c->brake_filter,c->in.handbrake,T_BRAKE)) {
-            c->handbrake=c->brake_filter.stable;
-            if(c->power==PWR_RUN && line(c,LINE_HANDBRAKE)) ev(c,6,brake_state(c));
+        Debounce *brake=&c->brake_filter;
+        bool brake_changed=settle(brake,c->in.handbrake,T_BRAKE);
+        if(brake_changed) c->handbrake=brake->stable;
+        else if(brake->age>=T_BRAKE && brake->age<900u) ++brake->age;
+        if(c->power==PWR_RUN && brake->age==900u) {
+            bool report=age(c,c->alive_since)>=1100u;
+            ++brake->age;
+            if(report) brake_report(c);
         }
     }
     power_supply(c);
@@ -3118,19 +3198,67 @@ CLANG_NOINLINE static void ignition_line(Core *c) {
     c->acc_hold_mute=hold && delay-c->loss_ticks<4;
     if(hold) c->in.acc=true;
 }
+static inline __attribute__((always_inline)) void periodic_reports(
+    Core *c, Power before, bool t10, bool t100) {
+    bool report_hold=host_report_hold(c);
+    /* The clock always runs: the ignition delay counts on it. A held report stays due. */
+    bool second=age(c,c->second_at)>=1000;
+    if(second) c->second_due=true;
+    bool due=c->second_due;
+    /* Stock's default loss countdown replaces its last periodic group with
+     * the suspend notice. Keep the actual cut and host handshake deadlines. */
+    bool final_report=!c->acc && c->off_limit==T_ACC_OFF &&
+        age(c,c->off_since)>=T_ACC_OFF-T_ACC_LOST;
+    if(before==PWR_RUN && c->power==PWR_RUN && !final_report) {
+        /* The stock 100 ms indicator scan shares the host second boundary.
+         * The loss notice precedes the indicator, followed by supply and ACC. */
+        uint32_t recovered=age(c,c->ok_since);
+        bool resume_edge=c->paused && c->resuming && c->wait==T_KEY_WARM;
+        bool loss_notice=c->ready &&
+            (c->acc_back_ms==T_LOSS_SEEN || recovered==1000);
+        if(loss_notice || (due && (resume_edge || (!report_hold &&
+            (c->losing || c->lost_at || recovered<1000 || c->low ||
+             (c->paused && c->alive && !c->panel_on && !c->soft))))))
+            ev0(c,0x20);
+        indicators(c,t10,t100,report_hold);
+        if(t100 && !due) repeat_release(c);
+    }
+    /* Asleep nothing moves until the state changes, so most of the work is left out. Once a
+     * second or so it is done all the same, for the times that run out meanwhile. */
+    c->resting=c->out.sleep && c->power==before && (c->now&1023u);
+    if(!c->resting) { outputs(c,t100); color(c); }
+    if(c->power==PWR_RUN) {
+        if(c->last_key!=NONE && age(c,c->last_key_at)>(uint32_t)c->set.policy.dblclick_ds*100u) flush_click(c);
+        steering(c); panel_keys(c); knob(c);
+    } else { c->click_pending=false; c->last_key=NONE; c->press=(Press){.key=NONE}; c->panel_down=NONE; }
+#if OPENFYT_HOST_READY_LIMIT_MS
+    not_ready_watch(c);
+#endif
+    /* The silent-host cut finishes its report before the supply goes low.
+     * Key release sends one catch-up group without moving the next second. */
+    if(second) c->second_at+=1000;
+    if(!report_hold) c->second_due=false;
+    if(c->power==PWR_RUN && !c->reboot && !c->soft_at && !final_report && !report_hold &&
+       (due || (!PLATFORM_L6315 && c->cycles && before==PWR_HOST))) every_second(c);
+}
 void core_tick(Core *c, const Inputs *in) {
+    c->in=*in; core_tick_sampled(c);
+    if(!c->resting) audio_record(c);
+}
+/* The board samples straight into c->in, which saves a copy on every tick. */
+void core_tick_sampled(Core *c) {
     if(!c->booted) {
         /* The board fills in the cause after core_init. */
         c->pm.last_wake_reason=c->health.reset_cause==2 ? WAKE_WATCHDOG : WAKE_POWER_ON;
         log_event(c,EVT_BOOT,c->health.reset_cause); c->booted=true;
     }
-    ++c->now; c->in=*in;
+    ++c->now;
     if(++c->tick_ms>=100) c->tick_ms=0;
-    bool t10=(c->tick_ms%10u)==0, t100=(c->tick_ms==0);
+    bool t10=(c->tick_ms%10u)==0, t100=(c->tick_ms==c->ind.phase);
     if(FEATURE_TOUCH_IR && c->touch_delay) --c->touch_delay;
     /* Stock 25DC qualifies PA3 before the 2724 sleep loop. Counting
      * during qualification wakes a parked unit after only 25 seconds. */
-    if(c->power==PWR_SLEEP && in->host_armed && t10) {
+    if(c->power==PWR_SLEEP && c->in.host_armed && t10) {
         if(c->in.light<114) ++c->sleep_lo;
         if(++c->sleep_r6%200u==0) {
             if(c->sleep_lo>100u) c->sleep_r6=0;
@@ -3184,46 +3312,11 @@ void core_tick(Core *c, const Inputs *in) {
     input_changes(c);
     Power before=c->power;
     power_step(c);
-    /* Stock's default loss countdown replaces its last periodic group with
-     * the suspend notice. Keep the actual cut and host handshake deadlines. */
-    bool final_report=!c->acc && c->off_limit==T_ACC_OFF && age(c,c->off_since)>=T_ACC_OFF-T_ACC_LOST;
-    if(before==PWR_RUN && c->power==PWR_RUN && !final_report) {
-        /* The stock 100 ms indicator scan shares the host second boundary.
-         * The loss notice precedes the indicator, followed by supply and ACC. */
-        /* A transient loss gets a closing report after recovery.
-         * Do not change the filtered supply used for power decisions. */
-        uint32_t recovered=age(c,c->ok_since);
-        if((age(c,c->second_at)>=1000 && (c->losing || c->lost_at || (c->paused && c->alive && !c->panel_on && !c->soft) || recovered<1000 || c->low)) ||
-           (c->ready && (c->acc_back_ms==T_LOSS_SEEN || recovered==1000)))
-            ev0(c,0x20);
-        indicators(c,t10,c->tick_ms==c->ind.phase);
-        if(c->tick_ms==c->ind.phase && age(c,c->second_at)<1000) repeat_release(c);
-    }
-    /* Asleep nothing moves until the state changes, so most of the work is left out. Once a
-     * second or so it is done all the same, for the times that run out meanwhile. */
-    c->resting=c->out.sleep && c->power==before && (c->now&1023u);
-    if(!c->resting) { outputs(c); color(c); }
-    if(c->power==PWR_RUN) {
-        if(c->last_key!=NONE && age(c,c->last_key_at)>(uint32_t)c->set.policy.dblclick_ds*100u) flush_click(c);
-        steering(c); panel_keys(c); knob(c);
-    } else { c->click_pending=false; c->last_key=NONE; c->press=(Press){.key=NONE}; c->panel_down=NONE; }
-#if OPENFYT_HOST_READY_LIMIT_MS
-    not_ready_watch(c);
-#endif
-    /* The silent-host cut finishes its report before the supply goes low.
-     * Key release sends one catch-up group without moving the next second. */
-    bool due=age(c,c->second_at)>=1000;
-    if(due) c->second_at+=1000;
-    if(!PLATFORM_L6315 && c->cycles && before==PWR_RUN && c->power==PWR_OFF) {
-        stock_indicator(c);
-        if(due) every_second(c);
-    } else if(c->power==PWR_RUN && !c->reboot && !c->soft_at && !final_report &&
-              (due || (!PLATFORM_L6315 && c->cycles && before==PWR_HOST))) every_second(c);
+    periodic_reports(c,before,t10,t100);
     bus_timeout(c);
     if(!c->resting) { bus_report(c); bus_service(c); }
     beep_tick(c);
     power_account(c);
-    if(!c->resting) audio_record(c);
     if(!(c->now&0xFFFFFu)) hold_ages(c);
     /* Save once edits stop, and before power can be removed. */
     c->out.save=false;

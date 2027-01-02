@@ -87,7 +87,7 @@ Opcodes `40`, `42` and `43` also appear in the stock command table, but their ha
 - A short fixed-width command cannot reuse an earlier payload in OpenFYT. In paired probes the stock device model reuses bytes for incomplete `06`, `0C`, `32`, `67` and `E6` requests. OpenFYT rejects the incomplete request, including an odd list of mode bytes. Complete commands keep their normal behavior.
 - After retained suspend, the first state request starts a seven-report countdown for PB13. Delaying the request by 0, 250, 650 and 950 ms in the same stock wake trace gave waits of 6,194, 6,944, 6,544 and 6,244 ms. An explicit amplifier delay still takes precedence.
 - The L7870 starts the fan as soon as the application verifies the image and configures PC15. L6315 keeps the fan low on cold start.
-- Wired reverse and host camera release each send one clear followed by nine 100 ms repeats. A new camera activation cancels pending clears. The state dump leaves ACC and camera reporting on their own schedules.
+- The initial panel report includes camera status immediately. When wired reverse or the host camera turns off, the next ten 100 ms scans each send one clear. On a shared second boundary, the clear follows ACC and precedes the rotating reports. A new camera activation cancels pending clears. The state dump leaves ACC and camera reporting on their own schedules.
 - The comparison records periodic frames separately and checks their order and count. Timing drift near a scenario boundary can produce a difference that needs trace review.
 
 - The infrared words for `01 09 16`–`23` are copied from what stock emits. They have not been tried against a receiver.
@@ -171,7 +171,7 @@ With the default suspend policy and PA3 held high, the emulator measured 117.3 s
 | Screen position sent as infrared, `E6` | Yes | Same words for complete coordinates. Incomplete requests are ignored. |
 | Fixed infrared codes `01 00 76`, `77` | Yes | Same words |
 | DVD source notice `01 A1 50 05` eleven times, `01 01 11`, `01 01 20`, `01 02 A0`–`A4`, `01 0A 40` | Yes | Same bounded burst and first-frame timing |
-| Other host key requests, groups `01 01`–`01 04`, `01 0A` | Yes, 108 key-group records | Same host-UART translations; the separate `0x11` TV/tuner PA11 encoder is included by default |
+| Other host key requests, groups `01 01`–`01 04`, `01 0A` | Yes, 108 key-group records | Same host-UART translations; the separate `0x11` TV/tuner PA11 encoder needs `--tv-ir` |
 
 ### Vehicle adapter (CAN-box)
 

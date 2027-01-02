@@ -65,6 +65,32 @@ def unsigned_division():
     return '%d quotient/remainder pairs' % len(cases)
 
 
+def settings_crc_word():
+    """Compare the linked Thumb word update with independent, byte-oriented zlib."""
+    import random
+    from machine import RETURN
+    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
+
+    entry, _ = elf_symbol('store_crc_word')
+    m = Machine(standalone(APP_BYTES))
+    uc = m.uc
+    sp = uc.reg_read(UC_ARM_REG_SP)
+    mask = 0xffffffff
+    rng = random.Random(32)
+    edges = [0, mask, 0x01234567, 0x89abcdef, *(1 << n for n in range(32))]
+    cases = [(state, word) for state in edges for word in edges]
+    cases.extend((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(4096))
+    for state, word in cases:
+        uc.reg_write(UC_ARM_REG_R0, state)
+        uc.reg_write(UC_ARM_REG_R1, word)
+        uc.reg_write(UC_ARM_REG_LR, RETURN | 1)
+        assert m._run(entry, RETURN, 256) == RETURN
+        expected = zlib.crc32(struct.pack('<I', word), state ^ mask) ^ mask
+        assert uc.reg_read(UC_ARM_REG_R0) == expected, (state, word)
+        assert uc.reg_read(UC_ARM_REG_SP) == sp
+    return '%d word updates' % len(cases)
+
+
 def byte_fill():
     """Check Thumb memset, including high argument bits and unaligned destinations."""
     from machine import RAM, RETURN
@@ -803,7 +829,7 @@ def trial_waits_out_host_silence():
     assert log.count(0xFFFF0000) >= 3 and 0xFFFF5AA5 not in log, 'trial clock or state wrong'
 
 
-tests = [size_budget, unsigned_division, byte_fill, byte_copy, backlight_stock, sleeps, host_serial_wake, pa3_adc_retry, out_save_guard,
+tests = [size_budget, unsigned_division, settings_crc_word, byte_fill, byte_copy, backlight_stock, sleeps, host_serial_wake, pa3_adc_retry, out_save_guard,
          high_baud_can_rx, battery_guard_asleep, message_in_two_reads, light_after_short_sleep,
          native_uart, starts, reset_accounting, settings_survive, pvd_blocks_flash, failed_save_backoff,
          foreign_save_lockout, erase_latency_rx,

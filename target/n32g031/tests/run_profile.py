@@ -65,7 +65,7 @@ def profile(m, symbols, ms, image):
     calls = collections.defaultdict(list)
     targets = {a: name for name, a in symbols.items()
                if name.startswith(('__aeabi_', 'memcpy', 'memmove', 'memset',
-                                   'service_tick', 'core_tick', 'apply', 'poll_rx'))}
+                                   'service_tick', 'core_tick_sampled', 'apply', 'poll_rx'))}
     wfi = {build.BASE + i for i in range(0, len(image), 2) if image[i:i + 2] == b'\x30\xbf'}
 
     def instruction(uc, pc, size, data):
@@ -73,7 +73,7 @@ def profile(m, symbols, ms, image):
         while active and active[-1][0] == pc:
             _, name, start = active.pop()
             calls[name].append(total - start)
-            if name == 'core_tick':
+            if name == 'core_tick_sampled':
                 tick_end = total
         if pc == symbols.get('apply') and tick_end is not None:
             calls['tick_return_to_apply'].append(total - tick_end)

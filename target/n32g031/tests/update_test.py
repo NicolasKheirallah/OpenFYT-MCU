@@ -135,7 +135,7 @@ def crash_loop(hang):
     """An image that always fails must end in the bootloader and accept a new one."""
     broken = bytearray(ours[:-1])
     if hang:                                     # The main loop never comes back: watchdog.
-        at = symbol('core_tick') - 1 - 0x08002000
+        at = symbol('core_tick_sampled') - 1 - 0x08002000
         broken[at:at + 2] = b'\xfe\xe7'
     else:                                        # Every tick is taken as a fault.
         broken[0x3C:0x40] = broken[0x0C:0x10]

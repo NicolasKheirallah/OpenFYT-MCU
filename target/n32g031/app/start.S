@@ -124,21 +124,12 @@ __aeabi_uidivmod:
 .type memcpy, %function
 .thumb_func
 memcpy:
-#ifdef OPENFYT_STOCK_SIZE
     b 2f
 1:  ldrb r3, [r1, r2]
     strb r3, [r0, r2]
 2:  subs r2, #1
     bcs 1b
     bx lr
-#else
-1:  subs r2, #1
-    bcc 2f
-    ldrb r3, [r1, r2]
-    strb r3, [r0, r2]
-    b 1b
-2:  bx lr
-#endif
 .size memcpy, .-memcpy
 .thumb_set __aeabi_memcpy, memcpy
 
@@ -168,3 +159,28 @@ __aeabi_memclr:
     b memset
 .size __aeabi_memclr, .-__aeabi_memclr
 .thumb_set __aeabi_memclr4, __aeabi_memclr
+
+/* Reflected CRC-32 of one little-endian settings word. Input bit i
+ * reaches carry on shift i+1, just as in four low-byte-first updates.
+ * Keep the uncomplemented state in r0. No table or stack frame. */
+.section .text.store_crc_word,"ax",%progbits
+.p2align 2
+.global store_crc_word
+.type store_crc_word, %function
+.thumb_func
+store_crc_word:
+    eors r0, r1
+    movs r2, #8
+    ldr r3, =0xedb88320
+1:
+.rept 4
+    lsrs r0, r0, #1
+    bcc 2f
+    eors r0, r3
+2:
+.endr
+    subs r2, #1
+    bne 1b
+    bx lr
+.size store_crc_word, .-store_crc_word
+.ltorg

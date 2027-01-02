@@ -7,7 +7,7 @@ enum { HEADER=4, WORDS=TRIAL_PAGE/4, NO_STORAGE=0x80 };
 static uint32_t word(uint32_t page, unsigned at) { return flash_read(page+at*4); }
 static bool own(uint32_t page) { return word(page,0)==TRIAL_MAGIC && word(page,2)==~word(page,1); }
 bool trial_old_layout(void) {
-    return own(STORE_BASE)|own(STORE_BASE+STORE_PAGE);
+    return own(STORE_BASE) || own(STORE_BASE+STORE_PAGE);
 }
 static bool blank_from(uint32_t page, unsigned at) {
     for(;at<WORDS;++at) if(word(page,at)!=BLANK) return false;

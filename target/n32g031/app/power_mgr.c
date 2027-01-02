@@ -278,8 +278,11 @@ void power_supply(Core *c) {
     if(v<pm->lim.low_on || (PLATFORM_L6315 && v>SUPPLY_HIGH_OK)) c->ok_since=c->now;
     if(PLATFORM_L6315 && v<=low_off) pm->supply_high=false;
     if(!c->low && age(c,c->low_since)>=pm->lim.low_ms) {
-        if(c->panel_on && c->ready && !c->panel_ending) { c->panel_ending=c->panel_low=true; c->panel_end=c->now; }
-        c->low=true; c->low_at=c->now; pm->low_noticed=false; c->lost_at=c->now|1u; power_clear_ready(c); drop_user_mute(c); log_event(c,EVT_LOW_VOLT,v);
+        c->panel_low=true;
+        if(c->panel_on && c->ready && !c->panel_ending) { c->panel_ending=true; c->panel_end=c->now; }
+        c->low=true; c->low_at=c->now; pm->low_noticed=false; c->lost_at=c->now|1u;
+        indicator_up(c,9);
+        power_clear_ready(c); drop_user_mute(c); log_event(c,EVT_LOW_VOLT,v);
         /* Handled alike, but a high supply says nothing about the battery. */
         if(PLATFORM_L6315) pm->supply_high=too_high(v);
         if(!high_not_low(c)) {
@@ -287,7 +290,7 @@ void power_supply(Core *c) {
         }
     }
     if(c->low && bad && age(c,c->low_at)>=T_OFF_NOTICE && power_running(c) && !pm->low_noticed) {
-        pm->low_noticed=true; antenna(c,false); ev0(c,0);
+        pm->low_noticed=true; antenna(c,false); shutdown_notice(c);
     }
     if(c->low && age(c,c->ok_since)>=pm->lim.ok_ms && age(c,c->low_at)>=T_LOW_LEAST+pm->lim.ok_ms) {
         c->low=false; pm->low_noticed=false; c->alive_since=c->now; lag(c); c->panel_at=c->now-c->panel_wait;
@@ -324,7 +327,8 @@ void power_set_ready(Core *c) {
     power_host_phase(c);
 }
 void power_clear_ready(Core *c) {
-    c->ready_intent=false; c->gate=false;
+    c->ready_intent=false;
+    if(!c->lost_at) c->gate=false;
     power_host_phase(c);
 }
 /* Everything that belongs to a running host ends here, before a power cut and before sleep. */
@@ -342,8 +346,9 @@ static void rest(Core *c) {
     c->tv_ir_delay=0;
 #endif
     c->dvd_paused=c->dvd_playing=c->e4_cc=false; c->e4_idle=0;
-    c->ind=(Indicator){0}; c->ind_recheck=0;
+    c->ind_recheck=0;
     c->soft_at=0; c->temp_mute_until=0; c->amp_on_at=0; c->amp_off_until=0;
+    c->panel_late=c->resuming;
     c->muted=true; c->user_muted=c->mute_kept=c->lagging=c->resuming=false; c->mute_reason=0x41u; c->heartbeat=NONE;
     /* The source and standby come back with the panel. */
     c->paused=true; c->radio_at=c->idle_at=c->notice_at=0; c->crank_at=0; c->crank_held=false;
@@ -434,23 +439,28 @@ static void fall_asleep(Core *c, uint8_t reason, bool off) {
     went_down(c,EVT_SLEEP,reason);
 }
 static void run(Core *c) {
-    c->panel_wait=c->power==PWR_HOST && c->started ? T_PANEL_AGAIN : T_PANEL;
+    c->panel_wait=c->cycles ? 0 :
+        c->power==PWR_HOST && c->started ?
+        T_PANEL_AGAIN+(c->panel_late ? 2000u : 0u) : T_PANEL;
     /* The wake preamble precedes the regular report rotation. */
     if(!PLATFORM_L6315 && c->power==PWR_WAKE && c->acc) {
+        if(c->wait==T_KEY_WARM) ev0(c,0x20);
         ev(c,0x17,0);
         report_acc(c);
-        report_acc(c);
-        off_report(c);
+        if(c->wait==T_KEY_WARM) ev0(c,0x20);
+        report_acc_off(c);
+        c->ind.report_timer=0;
     }
     enter(c,PWR_RUN); c->alive_since=c->off_since=c->panel_at=c->now; c->alive=c->host_back=false; c->reboot=false;
     c->pm.ready_prompts=0; c->pm.ready_prompt_at=0;
     c->out.power_key=PIN_RELEASED;
-    /* A silent-host retry resumes the existing report rotation. The first
-     * indicator scan is already counted when the host key is released. */
-    if(!PLATFORM_L6315 && c->cycles) c->ind.report_timer=1;
-    else c->second_at=c->now;
-    /* The retained host's first report falls 600 ms after key release. */
-    if(!PLATFORM_L6315 && c->wait==T_KEY_COLD) c->second_at-=400;
+    /* Stock's one-second flag runs free through a host restart. A silent-host
+     * retry resumes the rotation where its blocking delays left it. */
+    if(PLATFORM_L6315 || c->wait==T_SUPPLY_COLD || c->wait==T_SUPPLY_COLD+10) c->second_at=c->now;
+    else if(c->cycles) {
+        c->ind.report_timer=4;
+        if(c->cycles==1) { c->second_at=c->now-800u; c->seconds=1; }
+    }
     c->ind.phase=c->tick_ms;
 }
 /* Lead before the key phase. A fully powered-down host starts with
@@ -464,6 +474,8 @@ STOCK_GCC_APART(static) void resume(Core *c, uint16_t lead) {
         cut(c,T_SUPPLY_CUT);
         return;
     }
+    /* The timer behind that flag restarts after a real sleep. */
+    if(c->power==PWR_SLEEP && age(c,c->since)>=1000u) c->second_at=c->now-800u;
     c->started=true;
     c->out.power_key=PIN_HIGH; enter(c,PWR_WAKE); c->wait=lead;
     c->pm.wake_key_low=c->pm.wake_host_on=false;
@@ -573,17 +585,25 @@ APART static void running(Core *c) {
     PowerState *pm=&c->pm;
     if(!c->started && age(c,c->since)>=T_FIRST) {
         c->started=true; c->out.power_key=PIN_HIGH; ev0(c,0x61);
-        if(!c->acc) { ev(c,0xD1,c->in.supply); ev0(c,0x22); ev0(c,0x32); }
-        else { report_acc(c); off_report(c); }
+        if(!c->acc) { report_supply_off(c); ev0(c,0x32); }
+        else report_acc_off(c);
     }
-    if(c->heartbeat!=NONE && age(c,c->heartbeat_at)>=c->heartbeat*1000u+T_BEAT) { c->heartbeat=NONE; ask_reboot(c); }
+    if(c->heartbeat!=NONE && age(c,c->heartbeat_at)>=c->heartbeat*1000u+T_BEAT) {
+        c->heartbeat=NONE; ask_reboot(c);
+    }
     if(c->reboot && age(c,c->reboot_at)>=amp_hold(c,T_SHUTDOWN)) {
         if(!c->notice_at) {
             shutdown_panel(c);
             if(!c->panel_keep && !c->panel_due) { c->panel_on=false; c->out.panel=PIN_LOW; }
             c->notice_at=(c->now+play_pause(c))|1u;
         }
-        if((int32_t)(c->now-c->notice_at)>=0) { shutdown_notice(c); cut(c,T_SUPPLY_CUT); }
+        if((int32_t)(c->now-c->notice_at)>=0) {
+            shutdown_notice(c);
+            if(c->amp_on_at && age(c,c->amp_on_at)<2000u) {
+                report_acc_off(c);
+            }
+            cut(c,T_SUPPLY_CUT);
+        }
         return;
     }
     if(c->acc) {
@@ -599,6 +619,12 @@ APART static void running(Core *c) {
          * the first reply. Later retries repeat every 13.7 s including boot. */
         unsigned timeout=c->cycles ? 6900u : c->wait==T_SUPPLY_CUT ? 10000u : T_ALIVE;
         if(!c->host_hold_s && !c->alive && !c->low && age(c,c->alive_since)>=timeout && c->cycles<CYCLE_LIMIT) {
+            if(!c->cycles && !c->greeted) {
+                stock_indicator(c);
+                report_acc(c);
+                ev0(c,1);
+                ev0(c,0x21);
+            }
             ++c->cycles; log_event(c,EVT_HOST_RESTART,c->cycles); cut(c,T_SUPPLY_CUT);
         }
         /* Opt-in bounded prompt while Android has not announced 01 00 00 (arg 0: prompt, not a restart). */

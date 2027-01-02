@@ -3,6 +3,8 @@ import struct
 import sys
 from pathlib import Path
 
+from unicorn import UC_HOOK_CODE
+
 from rig import Machine, TIM6, ready, standalone
 
 APP = Path(sys.argv[1]).read_bytes()
@@ -32,6 +34,21 @@ class AudioBoard(Machine):
                                       self.pin(p, n) if self.driven(p, n) else None
                                       for p, n in [('B', 6), ('B', 13), ('A', 12), ('B', 14), ('B', 3)]]))
         super()._write(uc, offset, size, value, base)
+
+
+def symbol(name):
+    """Address of a function in the sibling ELF."""
+    data = Path(sys.argv[1]).with_suffix('.elf').read_bytes()
+    table, = struct.unpack_from('<I', data, 32)
+    size, count = struct.unpack_from('<HH', data, 46)
+    sections = [struct.unpack_from('<10I', data, table + i * size) for i in range(count)]
+    for kind, start, length, link in ((s[1], s[4], s[5], s[6]) for s in sections):
+        for at in range(start, start + length, 16) if kind == 2 else ():
+            text, value = struct.unpack_from('<II', data, at)
+            text += sections[link][4]
+            if data[text:data.index(b'\0', text)] == name.encode():
+                return value & ~1
+    raise AssertionError('no symbol ' + name)
 
 
 def check_handoff(m, debug):
@@ -134,12 +151,16 @@ def buzzer():
     m.send(1, 0, 0x53)
     m.run(20)
     assert edges('A12') and not m.pin('A', 12) and not m.regs[TIM6] & 1
-    # Edit just before a second boundary so the fifth boundary is 4 s away.
-    # Keep the beep train and the save deadline in the same relative phase.
-    m.run((995 - int(m.now)) % 1000)
+    # L7870 starts the supply sequence at 210 ms. The host second is
+    # therefore at offset 10 ms. Edit five ms before it, as on the bench.
+    host_phase = 10
+    m.run((host_phase - 5 - int(m.now)) % 1000)
+    fifth_boundary = m.now + 4005
+    m.log.clear()
     m.send(1, 0, 0x54)
     m.send(0x0B, 5, 1)
     m.run(1950)
+    assert not any(kind == 'program' and 0xE800 <= args[0] < 0xEC00 for _, kind, *args in m.log)
     m.log.clear()
     for _ in range(6):
         m.send(1, 0, 0x52)
@@ -147,6 +168,7 @@ def buzzer():
     m.run(2000)
     saves = [t for t, kind, *args in m.log if kind == 'program' and 0xE800 <= args[0] < 0xEC00]
     assert saves and 2040 <= saves[0] - edges('A12')[0] <= 2060, saves
+    assert fifth_boundary <= saves[0] <= fifth_boundary + 5, saves[0]
     assert not m.pin('A', 12) and not m.regs[TIM6] & 1
 
 
@@ -192,6 +214,27 @@ def sequencing():
     assert events.index(('B6', 0)) < events.index(('B13', 0)), events
 
 
-for check in (handovers, gains, buzzer, sequencing):
+def log_after_pins():
+    """Each tick drives an amplifier edge before it spends time recording it, and records once."""
+    m = AudioBoard()
+    for name in ('core_tick_sampled', 'audio_record'):     # Before the first run: translated code misses new hooks.
+        at = symbol(name)
+        m.uc.hook_add(UC_HOOK_CODE, lambda *_, name=name: m.log.append((m.now, name)), begin=at, end=at)
+    ready(m).run(4000)
+    for command, level in ((0x57, 1), (0x56, 0), (0x57, 1), (0x56, 0)):
+        m.take(); m.log.clear()
+        m.send(1, 0, command)
+        m.run(20)
+        steps = [e[2:] if e[1] == 'pin' else e[1] for e in m.log
+                 if e[1] in ('core_tick_sampled', 'audio_record') or e[1:3] == ('pin', 'B13')]
+        edge = steps.index(('B13', level))
+        assert steps[edge - 1:edge + 2] == ['core_tick_sampled', ('B13', level), 'audio_record'], steps
+        del steps[edge]
+        ticks = steps[steps.index('core_tick_sampled'):]
+        assert len(ticks) >= 38 and ticks[::2] == ['core_tick_sampled'] * len(ticks[::2]), steps
+        assert ticks[1::2] == ['audio_record'] * len(ticks[1::2]), steps
+
+
+for check in (handovers, gains, buzzer, sequencing, log_after_pins):
     check()
     print('ok', check.__name__)

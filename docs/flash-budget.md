@@ -1,10 +1,12 @@
 # N32G031 flash budget
 
-The [storage map](storage.md) gives the application 51,200 bytes (50 KiB) at `0x08002000`–`0x0800E7FF`. Normal release builds use a stricter default of 50,688 bytes (`0xC600`) so the one settings page that survives a 4+4-layout upgrade at `0x0800E600` is not overwritten. `APP_LIMIT` is 51,200 and `FLASH_LIMIT` enforces the physical region. `build.py --max-size 51200` opts an optional image into the rest of the region; it cannot migrate the old E600 settings page, so Companion blocks such images for installed mcu-v0.6.0/0.6.1 releases and requires acknowledgement elsewhere. OpenFYT's settings log occupies the next two pages (`0x0800E800`–`0x0800EBFF`), its trial log the following two (`0x0800EC00`–`0x0800EFFF`), and stock settings at `0x0800F000`–`0x0800FFFF` are never written. Measure `openfyt.bin` from the start of the vectors through the last loadable byte. The update file adds a checksum byte (maximum 51,201 bytes).
+The [storage map](storage.md) gives the application 51,200 bytes (50 KiB) at `0x08002000`–`0x0800E7FF`. Normal release builds use a stricter default of 50,688 bytes (`0xC600`) so the one settings page that survives a 4+4-layout upgrade at `0x0800E600` is not overwritten. `APP_LIMIT` is 51,200 and `FLASH_LIMIT` enforces the physical region. `build.py --max-size 51200` opts an optional image into the rest of the region. `--dsp-gate` and `--tv-ir` do so by themselves, with a warning. Such an image cannot migrate the old E600 settings page, so Companion blocks such images for installed mcu-v0.6.0/0.6.1 releases and requires acknowledgement elsewhere. OpenFYT's settings log occupies the next two pages (`0x0800E800`–`0x0800EBFF`), its trial log the following two (`0x0800EC00`–`0x0800EFFF`), and stock settings at `0x0800F000`–`0x0800FFFF` are never written. Measure `openfyt.bin` from the start of the vectors through the last loadable byte. The update file adds a checksum byte (maximum 51,201 bytes).
 
 ## Default L7870 build
 
-CI caps the default application at 50,176 bytes on both Clang and Arm GCC. This leaves at least 1,024 bytes in the physical slot, including 512 bytes reserved for settings migration. The default allows three amplifier starts per minute with 30 seconds of additional backoff. The MainServer DSP heartbeat and TV tuner encoder require explicit `--dsp-gate` and `--tv-ir` flags respectively.
+CI caps the default application at 50,688 bytes on both Clang and Arm GCC, the same as the build default. This leaves the 512 bytes reserved for settings migration. Up to 0.7.0 the cap was 50,176 bytes. The default allows three amplifier starts per minute with 30 seconds of additional backoff. The MainServer DSP heartbeat and TV tuner encoder require explicit `--dsp-gate` and `--tv-ir` flags respectively, on every platform.
+
+Builds with either flag are optional. `build.py` warns when one is over 50,688 bytes, because it then overwrites the old settings page. When one does not fit the 51,200-byte slot, `build.py` writes no image, prints a warning and exits with status 3. CI shows both warnings and carries on. Any other build still fails at its limit.
 
 | Default L7870 | Application | Physical flash free | Growth before CI limit |
 |---|---:|---:|---:|
@@ -28,6 +30,25 @@ The measurements below are raw application bytes for NOR with the standard camer
 | Selected GCC per-file flags | | | **49,732** | **49,860** |
 
 An asterisk marks a rejected link. The figure adds the reported overflow to 51,200 bytes. Clang application LTO kept the runtime helpers native because including them lost Arm ABI symbols. GCC used a relocatable LTO link before LLD. Both kept the image fields and integrity checks outside LTO. Safe folding saved no space. The selected GCC flags in `build.py` tune power, board and audio code only for stock L7870 with cycle limit three. They save 40 bytes by default and 44 bytes with TV IR.
+
+## Report timing trim (2027-01-02)
+
+The stock-compatible report timing first overflowed the slot. Rules that served one or two comparison scenarios each were removed, and every build now uses the size flags measured on the default profile. Sizes come from Clang 23.1.8 and GCC 16.2. CI uses an older Arm GCC, which was not measured.
+
+| Application | Clang | Arm GCC | Limit |
+|---|---:|---:|---:|
+| Default | 50,488 B | 50,380 B | 50,688 B |
+| Example settings | 50,696 B | 50,556 B | 51,200 B |
+| DSP gate | 51,040 B | 51,048 B | 51,200 B |
+| No amplifier cycle limit | 50,196 B | 50,136 B | 50,688 B |
+| L6315 | 50,228 B | 50,112 B | 50,688 B |
+| TV infrared | 50,788 B | 50,700 B | 51,200 B |
+| DSP gate and TV infrared | 51,268 B, does not link | 51,156 B | 51,200 B |
+| L6315, DSP gate and TV infrared | 51,360 B, does not link | 51,308 B, does not link | 51,200 B |
+
+The default leaves 200 B with Clang and 308 B with GCC. CI uses the same 50,688 B cap. TV infrared is 100 B and 12 B over it, and the DSP gate 352 B and 360 B, so both give a warning. L6315 no longer includes TV infrared by default, which saves 252 B and 280 B. Sizes of images that do not link add the overflow reported by the linker to 51,200 B. The L6315 combination did not link in 0.7.0 either: it was 248 B over with Clang and 80 B with GCC.
+
+These figures include two later savings. A shorter frame header routine saves 20 to 24 B with Clang and 12 B with GCC. Reordering same-size fields of `Core` puts the most used ones within reach of short Thumb-1 loads and saves about 40 to 120 B more, depending on the build. RAM use is unchanged. Moving the two TV infrared state bytes into an alignment gap was rejected: it saved 28 B with Clang but added 60 B with GCC in the TV infrared build.
 
 ## Earlier TV-enabled baseline (2027-01-01)
 

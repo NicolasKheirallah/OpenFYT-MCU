@@ -103,6 +103,11 @@ void drop_user_mute(Core *c);
 void panel_refresh(Core *c);
 void off_report(Core *c);
 void report_acc(Core *c);
+void report_levels(Core *c);
+void report_acc_off(Core *c);
+void report_supply_off(Core *c);
+void stock_indicator(Core *c);
+void indicator_up(Core *c, uint8_t most);
 void shutdown_panel(Core *c);
 void shutdown_notice(Core *c);
 uint16_t play_pause(Core *c);                    /* Returns how much longer the shutdown takes. */
