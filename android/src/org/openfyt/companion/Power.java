@@ -7,6 +7,8 @@ import java.util.Arrays;
 final class Power {
     static final String[] STATES = {"Off", "Starting", "Running", "Cranking", "Retained Accessory",
             "Suspend Pending", "Fast Sleep", "Deep Sleep", "Low Battery Shutdown", "Wake", "Fault Recovery"};
+    /** IPM_RUNNING in STATES. The raw power state in F6 04 uses other numbers: there PWR_RUN is 3. */
+    static final int RUNNING = 2;
     static final String[] PROFILES = {"Stock", "Economy", "Balanced", "Fast Resume", "Custom"};
     static final String[] MODES = {"Stock", "Immediate", "Fast resume", "Timed deep", "Adaptive"};
     static final String[] ERRORS = {"Unknown", "Wrong command length", "Value outside MCU range",
@@ -260,6 +262,7 @@ final class Power {
         /** F6 0C bit 1 covers PWR_ASK..PWR_SUSPEND (IPM_SUSPEND_PENDING=5); the whole window is suspend pending. */
         boolean asked() { return (flags & 2) != 0; }
         boolean suspendPending() { return asked(); }
+        boolean running() { return state == RUNNING; }
     }
     private final ByteBuffer in;
     private Power(byte[] p) {

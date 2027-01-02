@@ -86,7 +86,7 @@ public final class AudioScreen {
         root = column();
         timingWizard = new AmpTimingWizard(ctx, new AmpTimingWizard.Actions() {
             @Override public void onApply(int[] values) { actions.onAmpTiming(values); }
-            @Override public String liveGates() { return liveGates(); }
+            @Override public String liveGates() { return AudioScreen.this.liveGates(); }
         });
 
         LinearLayout card = card("Why is there no sound?");

@@ -1843,7 +1843,42 @@ public final class CompanionTests {
         }
     }
 
+    /** Text of a firmware source file, or null where the app is built without the firmware tree. */
+    private static String firmwareSource(String name) throws Exception {
+        File f = new File("../target/n32g031/app/" + name);
+        return f.isFile() ? new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8) : null;
+    }
+
+    /** Names and values of the enum constants in a firmware header that start with a prefix. */
+    private static java.util.Map<Integer, String> firmwareEnum(String source, String prefix) {
+        java.util.Map<Integer, String> out = new java.util.TreeMap<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\b" + prefix + "(\\w+)\\s*=\\s*(\\d+)\\s*[,}\\n]").matcher(source);
+        while (m.find()) out.put(Integer.parseInt(m.group(2)), m.group(1));
+        assert !out.isEmpty() : prefix;
+        return out;
+    }
+
+    /** The name tables of the app cover exactly the codes that the firmware can send. */
+    private static void testFirmwareNames() throws Exception {
+        String core = firmwareSource("core.h"), power = firmwareSource("power_mgr.h");
+        if (core == null || power == null) return;
+        java.util.Map<Integer, String> events = firmwareEnum(core, "EVT_");
+        assert events.size() == OpenFytProtocol.EVENT_NAMES.length - 1 : events;
+        for (java.util.Map.Entry<Integer, String> e : events.entrySet())
+            assert e.getValue().equals(OpenFytProtocol.EVENT_NAMES[e.getKey()]) : e;
+        assert firmwareEnum(core, "CAN_SIG_").size() == OpenFytProtocol.CAN_RULE_TARGETS.length;
+        assert firmwareEnum(core, "CAN_FILT_").size() == OpenFytProtocol.CAN_FILTER_ACTIONS.length;
+        assert firmwareEnum(core, "CAN_UART_").size() == OpenFytProtocol.CAN_UART_MODES.length;
+        assert firmwareEnum(power, "IPM_").size() == Power.STATES.length;
+        assert Power.reason(false, firmwareEnum(power, "SHUT_").size()).startsWith("Unknown");
+        assert !Power.reason(false, firmwareEnum(power, "SHUT_").size() - 1).startsWith("Unknown");
+        assert Power.reason(true, firmwareEnum(power, "WAKE_").size()).startsWith("Unknown");
+        assert !Power.reason(true, firmwareEnum(power, "WAKE_").size() - 1).startsWith("Unknown");
+    }
+
     public static void main(String[] args) throws Exception {
+        testFirmwareNames();
         testFirmwareOptions();
         trialArchive();
         automaticQueue();
@@ -3220,6 +3255,12 @@ public final class CompanionTests {
         assert ((Power.Timers) Power.parse(tBytes)).suspendPending();
         tBytes[26] = 0;                              // no asked bit: no pending suspend
         assert !((Power.Timers) Power.parse(tBytes)).suspendPending();
+        // F6 0C carries the logical state. Only 2 is running; 3 is cranking, not the raw PWR_RUN.
+        assert "Running".equals(Power.STATES[Power.RUNNING]);
+        for (int logical = 0; logical < Power.STATES.length; logical++) {
+            tBytes[3] = (byte) logical;
+            assert ((Power.Timers) Power.parse(tBytes)).running() == (logical == 2) : logical;
+        }
 
         // Invalid IR touch corner rejected
         boolean threw = false;

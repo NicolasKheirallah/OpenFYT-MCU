@@ -1264,7 +1264,7 @@ public final class MainActivity extends Activity implements FytServiceClient.Lis
             @Override
             public boolean stockPowerRun() {
                 long now = SystemClock.elapsedRealtime();
-                if (power.timers != null && power.fresh(12, now)) return power.timers.state == 3;
+                if (power.timers != null && power.fresh(12, now)) return power.timers.running();
                 // Stock firmware may not expose F6. ACC plus host power is only a proxy; a
                 // complete 01 00 00 reply remains the proof that the ready gate reopened.
                 return lastDiag != null && lastDiag.acc() && lastDiag.hostPowered();

@@ -928,7 +928,8 @@ public final class OpenFytProtocol {
     }
 
     public static final String[] CAN_FILTER_ACTIONS = {"off", "priority", "dedup", "drop"};
-    public static final String[] CAN_RULE_TARGETS = {"off", "reverse", "illum", "handbrake", "door_driver", "swc_macro", "pdc_boot"};
+    public static final String[] CAN_RULE_TARGETS = {"off", "reverse", "illum", "handbrake", "door_driver", "swc_macro", "pdc_boot",
+        "night_panel"};
 
     public static final class CanFilterEntry {
         public final int slot, type, action, intervalDs;
